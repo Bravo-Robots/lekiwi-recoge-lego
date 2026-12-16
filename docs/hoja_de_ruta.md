@@ -3,7 +3,7 @@
 ⬜ pendiente · 🔄 en curso · ✅ hecho
 
 ## Decisiones pendientes
-- Reparto: visión clásica para moverse e IA para agarrar (propuesto), o todo con IA.
+- Tercera política para comparar (propuesta: X-VLA, por confirmar).
 - Destino de las piezas: cesta encima del robot (propuesto) o caja fija.
 - Batería: ¿la tiene el LeKiwi o hay que comprarla?
 - Qué cables molestaban en las pruebas anteriores.
@@ -30,10 +30,16 @@
 - Sin IA: girar, avanzar y parar a ~15 cm mirándola, donde la ve la cámara frontal.
 - **Hecho cuando:** llega a 9 de cada 10 piezas puestas al azar.
 
+## 3b · Aprender el movimiento ⬜
+- Dataset de navegación: con el teclado, llevar la base desde distintas posiciones y orientaciones hasta dejarla delante de una pieza, en la postura de llegada de la fase 3.
+- Orden «ve a la pieza»; se compara con la navegación clásica de la fase 3 en las mismas posiciones.
+- **Hecho cuando:** hay cifras de llegada de las dos formas.
+
 ## 4 · Aprender el agarre ⬜
 - 50-100 demostraciones desde la postura de llegada, con piezas en distintas orientaciones y colores.
 - Revisar las demos antes de entrenar y descartar las malas.
-- pi0.5, entrenado en el GX10.
+- Políticas: pi0.5, GR00T y una tercera (ver decisiones pendientes). SmolVLA y ACT descartadas: en proyectos anteriores no distinguían colores (SmolVLA) ni aprendían con pocas demos (ACT).
+- Todas con el mismo dataset, entrenadas en el GX10, y probadas igual: mismas piezas, posiciones y cuenta de aciertos con el vídeo del trípode.
 - **Hecho cuando:** coge y echa a la cesta 8 de cada 10 piezas desde la postura de llegada.
 
 ## 5 · Juntarlo todo ⬜

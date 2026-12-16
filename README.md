@@ -18,6 +18,7 @@ Del robot no sale ningún cable: va con batería y por wifi. Lo que tiene cable 
 ## Idea
 
 - **Moverse:** visión clásica con la cámara del trípode (dónde está el robot y dónde están las piezas).
-- **Agarrar:** un modelo aprendido por imitación (pi0.5) con las cámaras frontal y de la muñeca, siempre desde la misma postura de llegada.
+- **Agarrar:** un modelo aprendido por imitación con las cámaras frontal y de la muñeca, siempre desde la misma postura de llegada.
+- **Comparar:** varias políticas (pi0.5, GR00T y una tercera) con los mismos datos, y la navegación aprendida frente a la clásica.
 
 Plan completo en la [hoja de ruta](docs/hoja_de_ruta.md). Avances en la [bitácora](docs/bitacora.md).
