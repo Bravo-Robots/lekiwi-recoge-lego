@@ -32,15 +32,16 @@ IMAGENES_POR_SEGUNDO_VISTA = (
 PERIODO_VISTA_S = 1 / IMAGENES_POR_SEGUNDO_VISTA
 CALIDAD_JPEG = 80
 
-# Sin medir todavía: estimada con el tamaño del marcador, que está combado.
-ALTURA_ROBOT_CM = 14.0
+ALTURA_ROBOT_CM = 9.0
+# El ArUco 10 está a medio radio (base de 22 cm) del centro, hacia atrás: el centro queda delante.
+DESVIO_CENTRO_CM = {"robot": 5.5}
 PASO_CM = 10
 PUNTOS_POR_LINEA = 30
 LARGO_FRENTE_CM = 20
 
 HOST_LOCAL = "127.0.0.1"
 PUERTO_VISTA = 8791
-ESCALA_VISTA = 0.5
+ESCALA_VISTA = 1.0
 ESPERA_IMAGEN_S = 1.0
 ESPERA_ESCRITURA_S = 2.0
 FRONTERA_MJPEG = "fotograma"
@@ -50,11 +51,11 @@ PAGINA = (
 ).encode()
 
 GROSOR_MALLA = 1
-GROSOR_FLECHA = 3
-TAMANO_TEXTO = 0.6
-GROSOR_TEXTO = 2
-SEPARACION_TEXTO = 8
-POSICION_AVISO = (10, 30)
+GROSOR_FLECHA = 2
+TAMANO_TEXTO = 0.7
+GROSOR_TEXTO = 1
+SEPARACION_TEXTO = 10
+POSICION_AVISO = (20, 40)
 AVISO_TRIPODE = "Tripode movido o ArUcos del suelo tapados: sin posiciones"
 
 # OpenCV pinta en BGR.
@@ -106,34 +107,6 @@ class UltimaImagen:
 # --- Internas ---
 
 
-@contextmanager
-def _abrir_camara():
-    camara = cv2.VideoCapture(RUTA_CAMARA, cv2.CAP_V4L2)
-    try:
-        camara.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        camara.set(cv2.CAP_PROP_FRAME_WIDTH, malla.ANCHO_IMAGEN)
-        camara.set(cv2.CAP_PROP_FRAME_HEIGHT, malla.ALTO_IMAGEN)
-        camara.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        for _ in range(FOTOGRAMAS_ARRANQUE):
-            _leer(camara)
-        yield camara
-    finally:
-        camara.release()
-
-
-def _leer(camara):
-    correcto, imagen = camara.read()
-    if not correcto:
-        raise RuntimeError(
-            "La cámara del trípode no da imagen. ¿Está enchufada o la usa otro programa?"
-        )
-    if imagen.shape[:2] != (malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN):
-        raise RuntimeError(
-            f"La cámara da {imagen.shape[1]}×{imagen.shape[0]} y la malla necesita 1920×1080."
-        )
-    return imagen
-
-
 def _medida(texto):
     pareja, _, distancia = texto.partition("=")
     primero, _, segundo = pareja.partition("-")
@@ -161,26 +134,24 @@ def _flecha(postura):
     )
 
 
+def _desplazar(postura, distancia):
+    angulo = np.radians(postura.angulo)
+    return malla.Postura(
+        postura.x + distancia * np.cos(angulo),
+        postura.y + distancia * np.sin(angulo),
+        postura.angulo,
+    )
+
+
 def _a_vista(pixeles):
     return np.round(np.asarray(pixeles) * ESCALA_VISTA).astype(np.int32)
 
 
-def _preparar_escena(altura_robot):
-    calculada = malla.cargar(RUTA_MALLA)
-    lineas = [
-        _a_vista(calculada.a_pixel(np.c_[linea, np.zeros(len(linea))]))
-        for linea in _lineas_suelo(calculada)
-    ]
-    marcadores = (
-        ("robot", malla.ID_ROBOT, (malla.LADO_ROBOT_CM, altura_robot), NARANJA),
-        ("caja", malla.ID_CAJA, (malla.LADO_SUELO_CM, 0.0), AZUL),
-    )
-    return Escena(calculada, lineas, marcadores)
-
-
 def _pintar_marcador(vista, calculada, marcador):
     nombre, esquinas, altura, color = marcador
-    situado = malla.postura(calculada, esquinas, altura)
+    situado = _desplazar(
+        malla.postura(calculada, esquinas, altura), DESVIO_CENTRO_CM.get(nombre, 0.0)
+    )
     origen, punta = (
         tuple(punto)
         for punto in _a_vista(
@@ -287,8 +258,10 @@ def _servir(ultima):
 
 
 def _calibrar(medidas):
-    with _abrir_camara() as camara:
-        vistas = [malla.detectar(_leer(camara)) for _ in range(FOTOGRAMAS_CALIBRACION)]
+    with abrir_camara() as camara:
+        vistas = [
+            malla.detectar(leer_imagen(camara)) for _ in range(FOTOGRAMAS_CALIBRACION)
+        ]
     calculada = malla.calibrar(vistas, medidas)
     malla.guardar(calculada, RUTA_MALLA)
     print(
@@ -309,10 +282,10 @@ def _calibrar(medidas):
 
 
 def _ver(altura_robot):
-    escena = _preparar_escena(altura_robot)
+    escena = preparar_escena(altura_robot)
     ultima = UltimaImagen()
     avisado = False
-    with _abrir_camara() as camara, _servir(ultima) as direccion:
+    with abrir_camara() as camara, _servir(ultima) as direccion:
         print(f"Vista en {direccion} (Ctrl+C para terminar)")
         threading.Thread(target=webbrowser.open, args=(direccion,), daemon=True).start()
         siguiente = time.monotonic()
@@ -323,19 +296,13 @@ def _ver(altura_robot):
                 continue
             siguiente = time.monotonic() + PERIODO_VISTA_S
             imagen = camara.retrieve()[1]
-            vistos = malla.detectar(imagen)
-            vigente = malla.vigente(escena.calculada, vistos)
+            jpeg, vigente = vista_jpeg(escena, imagen)
             if not vigente and not avisado:
                 print(
                     "AVISO: se ha movido el trípode o hay ArUcos del suelo tapados. No se muestran posiciones."
                 )
             avisado = not vigente
-            vista = _pintar_vista(escena, imagen, vistos)
-            ultima.publicar(
-                cv2.imencode(".jpg", vista, [cv2.IMWRITE_JPEG_QUALITY, CALIDAD_JPEG])[
-                    1
-                ].tobytes()
-            )
+            ultima.publicar(jpeg)
 
 
 def _argumentos():
@@ -360,6 +327,62 @@ def _argumentos():
         help="cm del suelo al ArUco 10",
     )
     return analizador.parse_args()
+
+
+# --- API pública ---
+
+
+@contextmanager
+def abrir_camara():
+    camara = cv2.VideoCapture(RUTA_CAMARA, cv2.CAP_V4L2)
+    try:
+        camara.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        camara.set(cv2.CAP_PROP_FRAME_WIDTH, malla.ANCHO_IMAGEN)
+        camara.set(cv2.CAP_PROP_FRAME_HEIGHT, malla.ALTO_IMAGEN)
+        camara.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        for _ in range(FOTOGRAMAS_ARRANQUE):
+            leer_imagen(camara)
+        yield camara
+    finally:
+        camara.release()
+
+
+def leer_imagen(camara):
+    correcto, imagen = camara.read()
+    if not correcto:
+        raise RuntimeError(
+            "La cámara del trípode no da imagen. ¿Está enchufada o la usa otro programa?"
+        )
+    if imagen.shape[:2] != (malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN):
+        raise RuntimeError(
+            f"La cámara da {imagen.shape[1]}×{imagen.shape[0]} y la malla necesita 1920×1080."
+        )
+    return imagen
+
+
+def preparar_escena(altura_robot):
+    calculada = malla.cargar(RUTA_MALLA)
+    lineas = [
+        _a_vista(calculada.a_pixel(np.c_[linea, np.zeros(len(linea))]))
+        for linea in _lineas_suelo(calculada)
+    ]
+    marcadores = (
+        ("robot", malla.ID_ROBOT, (malla.LADO_ROBOT_CM, altura_robot), NARANJA),
+        ("caja", malla.ID_CAJA, (malla.LADO_SUELO_CM, 0.0), AZUL),
+    )
+    return Escena(calculada, lineas, marcadores)
+
+
+def vista_jpeg(escena, imagen):
+    vistos = malla.detectar(imagen)
+    vigente = malla.vigente(escena.calculada, vistos)
+    vista = _pintar_vista(escena, imagen, vistos)
+    correcto, jpeg = cv2.imencode(
+        ".jpg", vista, [cv2.IMWRITE_JPEG_QUALITY, CALIDAD_JPEG]
+    )
+    if not correcto:
+        raise RuntimeError("No se pudo codificar la vista del trípode.")
+    return jpeg.tobytes(), bool(vigente)
 
 
 # --- Punto de entrada ---

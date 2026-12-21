@@ -6,13 +6,19 @@ import math
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw
 
+import malla
+import malla_vista
 from grabacion_servidor import (
     COLORES,
     PUERTO_DEFECTO,
@@ -21,9 +27,15 @@ from grabacion_servidor import (
     FichaEpisodioLocal,
     arrancar_servidor,
 )
+from tripode import Tripode
 
 # --- Constantes ---
 
+LADO_REFERENCIA = 48
+RADIO_PIEZA = 32
+RECORRIDO_PIEZA = 240
+COLOR_PIEZA = (220, 100, 25)
+FONDO_SUELO = 225
 ANCHO_IMAGEN = 640
 ALTO_IMAGEN = 480
 CALIDAD_JPEG = 75
@@ -69,6 +81,38 @@ class OrdenNoPermitida(Exception):
 
 
 # --- Internas ---
+
+
+class _CamaraSimulada:
+    def __init__(self):
+        self._suelo = np.full(
+            (malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), FONDO_SUELO, np.uint8
+        )
+        calculada = malla.cargar(malla_vista.RUTA_MALLA)
+        diccionario = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        for identificador, centro in calculada.centros.items():
+            pixel = calculada.a_pixel([*centro, 0])[0]
+            x, y = np.round(pixel).astype(int) - LADO_REFERENCIA // 2
+            cuadro = self._suelo[y : y + LADO_REFERENCIA, x : x + LADO_REFERENCIA]
+            if cuadro.shape[:2] == (LADO_REFERENCIA, LADO_REFERENCIA):
+                marcador = cv2.aruco.generateImageMarker(
+                    diccionario, identificador, LADO_REFERENCIA
+                )
+                cuadro[:] = marcador[:, :, None]
+
+    def read(self):
+        imagen = self._suelo.copy()
+        x = malla.ANCHO_IMAGEN // 2 + int(math.sin(time.monotonic()) * RECORRIDO_PIEZA)
+        y = malla.ALTO_IMAGEN // 2
+        imagen[y - RADIO_PIEZA : y + RADIO_PIEZA, x - RADIO_PIEZA : x + RADIO_PIEZA] = (
+            COLOR_PIEZA
+        )
+        return True, imagen
+
+
+@contextmanager
+def _camara_simulada():
+    yield _CamaraSimulada()
 
 
 def _dibujar_fotograma(camara: str, contador: int, fase: str) -> bytes:
@@ -358,7 +402,10 @@ def main(argumentos: list[str] | None = None) -> int:
         gestionar_motor=True,
     )
     try:
-        return arrancar_servidor(motor, configuracion)
+        with TemporaryDirectory(prefix="yolo-demo-") as carpeta:
+            return arrancar_servidor(
+                motor, configuracion, Tripode(carpeta, _camara_simulada)
+            )
     except KeyboardInterrupt:
         return 0
     except Exception as error:  # noqa: BLE001

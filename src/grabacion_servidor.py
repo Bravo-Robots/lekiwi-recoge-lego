@@ -24,6 +24,15 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from tripode import (
+    CARPETA_VIDEOS,
+    LUCES,
+    USOS,
+    ConflictoVideo,
+    Tripode,
+    TripodeNoDisponible,
+)
+
 # --- Constantes ---
 
 HOST_LOCAL = "127.0.0.1"
@@ -67,6 +76,7 @@ HTTP_OK = 200
 HTTP_PETICION_INVALIDA = 400
 HTTP_PROHIBIDO = 403
 HTTP_CONFLICTO = 409
+HTTP_NO_DISPONIBLE = 503
 
 
 # --- Tipos ---
@@ -97,6 +107,7 @@ class ConfiguracionServidor:
 class ContextoServidor:
     motor: Any
     configuracion: ConfiguracionServidor
+    tripode: Tripode | None = None
     cliente_activo: str | None = None
     bloqueo_cliente: asyncio.Lock = field(default_factory=asyncio.Lock)
     tarea_pausa_guardado: asyncio.Task[None] | None = None
@@ -327,6 +338,49 @@ async def _ruta_empezar(peticion: Request, contexto: ContextoServidor) -> JSONRe
     return JSONResponse({"aceptada": True}, status_code=HTTP_OK)
 
 
+async def _ruta_yolo(
+    peticion: Request, contexto: ContextoServidor, grabar: bool
+) -> JSONResponse:
+    error = _validar_peticion_orden(peticion, contexto)
+    if error is not None:
+        return error
+    etiquetas = None
+    if grabar:
+        datos = await _leer_json_cuerpo(peticion)
+        if not datos or datos.get("luz") not in LUCES or datos.get("uso") not in USOS:
+            return JSONResponse(
+                {"error": "Luz o uso inválido."}, status_code=HTTP_PETICION_INVALIDA
+            )
+        error = _validar_cliente_activo(peticion, contexto)
+        if error is not None:
+            return error
+        etiquetas = (datos["luz"], datos["uso"])
+    return await _orden_yolo(contexto.tripode, etiquetas)
+
+
+async def _orden_yolo(
+    tripode: Tripode | None, etiquetas: tuple[str, str] | None
+) -> JSONResponse:
+    if tripode is None:
+        if etiquetas:
+            return JSONResponse(
+                {"error": "Trípode no disponible."}, status_code=HTTP_NO_DISPONIBLE
+            )
+        return JSONResponse(
+            {"error": "No hay ningún vídeo en curso."}, status_code=HTTP_CONFLICTO
+        )
+    try:
+        if etiquetas:
+            estado = await asyncio.to_thread(tripode.empezar_video, *etiquetas)
+        else:
+            estado = await asyncio.to_thread(tripode.parar_video)
+    except ConflictoVideo as error:
+        return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
+    except TripodeNoDisponible as error:
+        return JSONResponse({"error": str(error)}, status_code=HTTP_NO_DISPONIBLE)
+    return JSONResponse({"yolo": estado})
+
+
 def _aplicar_movimiento_base(
     datos: dict[str, Any],
     sesion: SesionControl,
@@ -374,10 +428,16 @@ def _aplicar_movimiento_base(
     return {"tipo": "movimiento", "secuencia": secuencia, "aceptada": True}
 
 
-async def _bucle_envio_estado(conexion: WebSocket, motor: Any) -> None:
+async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -> None:
     while True:
         await asyncio.sleep(INTERVALO_ESTADO_SEGUNDOS)
-        await conexion.send_json({"tipo": "estado", "estado": motor.estado()})
+        await conexion.send_json(
+            {
+                "tipo": "estado",
+                "estado": contexto.motor.estado(),
+                "yolo": contexto.tripode.estado() if contexto.tripode else None,
+            }
+        )
 
 
 async def _procesar_mensaje_control(
@@ -485,9 +545,7 @@ async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) ->
     try:
         await conexion.accept()
         sesion = SesionControl(cliente_id=cliente_id)
-        tarea_estado = asyncio.create_task(
-            _bucle_envio_estado(conexion, contexto.motor)
-        )
+        tarea_estado = asyncio.create_task(_bucle_envio_estado(conexion, contexto))
         await conexion.send_json(
             {
                 "tipo": "sesion",
@@ -515,10 +573,12 @@ async def _enviar_si_nuevo(
     return fotograma
 
 
-async def _bucle_envio_camara(conexion: WebSocket, motor: Any, camara: str) -> None:
+async def _bucle_envio_camara(
+    conexion: WebSocket, leer: Callable[[], bytes | None]
+) -> None:
     ultimo_enviado: bytes | None = None
     while True:
-        fotograma = motor.fotograma(camara)
+        fotograma = leer()
         ultimo_enviado = await _enviar_si_nuevo(conexion, fotograma, ultimo_enviado)
         await asyncio.sleep(INTERVALO_CAMARA_SEGUNDOS)
 
@@ -535,13 +595,16 @@ async def _esperar_cierre_websocket(conexion: WebSocket) -> None:
 
 async def _websocket_camara(conexion: WebSocket, contexto: ContextoServidor) -> None:
     camara = conexion.path_params.get("camara", "")
-    if camara not in CAMARAS_VALIDAS or not _validar_websocket(conexion, contexto):
+    leer = None
+    if camara in CAMARAS_VALIDAS:
+        leer = partial(contexto.motor.fotograma, camara)
+    elif camara == "tripode" and contexto.tripode:
+        leer = contexto.tripode.fotograma
+    if leer is None or not _validar_websocket(conexion, contexto):
         await conexion.close(code=CODIGO_WS_NO_AUTORIZADO)
         return
     await conexion.accept()
-    tarea_envio = asyncio.create_task(
-        _bucle_envio_camara(conexion, contexto.motor, camara)
-    )
+    tarea_envio = asyncio.create_task(_bucle_envio_camara(conexion, leer))
     tarea_cierre = asyncio.create_task(_esperar_cierre_websocket(conexion))
     try:
         _, pendientes = await asyncio.wait(
@@ -563,6 +626,15 @@ def _abrir_navegador_diferido(puerto: int) -> None:
     threading.Thread(target=_lanzar, daemon=True).start()
 
 
+async def _cerrar_dispositivos(contexto: ContextoServidor) -> None:
+    try:
+        if contexto.configuracion.gestionar_motor:
+            await asyncio.to_thread(contexto.motor.cerrar)
+    finally:
+        if contexto.tripode:
+            await asyncio.to_thread(contexto.tripode.cerrar)
+
+
 def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], Any]:
     @asynccontextmanager
     async def _ciclo_vida(_aplicacion: Starlette) -> Any:
@@ -575,11 +647,12 @@ def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], A
         if contexto.configuracion.abrir_navegador:
             _abrir_navegador_diferido(contexto.configuracion.puerto)
         try:
+            if contexto.tripode:
+                await asyncio.to_thread(contexto.tripode.arrancar)
             yield
         finally:
             await _cancelar_pausa_guardado(contexto)
-            if contexto.configuracion.gestionar_motor:
-                await asyncio.to_thread(contexto.motor.cerrar)
+            await _cerrar_dispositivos(contexto)
 
     return _ciclo_vida
 
@@ -602,6 +675,16 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
         _ruta_accion("/api/pausar", contexto, motor.pausar_seguimiento),
         Route(
             "/api/empezar", partial(_ruta_empezar, contexto=contexto), methods=["POST"]
+        ),
+        Route(
+            "/api/yolo/grabar",
+            partial(_ruta_yolo, contexto=contexto, grabar=True),
+            methods=["POST"],
+        ),
+        Route(
+            "/api/yolo/parar",
+            partial(_ruta_yolo, contexto=contexto, grabar=False),
+            methods=["POST"],
         ),
         _ruta_accion("/api/terminar", contexto, motor.terminar_episodio),
         _ruta_accion("/api/guardar", contexto, motor.guardar_episodio),
@@ -648,6 +731,12 @@ def _parsear_argumentos(argumentos: list[str] | None) -> argparse.Namespace:
         help="Carpeta destino del dataset",
     )
     analizador.add_argument(
+        "--carpeta-videos",
+        type=Path,
+        default=CARPETA_VIDEOS,
+        help="Carpeta de vídeos YOLO",
+    )
+    analizador.add_argument(
         "--puerto", type=int, default=PUERTO_DEFECTO, help="Puerto local"
     )
     analizador.add_argument(
@@ -674,9 +763,10 @@ def _crear_motor_real(argumentos: argparse.Namespace) -> tuple[Any, type[Any]]:
 def crear_aplicacion(
     motor: Any,
     configuracion: ConfiguracionServidor | None = None,
+    tripode: Tripode | None = None,
 ) -> Starlette:
     ajustes = configuracion or ConfiguracionServidor()
-    contexto = ContextoServidor(motor=motor, configuracion=ajustes)
+    contexto = ContextoServidor(motor=motor, configuracion=ajustes, tripode=tripode)
     aplicacion = Starlette(
         routes=_construir_rutas(contexto),
         lifespan=_construir_ciclo_vida(contexto),
@@ -688,9 +778,10 @@ def crear_aplicacion(
 def arrancar_servidor(
     motor: Any,
     configuracion: ConfiguracionServidor,
+    tripode: Tripode | None = None,
 ) -> int:
     _verificar_puerto_libre(configuracion.puerto)
-    aplicacion = crear_aplicacion(motor, configuracion)
+    aplicacion = crear_aplicacion(motor, configuracion, tripode)
     ajustes_uvicorn = uvicorn.Config(
         aplicacion,
         host=HOST_LOCAL,
@@ -725,7 +816,7 @@ def main(argumentos: list[str] | None = None) -> int:
             gestionar_motor=True,
             clase_ficha=clase_ficha,
         )
-        return arrancar_servidor(motor, configuracion)
+        return arrancar_servidor(motor, configuracion, Tripode(opciones.carpeta_videos))
     except KeyboardInterrupt:
         return 0
     except Exception as error:  # noqa: BLE001

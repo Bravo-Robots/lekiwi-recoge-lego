@@ -44,10 +44,45 @@
 
     .disposicion {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr);
       gap: var(--espacio);
       height: 100vh;
       padding: var(--espacio);
+    }
+
+    .barra-pestanas {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .boton-pestana {
+      background: var(--panel);
+      color: var(--texto-tenue);
+      border: 2px solid var(--borde);
+      border-radius: 10px;
+      padding: 8px 20px;
+      font-size: clamp(14px, 1.15vw, 18px);
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .boton-pestana.activa {
+      background: #0c4a6e;
+      color: var(--texto);
+      border-color: #38bdf8;
+    }
+
+    .vista-agarre,
+    .vista-yolo {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      gap: var(--espacio);
+      min-height: 0;
+    }
+
+    .oculta {
+      display: none;
     }
 
     .barra-fase {
@@ -543,17 +578,135 @@
       cursor: pointer;
     }
 
+    .aviso-yolo {
+      display: none;
+      align-items: center;
+      padding: clamp(10px, 1.1vh, 14px) clamp(14px, 1.5vw, 20px);
+      border-radius: var(--radio);
+      border: 3px solid var(--borde);
+      font-size: clamp(14px, 1.2vw, 19px);
+      font-weight: 800;
+    }
+
+    .aviso-yolo.visible {
+      display: flex;
+    }
+
+    .aviso-yolo.aviso-yolo-error {
+      background: var(--rojo-fondo);
+      border-color: var(--rojo);
+    }
+
+    .aviso-yolo.aviso-yolo-alerta {
+      background: var(--ambar-fondo);
+      border-color: var(--ambar);
+    }
+
+    .zona-camara-yolo {
+      display: flex;
+      min-height: 0;
+    }
+
+    .zona-camara-yolo .tarjeta-camara {
+      width: 100%;
+      height: 100%;
+    }
+
+    .panel-inferior-yolo {
+      display: grid;
+      grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.25fr);
+      gap: var(--espacio);
+      align-items: stretch;
+    }
+
+    .fila-luz-yolo {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .fila-uso-yolo {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+
+    .yolo-accion-fila {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      align-items: stretch;
+    }
+
+    .yolo-metricas {
+      background: var(--panel-suave);
+      border: 2px solid var(--borde);
+      border-radius: 10px;
+      padding: 8px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: center;
+      min-width: 130px;
+    }
+
+    .yolo-cronometro {
+      font-size: clamp(20px, 2vw, 30px);
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+
+    .yolo-imagenes {
+      font-size: clamp(12px, 0.95vw, 15px);
+      color: var(--texto-tenue);
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .yolo-lista-contenedor {
+      overflow-y: auto;
+      max-height: 22vh;
+      min-height: 110px;
+    }
+
+    .tabla-videos-yolo {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: clamp(12px, 0.95vw, 15px);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tabla-videos-yolo th,
+    .tabla-videos-yolo td {
+      border: 1px solid var(--borde);
+      padding: 5px 8px;
+      text-align: left;
+    }
+
+    .tabla-videos-yolo th {
+      background: var(--panel-suave);
+      color: var(--texto-tenue);
+      font-weight: 800;
+    }
+
     @media (max-width: 1100px), (max-height: 640px) {
       html, body { overflow: auto; }
       .disposicion { height: auto; min-height: 100vh; }
-      .zona-camaras { min-height: 300px; }
-      .panel-inferior { grid-template-columns: 1fr; }
+      .zona-camaras, .zona-camara-yolo { min-height: 300px; }
+      .panel-inferior, .panel-inferior-yolo { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <div class="disposicion">
-    <header id="barra-fase" class="barra-fase fase-pausado">
+    <nav class="barra-pestanas" aria-label="Modos de grabación">
+      <button id="pestana-agarre" class="boton-pestana activa" type="button">Agarre</button>
+      <button id="pestana-yolo" class="boton-pestana" type="button">YOLO</button>
+    </nav>
+
+    <div id="vista-agarre" class="vista-agarre">
+      <header id="barra-fase" class="barra-fase fase-pausado">
       <div class="fase-principal">
         <span id="fase-icono" class="fase-icono" aria-hidden="true">⏸</span>
         <div class="fase-textos">
@@ -651,6 +804,59 @@
         </table>
       </div>
     </section>
+    </div>
+
+    <section id="vista-yolo" class="vista-yolo oculta" aria-label="Grabación YOLO">
+      <div id="yolo-aviso" class="aviso-yolo" role="status"></div>
+
+      <main class="zona-camara-yolo">
+        <section class="tarjeta-camara">
+          <canvas id="lienzo-tripode" width="1920" height="1080"></canvas>
+          <div class="etiqueta-camara">Cámara trípode</div>
+        </section>
+      </main>
+
+      <section class="panel-inferior-yolo">
+        <div class="tarjeta">
+          <div class="titulo-seccion">
+            <span>Grabación YOLO</span>
+            <span id="yolo-estado-base">Base: solo en listo</span>
+          </div>
+          <div id="yolo-contenedor-luz" class="fila-luz-yolo" aria-label="Luz"></div>
+          <div id="yolo-contenedor-uso" class="fila-uso-yolo" aria-label="Uso"></div>
+          <div class="yolo-accion-fila">
+            <button id="yolo-boton-grabar" class="boton-accion accion-primaria" type="button" disabled>
+              Grabar
+            </button>
+            <div class="yolo-metricas">
+              <div id="yolo-cronometro" class="yolo-cronometro">00:00</div>
+              <div id="yolo-imagenes" class="yolo-imagenes">0 imágenes</div>
+            </div>
+          </div>
+          <div id="yolo-error-accion" class="aviso-error-accion" role="alert"></div>
+        </div>
+
+        <div class="tarjeta">
+          <div class="titulo-seccion">
+            <span>Vídeos grabados</span>
+            <span id="yolo-recuento">Entrenar: 0 · Validar: 0</span>
+          </div>
+          <div class="yolo-lista-contenedor">
+            <table class="tabla-videos-yolo" aria-label="Vídeos YOLO grabados">
+              <thead>
+                <tr>
+                  <th>Nombre</th>
+                  <th>Luz</th>
+                  <th>Uso</th>
+                  <th>Duración</th>
+                </tr>
+              </thead>
+              <tbody id="yolo-lista-videos"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </section>
   </div>
 
   <div id="capa-desconexion" class="capa-desconexion" role="alertdialog" aria-modal="true">
@@ -726,6 +932,16 @@
     };
 
     const TECLAS_BASE = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyZ", "KeyX"]);
+    const PESTANA_AGARRE = "agarre";
+    const PESTANA_YOLO = "yolo";
+    const LUCES_YOLO = ["encendida", "apagada", "mezcla"];
+    const USOS_YOLO = ["entrenar", "validar"];
+    const RUTA_YOLO_GRABAR = "/api/yolo/grabar";
+    const RUTA_YOLO_PARAR = "/api/yolo/parar";
+    const NOMBRE_CAMARA_TRIPODE = "tripode";
+    const SEGUNDOS_POR_MINUTO = 60;
+    const DIGITOS_TIEMPO = 2;
+    const COLUMNAS_TABLA_YOLO = 4;
 
     // --- Estado ---
 
@@ -760,6 +976,12 @@
       contextoAudio: null,
       conexionControl: null,
       conexionesCamaras: {},
+      pestanaActiva: PESTANA_AGARRE,
+      estadoYolo: null,
+      luzYolo: LUCES_YOLO[0],
+      usoYolo: USOS_YOLO[0],
+      accionYoloEnCurso: false,
+      claveVideosYoloAnterior: "",
     };
 
     const elementos = {
@@ -799,6 +1021,21 @@
       tituloDesconexion: document.getElementById("titulo-desconexion"),
       textoDesconexion: document.getElementById("texto-desconexion"),
       botonReintentar: document.getElementById("boton-reintentar"),
+      pestanaAgarre: document.getElementById("pestana-agarre"),
+      pestanaYolo: document.getElementById("pestana-yolo"),
+      vistaAgarre: document.getElementById("vista-agarre"),
+      vistaYolo: document.getElementById("vista-yolo"),
+      lienzoTripode: document.getElementById("lienzo-tripode"),
+      yoloAviso: document.getElementById("yolo-aviso"),
+      yoloEstadoBase: document.getElementById("yolo-estado-base"),
+      yoloContenedorLuz: document.getElementById("yolo-contenedor-luz"),
+      yoloContenedorUso: document.getElementById("yolo-contenedor-uso"),
+      yoloBotonGrabar: document.getElementById("yolo-boton-grabar"),
+      yoloCronometro: document.getElementById("yolo-cronometro"),
+      yoloImagenes: document.getElementById("yolo-imagenes"),
+      yoloErrorAccion: document.getElementById("yolo-error-accion"),
+      yoloRecuento: document.getElementById("yolo-recuento"),
+      yoloListaVideos: document.getElementById("yolo-lista-videos"),
     };
 
     // --- Audio ---
@@ -1375,9 +1612,13 @@
       elementos.textoBotonPausa.textContent = fase === "pausado"
         ? "Activar seguimiento"
         : "Pausar seguimiento";
-      elementos.etiquetaEstadoBase.textContent = fase === "listo"
+      const textoBase = fase === "listo"
         ? "Base: activa (WASD / ZX)"
         : "Base: solo en listo";
+      elementos.etiquetaEstadoBase.textContent = textoBase;
+      if (elementos.yoloEstadoBase) {
+        elementos.yoloEstadoBase.textContent = textoBase;
+      }
     }
 
     function actualizarUltimaDemo(estado) {
@@ -1482,19 +1723,364 @@
       actualizarTablaAvance(estado);
     }
 
+    // --- Pestañas y YOLO ---
+
+    function formatearMinutosSegundos(segundos) {
+      const total = Math.max(0, Math.floor(Number(segundos) || 0));
+      const minutos = Math.floor(total / SEGUNDOS_POR_MINUTO);
+      const resto = total % SEGUNDOS_POR_MINUTO;
+      const textoMinutos = String(minutos).padStart(DIGITOS_TIEMPO, "0");
+      const textoSegundos = String(resto).padStart(DIGITOS_TIEMPO, "0");
+      return `${textoMinutos}:${textoSegundos}`;
+    }
+
+    function mostrarErrorYolo(texto) {
+      if (elementos.yoloErrorAccion) {
+        elementos.yoloErrorAccion.textContent = texto || "";
+      }
+    }
+
+    function yoloGrabando() {
+      return Boolean(aplicacion.estadoYolo && aplicacion.estadoYolo.grabando);
+    }
+
+    function yoloSelectoresBloqueados() {
+      return yoloGrabando() || aplicacion.accionYoloEnCurso;
+    }
+
+    function seleccionarLuzYolo(luz) {
+      if (yoloSelectoresBloqueados() || !LUCES_YOLO.includes(luz)) {
+        return;
+      }
+      aplicacion.luzYolo = luz;
+      actualizarSelectoresYolo();
+    }
+
+    function seleccionarUsoYolo(uso) {
+      if (yoloSelectoresBloqueados() || !USOS_YOLO.includes(uso)) {
+        return;
+      }
+      aplicacion.usoYolo = uso;
+      actualizarSelectoresYolo();
+    }
+
+    function construirBotonesGrupoYolo(contenedor, opciones, alElegir) {
+      if (!contenedor) {
+        return;
+      }
+      for (const valor of opciones) {
+        const boton = document.createElement("button");
+        boton.type = "button";
+        boton.className = "boton-opcion";
+        boton.dataset.valor = valor;
+        boton.textContent = valor;
+        boton.addEventListener("click", () => alElegir(valor));
+        contenedor.appendChild(boton);
+      }
+    }
+
+    function construirControlesYolo() {
+      construirBotonesGrupoYolo(elementos.yoloContenedorLuz, LUCES_YOLO, seleccionarLuzYolo);
+      construirBotonesGrupoYolo(elementos.yoloContenedorUso, USOS_YOLO, seleccionarUsoYolo);
+    }
+
+    function actualizarGrupoBotonesYolo(contenedor, valorActual, bloqueado) {
+      if (!contenedor) {
+        return;
+      }
+      for (const boton of contenedor.children) {
+        boton.classList.toggle("seleccionado", boton.dataset.valor === valorActual);
+        boton.disabled = bloqueado;
+      }
+    }
+
+    function actualizarSelectoresYolo() {
+      const bloqueado = yoloSelectoresBloqueados();
+      actualizarGrupoBotonesYolo(elementos.yoloContenedorLuz, aplicacion.luzYolo, bloqueado);
+      actualizarGrupoBotonesYolo(elementos.yoloContenedorUso, aplicacion.usoYolo, bloqueado);
+    }
+
+    function actualizarAvisoYolo(estadoYolo) {
+      const aviso = elementos.yoloAviso;
+      if (!aviso) {
+        return;
+      }
+      aviso.classList.remove("visible", "aviso-yolo-error", "aviso-yolo-alerta");
+      if (estadoYolo === null) {
+        aviso.textContent = "Trípode no conectado";
+        aviso.classList.add("visible", "aviso-yolo-error");
+        return;
+      }
+      if (!estadoYolo.disponible) {
+        const detalle = estadoYolo.error ? `: ${estadoYolo.error}` : "";
+        aviso.textContent = `Trípode no disponible${detalle}`;
+        aviso.classList.add("visible", "aviso-yolo-error");
+        return;
+      }
+      if (!estadoYolo.malla_vigente) {
+        aviso.textContent = "Malla no vigente: recalibra la malla antes de grabar";
+        aviso.classList.add("visible", "aviso-yolo-alerta");
+        return;
+      }
+      aviso.textContent = "";
+    }
+
+    function actualizarControlesGrabacionYolo(estadoYolo) {
+      const grabando = Boolean(estadoYolo && estadoYolo.grabando);
+      const disponible = Boolean(estadoYolo && estadoYolo.disponible);
+      const boton = elementos.yoloBotonGrabar;
+      if (boton) {
+        boton.textContent = grabando ? "Parar" : "Grabar";
+        boton.classList.toggle("accion-primaria", !grabando);
+        boton.classList.toggle("accion-detener", grabando);
+        const habilitado = aplicacion.conectado && !aplicacion.accionYoloEnCurso && (grabando || disponible);
+        boton.disabled = !habilitado;
+      }
+      const actual = grabando && estadoYolo.actual ? estadoYolo.actual : null;
+      if (elementos.yoloCronometro) {
+        elementos.yoloCronometro.textContent = formatearMinutosSegundos(actual ? actual.segundos : 0);
+      }
+      if (elementos.yoloImagenes) {
+        const total = actual ? Number(actual.imagenes || 0) : 0;
+        elementos.yoloImagenes.textContent = total === 1 ? "1 imagen" : `${total} imágenes`;
+      }
+    }
+
+    function contarVideosPorUso(videos) {
+      let entrenar = 0;
+      let validar = 0;
+      for (const video of videos) {
+        if (video.uso === USOS_YOLO[0]) {
+          entrenar += 1;
+        } else if (video.uso === USOS_YOLO[1]) {
+          validar += 1;
+        }
+      }
+      return { entrenar, validar };
+    }
+
+    function crearFilaVideoYolo(video) {
+      const fila = document.createElement("tr");
+      const columnas = [
+        video.nombre || "",
+        video.luz || "",
+        video.uso || "",
+        formatearMinutosSegundos(video.segundos),
+      ];
+      for (const texto of columnas) {
+        const celda = document.createElement("td");
+        celda.textContent = texto;
+        fila.appendChild(celda);
+      }
+      return fila;
+    }
+
+    function renderizarFilasVideosYolo(videos) {
+      if (!elementos.yoloListaVideos) {
+        return;
+      }
+      elementos.yoloListaVideos.textContent = "";
+      if (videos.length === 0) {
+        const fila = document.createElement("tr");
+        const celda = document.createElement("td");
+        celda.colSpan = COLUMNAS_TABLA_YOLO;
+        celda.textContent = "Ningún vídeo grabado todavía";
+        fila.appendChild(celda);
+        elementos.yoloListaVideos.appendChild(fila);
+        return;
+      }
+      for (const video of videos) {
+        elementos.yoloListaVideos.appendChild(crearFilaVideoYolo(video));
+      }
+    }
+
+    function actualizarListaVideosYolo(estadoYolo) {
+      const videos = estadoYolo && Array.isArray(estadoYolo.videos) ? estadoYolo.videos : [];
+      const clave = JSON.stringify(videos);
+      if (clave === aplicacion.claveVideosYoloAnterior) {
+        return;
+      }
+      aplicacion.claveVideosYoloAnterior = clave;
+      const recuento = contarVideosPorUso(videos);
+      if (elementos.yoloRecuento) {
+        elementos.yoloRecuento.textContent = `Entrenar: ${recuento.entrenar} · Validar: ${recuento.validar}`;
+      }
+      renderizarFilasVideosYolo(videos);
+    }
+
+    function sincronizarSeleccionYoloActiva(estadoYolo) {
+      if (!estadoYolo || !estadoYolo.grabando || !estadoYolo.actual) {
+        return;
+      }
+      if (LUCES_YOLO.includes(estadoYolo.actual.luz)) {
+        aplicacion.luzYolo = estadoYolo.actual.luz;
+      }
+      if (USOS_YOLO.includes(estadoYolo.actual.uso)) {
+        aplicacion.usoYolo = estadoYolo.actual.uso;
+      }
+    }
+
+    function tripodeDisponible(estadoYolo) {
+      return Boolean(estadoYolo && estadoYolo.disponible);
+    }
+
+    function aplicarEstadoYolo(estadoYolo) {
+      const disponibleAntes = tripodeDisponible(aplicacion.estadoYolo);
+      aplicacion.estadoYolo = estadoYolo || null;
+      const disponibleAhora = tripodeDisponible(aplicacion.estadoYolo);
+      sincronizarSeleccionYoloActiva(aplicacion.estadoYolo);
+      actualizarAvisoYolo(aplicacion.estadoYolo);
+      actualizarSelectoresYolo();
+      actualizarControlesGrabacionYolo(aplicacion.estadoYolo);
+      actualizarListaVideosYolo(aplicacion.estadoYolo);
+      if (disponibleAntes !== disponibleAhora) {
+        sincronizarCamaraTripode();
+      }
+    }
+
+    async function enviarOrdenYolo(ruta, cuerpo, sesionLocal) {
+      const respuesta = await fetch(ruta, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Token-Sesion": TOKEN_SESION,
+          "X-Cliente-Id": aplicacion.clienteId,
+        },
+        body: JSON.stringify(cuerpo || {}),
+      });
+      if (aplicacion.idSesionControl !== sesionLocal) {
+        return null;
+      }
+      const datos = await respuesta.json().catch(() => ({}));
+      if (!respuesta.ok) {
+        mostrarErrorYolo(datos.error || "Orden YOLO rechazada por el servidor");
+        reproducirSonido("error");
+        return null;
+      }
+      mostrarErrorYolo("");
+      return datos;
+    }
+
+    function completarOrdenYolo(datos, sonido) {
+      reproducirSonido(sonido);
+      if (Object.prototype.hasOwnProperty.call(datos, "yolo")) {
+        aplicarEstadoYolo(datos.yolo);
+      }
+    }
+
+    async function alternarGrabacionYolo() {
+      if (!aplicacion.conectado || !aplicacion.clienteId || aplicacion.accionYoloEnCurso) {
+        return;
+      }
+      const grabando = yoloGrabando();
+      const ruta = grabando ? RUTA_YOLO_PARAR : RUTA_YOLO_GRABAR;
+      const cuerpo = grabando ? {} : { luz: aplicacion.luzYolo, uso: aplicacion.usoYolo };
+      const sonido = grabando ? "terminar" : "empezar";
+      const sesionLocal = aplicacion.idSesionControl;
+      aplicacion.accionYoloEnCurso = true;
+      actualizarSelectoresYolo();
+      actualizarControlesGrabacionYolo(aplicacion.estadoYolo);
+      try {
+        const datos = await enviarOrdenYolo(ruta, cuerpo, sesionLocal);
+        if (aplicacion.idSesionControl === sesionLocal && datos) {
+          completarOrdenYolo(datos, sonido);
+        }
+      } catch (_error) {
+        if (aplicacion.idSesionControl === sesionLocal) {
+          mostrarErrorYolo("No se pudo enviar la orden YOLO al servidor");
+        }
+      } finally {
+        if (aplicacion.idSesionControl === sesionLocal) {
+          aplicacion.accionYoloEnCurso = false;
+          actualizarSelectoresYolo();
+          actualizarControlesGrabacionYolo(aplicacion.estadoYolo);
+        }
+      }
+    }
+
+    function tripodeDebeEstarConectado() {
+      return Boolean(
+        aplicacion.pestanaActiva === PESTANA_YOLO &&
+        !document.hidden &&
+        !aplicacion.bloqueadoPorOtraPestana &&
+        aplicacion.estadoYolo &&
+        aplicacion.estadoYolo.disponible &&
+        elementos.lienzoTripode
+      );
+    }
+
+    function cancelarReconexionCamara(nombre) {
+      const temporizador = aplicacion.temporizadoresCamaras[nombre];
+      if (temporizador) {
+        clearTimeout(temporizador);
+        aplicacion.temporizadoresCamaras[nombre] = null;
+      }
+    }
+
+    function desconectarCamaraTripode() {
+      cancelarReconexionCamara(NOMBRE_CAMARA_TRIPODE);
+      const socket = aplicacion.conexionesCamaras[NOMBRE_CAMARA_TRIPODE];
+      aplicacion.conexionesCamaras[NOMBRE_CAMARA_TRIPODE] = null;
+      if (socket && socket.readyState <= WebSocket.OPEN) {
+        socket.close();
+      }
+    }
+
+    function sincronizarCamaraTripode() {
+      if (!tripodeDebeEstarConectado()) {
+        desconectarCamaraTripode();
+        return;
+      }
+      const actual = aplicacion.conexionesCamaras[NOMBRE_CAMARA_TRIPODE];
+      if (actual && actual.readyState <= WebSocket.OPEN) {
+        return;
+      }
+      conectarCamara(NOMBRE_CAMARA_TRIPODE, elementos.lienzoTripode);
+    }
+
+    function cambiarPestana(pestana) {
+      const destino = pestana === PESTANA_YOLO ? PESTANA_YOLO : PESTANA_AGARRE;
+      aplicacion.pestanaActiva = destino;
+      const esYolo = destino === PESTANA_YOLO;
+      if (elementos.pestanaAgarre) {
+        elementos.pestanaAgarre.classList.toggle("activa", !esYolo);
+      }
+      if (elementos.pestanaYolo) {
+        elementos.pestanaYolo.classList.toggle("activa", esYolo);
+      }
+      if (elementos.vistaAgarre) {
+        elementos.vistaAgarre.classList.toggle("oculta", esYolo);
+      }
+      if (elementos.vistaYolo) {
+        elementos.vistaYolo.classList.toggle("oculta", !esYolo);
+      }
+      sincronizarCamaraTripode();
+    }
+
     // --- Cámaras por WebSocket (siempre último fotograma) ---
 
     function programarReconexionCamara(nombre, lienzo) {
       if (aplicacion.temporizadoresCamaras[nombre] || aplicacion.bloqueadoPorOtraPestana) {
         return;
       }
+      if (nombre === NOMBRE_CAMARA_TRIPODE && !tripodeDebeEstarConectado()) {
+        return;
+      }
       aplicacion.temporizadoresCamaras[nombre] = setTimeout(() => {
         aplicacion.temporizadoresCamaras[nombre] = null;
+        if (nombre === NOMBRE_CAMARA_TRIPODE && !tripodeDebeEstarConectado()) {
+          return;
+        }
+        const actual = aplicacion.conexionesCamaras[nombre];
+        if (actual && actual.readyState <= WebSocket.OPEN) {
+          return;
+        }
         conectarCamara(nombre, lienzo);
       }, ESPERA_RECONEXION_MS);
     }
 
     function conectarCamara(nombre, lienzo) {
+      cancelarReconexionCamara(nombre);
       const contexto2d = lienzo.getContext("2d");
       let decodificando = false;
       let pendiente = null;
@@ -1618,14 +2204,21 @@
           aplicacion.clienteId = paquete.cliente_id;
           aplicacion.conectado = true;
           aplicacion.accionEnCurso = false;
+          aplicacion.accionYoloEnCurso = false;
           aplicacion.inicioPendiente = false;
           aplicacion.secuenciaMovimiento = 0;
           aplicacion.bloqueadoPorOtraPestana = false;
           elementos.capaDesconexion.classList.remove("visible");
           iniciarLatido(socket);
+          sincronizarCamaraTripode();
         }
         if (paquete.estado) {
           aplicarEstado(paquete.estado);
+        }
+        if (Object.prototype.hasOwnProperty.call(paquete, "yolo")) {
+          aplicarEstadoYolo(paquete.yolo);
+        } else if (paquete.tipo === "sesion") {
+          aplicarEstadoYolo(aplicacion.estadoYolo);
         }
       };
 
@@ -1638,11 +2231,17 @@
         aplicacion.conectado = false;
         aplicacion.clienteId = null;
         aplicacion.accionEnCurso = false;
+        aplicacion.accionYoloEnCurso = false;
         establecerInicioPendiente(false);
         limpiarConfirmacionDescarte();
         detenerMovimientoBase(false);
         const esOtraPestana = evento.code === CODIGO_WS_OTRA_PESTANA;
         aplicacion.bloqueadoPorOtraPestana = esOtraPestana;
+        if (esOtraPestana) {
+          desconectarCamaraTripode();
+        }
+        actualizarSelectoresYolo();
+        actualizarControlesGrabacionYolo(aplicacion.estadoYolo);
         mostrarCapaDesconexion(esOtraPestana);
         if (!esOtraPestana) {
           programarReconexionControl();
@@ -1663,33 +2262,7 @@
       );
     }
 
-    function alPulsarTecla(evento) {
-      if (enCampoTexto()) {
-        if (evento.code === "Escape") {
-          elementos.campoLugar.blur();
-        }
-        return;
-      }
-      if (tieneModificador(evento)) {
-        detenerMovimientoBase(true);
-        return;
-      }
-      if (evento.code === "Space" || evento.code === "Enter") {
-        evento.preventDefault();
-      }
-      if (!aplicacion.conectado) {
-        return;
-      }
-      if (TECLAS_BASE.has(evento.code)) {
-        evento.preventDefault();
-        if (!evento.repeat) {
-          activarTeclaBase(evento.code);
-        }
-        return;
-      }
-      if (evento.repeat) {
-        return;
-      }
+    function procesarAtajoAgarre(evento) {
       const fase = aplicacion.estado ? aplicacion.estado.fase : "";
       if (evento.code === "Space") {
         alternarEmpezarTerminar();
@@ -1702,6 +2275,37 @@
         evento.preventDefault();
         alternarPausa();
       }
+    }
+
+    function alPulsarTecla(evento) {
+      if (enCampoTexto()) {
+        if (evento.code === "Escape") {
+          elementos.campoLugar.blur();
+        }
+        return;
+      }
+      if (tieneModificador(evento)) {
+        detenerMovimientoBase(true);
+        return;
+      }
+      const enAgarre = aplicacion.pestanaActiva === PESTANA_AGARRE;
+      if (enAgarre && (evento.code === "Space" || evento.code === "Enter")) {
+        evento.preventDefault();
+      }
+      if (!aplicacion.conectado) {
+        return;
+      }
+      if (TECLAS_BASE.has(evento.code)) {
+        evento.preventDefault();
+        if (!evento.repeat) {
+          activarTeclaBase(evento.code);
+        }
+        return;
+      }
+      if (!enAgarre || evento.repeat) {
+        return;
+      }
+      procesarAtajoAgarre(evento);
     }
 
     function alSoltarTecla(evento) {
@@ -1724,6 +2328,27 @@
         boton.addEventListener("pointerup", () => soltarTeclaBase(codigo));
         boton.addEventListener("pointerleave", () => soltarTeclaBase(codigo));
         boton.addEventListener("pointercancel", () => soltarTeclaBase(codigo));
+      }
+    }
+
+    function vincularEventosPestanasYolo() {
+      if (elementos.pestanaAgarre) {
+        elementos.pestanaAgarre.addEventListener("click", (evento) => {
+          evento.currentTarget.blur();
+          cambiarPestana(PESTANA_AGARRE);
+        });
+      }
+      if (elementos.pestanaYolo) {
+        elementos.pestanaYolo.addEventListener("click", (evento) => {
+          evento.currentTarget.blur();
+          cambiarPestana(PESTANA_YOLO);
+        });
+      }
+      if (elementos.yoloBotonGrabar) {
+        elementos.yoloBotonGrabar.addEventListener("click", (evento) => {
+          evento.currentTarget.blur();
+          alternarGrabacionYolo();
+        });
       }
     }
 
@@ -1754,6 +2379,7 @@
         aplicacion.bloqueadoPorOtraPestana = false;
         conectarControl();
       });
+      vincularEventosPestanasYolo();
       elementos.campoLugar.value = localStorage.getItem(CLAVE_LUGAR) || "malla";
       elementos.campoLugar.addEventListener("input", () => {
         localStorage.setItem(CLAVE_LUGAR, elementos.campoLugar.value);
@@ -1767,6 +2393,7 @@
         if (document.hidden) {
           detenerMovimientoBase(true);
         }
+        sincronizarCamaraTripode();
       });
       vincularBotonesBase();
     }
@@ -1775,7 +2402,9 @@
       actualizarBotonSilencio();
       construirBotonesPieza();
       construirCabeceraTabla();
+      construirControlesYolo();
       actualizarSelectorPieza();
+      aplicarEstadoYolo(null);
       inicializarEventos();
       conectarControl();
       conectarCamara("front", elementos.lienzoFrontal);

@@ -31,7 +31,7 @@ PRECISION_CONTORNO = 0.05
 MARGEN_CELDA = 0.25
 CORRECCION_BITS = 1.0
 
-RUIDO_PIXEL = 0.3
+RUIDO_PIXEL = 1.0  # esquinas de ArUcos pequeños vistos de lado: medio píxel ya mueve la escala un 2 %
 RUIDO_CINTA_CM = 0.5
 PESO_ANCLA = 1000.0
 INDICE_MARCADORES = 8

@@ -36,9 +36,14 @@ function crearListaClases() {
 }
 
 function crearElemento(id) {
+  let textoInterno = "";
   const elemento = {
     id,
-    textContent: "",
+    get textContent() { return textoInterno; },
+    set textContent(valor) {
+      textoInterno = String(valor);
+      this.children = [];
+    },
     value: "",
     disabled: false,
     className: "",
@@ -73,6 +78,10 @@ for (const id of [
   "etiqueta-propuesta", "campo-lugar", "bloque-ultima-demo", "etiqueta-total-demos",
   "barra-progreso-relleno", "cabecera-tabla", "cuerpo-tabla", "capa-desconexion",
   "titulo-desconexion", "texto-desconexion", "boton-reintentar",
+  "pestana-agarre", "pestana-yolo", "vista-agarre", "vista-yolo", "lienzo-tripode",
+  "yolo-aviso", "yolo-estado-base", "yolo-contenedor-luz", "yolo-contenedor-uso",
+  "yolo-boton-grabar", "yolo-cronometro", "yolo-imagenes", "yolo-error-accion",
+  "yolo-recuento", "yolo-lista-videos",
 ]) {
   crearElemento(id);
 }
@@ -123,8 +132,23 @@ global.fetch = (ruta, opciones) => {
 };
 global.setInterval = () => 1;
 global.clearInterval = () => {};
-global.setTimeout = () => 1;
-global.clearTimeout = () => {};
+let siguienteTemporizador = 1;
+const temporizadores = new Map();
+global.setTimeout = (fn, ms) => {
+  const id = siguienteTemporizador++;
+  temporizadores.set(id, { fn, ms });
+  return id;
+};
+global.clearTimeout = (id) => {
+  temporizadores.delete(id);
+};
+function dispararTemporizadores() {
+  const pendientes = Array.from(temporizadores.entries());
+  temporizadores.clear();
+  for (const [, entrada] of pendientes) {
+    entrada.fn();
+  }
+}
 
 __CODIGO_PANEL__
 
@@ -145,23 +169,27 @@ const estadoBase = {
   ficha_activa: null,
 };
 
-function enviarSesion(cambios) {
-  wsControl.onmessage({
-    data: JSON.stringify({
-      tipo: "sesion",
-      cliente_id: "c1",
-      estado: { ...estadoBase, ...cambios },
-    }),
-  });
+function enviarSesion(cambios, yolo) {
+  const paquete = {
+    tipo: "sesion",
+    cliente_id: "c1",
+    estado: { ...estadoBase, ...cambios },
+  };
+  if (arguments.length >= 2) {
+    paquete.yolo = yolo;
+  }
+  wsControl.onmessage({ data: JSON.stringify(paquete) });
 }
 
-function enviarEstado(cambios) {
-  wsControl.onmessage({
-    data: JSON.stringify({
-      tipo: "estado",
-      estado: { ...estadoBase, ...cambios },
-    }),
-  });
+function enviarEstado(cambios, yolo) {
+  const paquete = {
+    tipo: "estado",
+    estado: { ...estadoBase, ...cambios },
+  };
+  if (arguments.length >= 2) {
+    paquete.yolo = yolo;
+  }
+  wsControl.onmessage({ data: JSON.stringify(paquete) });
 }
 
 function pulsarTecla(code, extras = {}) {
@@ -371,6 +399,371 @@ assert.strictEqual(total2x4, "5/24");
 console.log("JS_OK");
 """
 
+ESCENARIO_YOLO_PESTANAS_Y_WS_TRIPODE_JS = """
+function socketsTripode() {
+  return sockets.filter((s) => s.url.includes("/ws/camara/tripode"));
+}
+
+const yoloDisponible = {
+  disponible: true,
+  error: null,
+  malla_vigente: true,
+  grabando: false,
+  actual: null,
+  videos: [],
+};
+
+assert.strictEqual(aplicacion.pestanaActiva, "agarre");
+assert.strictEqual(socketsTripode().length, 0);
+
+enviarSesion({ fase: "listo" }, null);
+elementosPorId["pestana-yolo"].listeners.click({ currentTarget: elementosPorId["pestana-yolo"] });
+assert.strictEqual(aplicacion.pestanaActiva, "yolo");
+assert.strictEqual(elementosPorId["pestana-yolo"].classList.contains("activa"), true);
+assert.strictEqual(elementosPorId["pestana-agarre"].classList.contains("activa"), false);
+assert.strictEqual(elementosPorId["vista-agarre"].classList.contains("oculta"), true);
+assert.strictEqual(elementosPorId["vista-yolo"].classList.contains("oculta"), false);
+assert.strictEqual(socketsTripode().length, 0);
+assert.strictEqual(temporizadores.size, 0);
+
+enviarEstado({ fase: "listo" }, { ...yoloDisponible, disponible: false, error: "Sin cámara" });
+assert.strictEqual(socketsTripode().length, 0);
+assert.strictEqual(temporizadores.size, 0);
+
+enviarEstado({ fase: "listo" }, yoloDisponible);
+assert.strictEqual(socketsTripode().length, 1);
+assert.ok(socketsTripode()[0].url.includes("token=tok-panel"));
+
+const wsTripodePrimero = socketsTripode()[0];
+elementosPorId["pestana-agarre"].listeners.click({ currentTarget: elementosPorId["pestana-agarre"] });
+assert.strictEqual(aplicacion.pestanaActiva, "agarre");
+assert.strictEqual(wsTripodePrimero.readyState, 3);
+assert.strictEqual(elementosPorId["vista-yolo"].classList.contains("oculta"), true);
+
+wsTripodePrimero.onclose();
+dispararTemporizadores();
+assert.strictEqual(socketsTripode().length, 1);
+
+cambiarPestana("yolo");
+assert.strictEqual(socketsTripode().length, 2);
+const wsTripodeSegundo = socketsTripode()[1];
+document.hidden = true;
+listeners["doc:visibilitychange"]();
+assert.strictEqual(wsTripodeSegundo.readyState, 3);
+document.hidden = false;
+listeners["doc:visibilitychange"]();
+assert.strictEqual(socketsTripode().length, 3);
+
+const wsTripodeTercero = socketsTripode()[2];
+enviarEstado({ fase: "listo" }, { ...yoloDisponible, disponible: false, error: "Desconectada" });
+assert.strictEqual(wsTripodeTercero.readyState, 3);
+wsTripodeTercero.onclose();
+dispararTemporizadores();
+assert.strictEqual(socketsTripode().length, 3);
+console.log("JS_OK");
+"""
+
+ESCENARIO_YOLO_RECONEXION_MANUAL_CANCELA_TEMPORIZADOR_JS = """
+function socketsTripode() {
+  return sockets.filter((s) => s.url.includes("/ws/camara/tripode"));
+}
+
+enviarSesion({ fase: "listo" }, {
+  disponible: true,
+  error: null,
+  malla_vigente: true,
+  grabando: false,
+  actual: null,
+  videos: [],
+});
+elementosPorId["pestana-yolo"].listeners.click({ currentTarget: elementosPorId["pestana-yolo"] });
+assert.strictEqual(socketsTripode().length, 1);
+
+const wsCaido = socketsTripode()[0];
+wsCaido.readyState = 3;
+wsCaido.onclose();
+assert.strictEqual(temporizadores.size, 1);
+
+elementosPorId["pestana-yolo"].listeners.click({ currentTarget: elementosPorId["pestana-yolo"] });
+assert.strictEqual(socketsTripode().length, 2);
+const wsNuevo = socketsTripode()[1];
+assert.strictEqual(wsNuevo.readyState, 1);
+assert.strictEqual(temporizadores.size, 0);
+
+dispararTemporizadores();
+assert.strictEqual(wsNuevo.readyState, 1);
+assert.strictEqual(socketsTripode().length, 2);
+console.log("JS_OK");
+"""
+
+ESCENARIO_YOLO_ESTADOS_REPETIDOS_NO_ACELERAN_REINTENTO_JS = """
+function socketsTripode() {
+  return sockets.filter((s) => s.url.includes("/ws/camara/tripode"));
+}
+
+const yoloDisponible = {
+  disponible: true,
+  error: null,
+  malla_vigente: true,
+  grabando: false,
+  actual: null,
+  videos: [],
+};
+
+enviarSesion({ fase: "listo" }, yoloDisponible);
+elementosPorId["pestana-yolo"].listeners.click({ currentTarget: elementosPorId["pestana-yolo"] });
+assert.strictEqual(socketsTripode().length, 1);
+
+const wsCaido = socketsTripode()[0];
+wsCaido.readyState = 3;
+wsCaido.onclose();
+assert.strictEqual(temporizadores.size, 1);
+
+for (let i = 0; i < 10; i += 1) {
+  enviarEstado({ fase: "listo" }, yoloDisponible);
+}
+assert.strictEqual(socketsTripode().length, 1);
+assert.strictEqual(temporizadores.size, 1);
+
+dispararTemporizadores();
+assert.strictEqual(socketsTripode().length, 2);
+assert.strictEqual(socketsTripode()[1].readyState, 1);
+assert.strictEqual(temporizadores.size, 0);
+console.log("JS_OK");
+"""
+
+ESCENARIO_YOLO_GRABAR_PARAR_Y_SELECTORES_JS = """
+(async () => {
+  const yoloListo = {
+    disponible: true,
+    error: null,
+    malla_vigente: true,
+    grabando: false,
+    actual: null,
+    videos: [
+      { nombre: "v1.mp4", luz: "encendida", uso: "entrenar", segundos: 65, imagenes: 120 },
+    ],
+  };
+  enviarSesion({ fase: "listo" }, yoloListo);
+  cambiarPestana("yolo");
+
+  assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
+  assert.strictEqual(elementosPorId["yolo-boton-grabar"].textContent, "Grabar");
+  assert.strictEqual(elementosPorId["yolo-recuento"].textContent, "Entrenar: 1 · Validar: 0");
+
+  seleccionarLuzYolo("mezcla");
+  seleccionarUsoYolo("validar");
+  elementosPorId["yolo-boton-grabar"].listeners.click({
+    currentTarget: elementosPorId["yolo-boton-grabar"],
+  });
+
+  assert.strictEqual(peticiones.length, 1);
+  assert.strictEqual(peticiones[0].ruta, "/api/yolo/grabar");
+  assert.strictEqual(peticiones[0].opciones.headers["X-Token-Sesion"], "tok-panel");
+  assert.strictEqual(peticiones[0].opciones.headers["X-Cliente-Id"], "c1");
+  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), {
+    luz: "mezcla",
+    uso: "validar",
+  });
+  assert.strictEqual(elementosPorId["yolo-contenedor-luz"].children[0].disabled, true);
+  assert.strictEqual(elementosPorId["yolo-contenedor-uso"].children[0].disabled, true);
+
+  const yoloGrabando = {
+    disponible: true,
+    error: null,
+    malla_vigente: true,
+    grabando: true,
+    actual: { nombre: "v2.mp4", luz: "mezcla", uso: "validar", segundos: 72, imagenes: 45 },
+    videos: yoloListo.videos,
+  };
+  resolversFetch.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ yolo: yoloGrabando }),
+  });
+  await vaciarMicrotareas();
+
+  assert.strictEqual(elementosPorId["yolo-boton-grabar"].textContent, "Parar");
+  assert.strictEqual(elementosPorId["yolo-cronometro"].textContent, "01:12");
+  assert.strictEqual(elementosPorId["yolo-imagenes"].textContent, "45 imágenes");
+  assert.strictEqual(elementosPorId["yolo-contenedor-luz"].children[0].disabled, true);
+  assert.strictEqual(elementosPorId["yolo-contenedor-uso"].children[0].disabled, true);
+
+  seleccionarLuzYolo("apagada");
+  seleccionarUsoYolo("entrenar");
+  assert.strictEqual(aplicacion.luzYolo, "mezcla");
+  assert.strictEqual(aplicacion.usoYolo, "validar");
+
+  elementosPorId["yolo-boton-grabar"].listeners.click({
+    currentTarget: elementosPorId["yolo-boton-grabar"],
+  });
+  assert.strictEqual(peticiones.length, 2);
+  assert.strictEqual(peticiones[1].ruta, "/api/yolo/parar");
+
+  const yoloTrasParar = {
+    disponible: true,
+    error: null,
+    malla_vigente: true,
+    grabando: false,
+    actual: null,
+    videos: [
+      { nombre: "v2.mp4", luz: "mezcla", uso: "validar", segundos: 72, imagenes: 45 },
+      { nombre: "v1.mp4", luz: "encendida", uso: "entrenar", segundos: 65, imagenes: 120 },
+    ],
+  };
+  resolversFetch.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ yolo: yoloTrasParar }),
+  });
+  await vaciarMicrotareas();
+
+  assert.strictEqual(elementosPorId["yolo-boton-grabar"].textContent, "Grabar");
+  assert.strictEqual(elementosPorId["yolo-cronometro"].textContent, "00:00");
+  assert.strictEqual(elementosPorId["yolo-imagenes"].textContent, "0 imágenes");
+  assert.strictEqual(elementosPorId["yolo-contenedor-luz"].children[0].disabled, false);
+  assert.strictEqual(elementosPorId["yolo-contenedor-uso"].children[0].disabled, false);
+  assert.strictEqual(elementosPorId["yolo-recuento"].textContent, "Entrenar: 1 · Validar: 1");
+  const filasVideos = elementosPorId["yolo-lista-videos"].children;
+  assert.strictEqual(filasVideos.length, 2);
+  assert.strictEqual(filasVideos[0].children[0].textContent, "v2.mp4");
+  assert.strictEqual(filasVideos[0].children[3].textContent, "01:12");
+  console.log("JS_OK");
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+"""
+
+ESCENARIO_YOLO_ERRORES_HTTP_JS = """
+(async () => {
+  const yoloBase = {
+    disponible: true,
+    error: null,
+    malla_vigente: true,
+    grabando: false,
+    actual: null,
+    videos: [],
+  };
+  enviarSesion({ fase: "listo" }, yoloBase);
+  cambiarPestana("yolo");
+
+  elementosPorId["yolo-boton-grabar"].listeners.click({
+    currentTarget: elementosPorId["yolo-boton-grabar"],
+  });
+  resolversFetch.shift().resolve({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: "Ya hay una grabación YOLO en curso" }),
+  });
+  await vaciarMicrotareas();
+  assert.strictEqual(
+    elementosPorId["yolo-error-accion"].textContent,
+    "Ya hay una grabación YOLO en curso"
+  );
+  assert.strictEqual(elementosPorId["yolo-contenedor-luz"].children[0].disabled, false);
+
+  elementosPorId["yolo-boton-grabar"].listeners.click({
+    currentTarget: elementosPorId["yolo-boton-grabar"],
+  });
+  resolversFetch.shift().resolve({
+    ok: false,
+    status: 503,
+    json: async () => ({ error: "Trípode no disponible" }),
+  });
+  await vaciarMicrotareas();
+  assert.strictEqual(
+    elementosPorId["yolo-error-accion"].textContent,
+    "Trípode no disponible"
+  );
+  assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
+  console.log("JS_OK");
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+"""
+
+ESCENARIO_YOLO_AVISOS_ESTADO_JS = """
+enviarSesion({ fase: "listo" }, null);
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
+assert.ok(elementosPorId["yolo-aviso"].textContent.toLowerCase().includes("no conectado"));
+assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, true);
+
+enviarEstado({ fase: "listo" }, {
+  disponible: false,
+  error: "Cámara desconectada",
+  malla_vigente: true,
+  grabando: false,
+  actual: null,
+  videos: [],
+});
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
+assert.ok(elementosPorId["yolo-aviso"].textContent.includes("Cámara desconectada"));
+assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, true);
+
+enviarEstado({ fase: "listo" }, {
+  disponible: true,
+  error: null,
+  malla_vigente: false,
+  grabando: false,
+  actual: null,
+  videos: [],
+});
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
+assert.ok(elementosPorId["yolo-aviso"].textContent.toLowerCase().includes("malla"));
+assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
+
+enviarEstado({ fase: "listo" }, {
+  disponible: true,
+  error: null,
+  malla_vigente: true,
+  grabando: false,
+  actual: null,
+  videos: [],
+});
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), false);
+assert.strictEqual(elementosPorId["yolo-aviso"].textContent, "");
+console.log("JS_OK");
+"""
+
+ESCENARIO_YOLO_TECLADO_ESPACIO_Y_WASD_JS = """
+enviarSesion({ fase: "listo" }, {
+  disponible: true,
+  error: null,
+  malla_vigente: true,
+  grabando: false,
+  actual: null,
+  videos: [],
+});
+cambiarPestana("yolo");
+
+pulsarTecla("Space");
+pulsarTecla("KeyP");
+pulsarTecla("Enter");
+pulsarTecla("Backspace");
+assert.strictEqual(peticiones.length, 0);
+
+pulsarTecla("KeyW");
+assert.strictEqual(wsControl.enviados.length, 1);
+assert.strictEqual(wsControl.enviados[0].tipo, "mover_base");
+assert.strictEqual(wsControl.enviados[0].avance, 1);
+listeners["win:keyup"]({ code: "KeyW" });
+assert.strictEqual(wsControl.enviados.length, 2);
+assert.strictEqual(wsControl.enviados[1].avance, 0);
+
+enviarEstado({ fase: "pausado" });
+pulsarTecla("KeyW");
+assert.strictEqual(wsControl.enviados.length, 2);
+
+enviarEstado({ fase: "listo" });
+cambiarPestana("agarre");
+pulsarTecla("Space");
+assert.strictEqual(peticiones.length, 1);
+assert.strictEqual(peticiones[0].ruta, "/api/empezar");
+console.log("JS_OK");
+"""
+
 
 # --- Internas ---
 
@@ -434,6 +827,27 @@ class GrabacionPanelFichasTest(unittest.TestCase):
         self,
     ) -> None:
         self._assert_js_ok(ESCENARIO_BARRA_Y_SUBTOTAL_PROGRESO_JS)
+
+    def test_cambio_pestana_y_websocket_tripode_solo_visible_en_yolo(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_PESTANAS_Y_WS_TRIPODE_JS)
+
+    def test_yolo_reconexion_manual_cancela_temporizador_pendiente(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_RECONEXION_MANUAL_CANCELA_TEMPORIZADOR_JS)
+
+    def test_yolo_estados_repetidos_no_aceleran_reintento_tripode(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_ESTADOS_REPETIDOS_NO_ACELERAN_REINTENTO_JS)
+
+    def test_yolo_grabar_parar_200_bloquea_selectores_y_actualiza_lista(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_GRABAR_PARAR_Y_SELECTORES_JS)
+
+    def test_yolo_errores_409_y_503_muestran_aviso_y_no_bloquean(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_ERRORES_HTTP_JS)
+
+    def test_yolo_avisos_null_no_disponible_y_malla_no_vigente(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_AVISOS_ESTADO_JS)
+
+    def test_yolo_ignora_espacio_y_mantiene_wasd_en_listo(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_TECLADO_ESPACIO_Y_WASD_JS)
 
 
 # --- Entrada ---

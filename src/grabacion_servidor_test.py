@@ -10,15 +10,20 @@ import subprocess
 import threading
 import time
 import unittest
+from contextlib import contextmanager
+from importlib.util import find_spec
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import uvicorn
 import websockets
 from starlette.datastructures import Headers
 from starlette.requests import Request
+from starlette.testclient import TestClient
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from grabacion_demo import _camara_simulada
 from grabacion_servidor import (
     CABECERA_CLIENTE,
     CABECERA_TOKEN,
@@ -26,6 +31,7 @@ from grabacion_servidor import (
     CODIGO_WS_SIN_LATIDO,
     HOST_LOCAL,
     HTTP_CONFLICTO,
+    HTTP_NO_DISPONIBLE,
     HTTP_OK,
     HTTP_PETICION_INVALIDA,
     HTTP_PROHIBIDO,
@@ -38,9 +44,13 @@ from grabacion_servidor import (
     arrancar_servidor,
     crear_aplicacion,
 )
+from tripode import Tripode
 
 # --- Constantes ---
 
+RUTA_GRABAR = "/api/yolo/grabar"
+RUTA_PARAR = "/api/yolo/parar"
+ETIQUETAS = {"luz": "mezcla", "uso": "validar"}
 TOKEN_PRUEBA = "token-secreto-de-prueba-123456"
 FOTOGRAMA_PRUEBA = b"\xff\xd8\xff\xe0JPEG_PRUEBA\xff\xd9"
 ESPERA_ARRANQUE_SEGUNDOS = 3.0
@@ -232,7 +242,89 @@ class _ServidorPrueba:
         self._hilo.join(timeout=LIMITE_CIERRE_SEGUNDOS)
 
 
+@contextmanager
+def _panel_yolo(tripode=None):
+    ajustes = ConfiguracionServidor(token=TOKEN_PRUEBA)
+    origen = f"http://{HOST_LOCAL}:{ajustes.puerto}"
+    aplicacion = crear_aplicacion(MotorEspia(), ajustes, tripode)
+    opciones = {"use_uvloop": find_spec("uvloop") is not None}
+    with (
+        TestClient(
+            aplicacion,
+            base_url=origen,
+            headers={"Origin": origen, "Host": f"{HOST_LOCAL}:{ajustes.puerto}"},
+            backend_options=opciones,
+        ) as cliente,
+        cliente.websocket_connect(f"/ws/control?token={TOKEN_PRUEBA}") as control,
+    ):
+        sesion = control.receive_json()
+        cliente.headers.update(
+            {CABECERA_TOKEN: TOKEN_PRUEBA, CABECERA_CLIENTE: sesion["cliente_id"]}
+        )
+        yield cliente, control
+
+
 # --- Pruebas ---
+
+
+class YoloTest(unittest.TestCase):
+    def setUp(self):
+        carpeta = TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        self.tripode = Tripode(carpeta.name, _camara_simulada)
+
+    def test_sin_tripode(self):
+        with _panel_yolo() as (cliente, control):
+            mensaje = control.receive_json()
+            self.assertEqual(
+                mensaje,
+                {"tipo": "estado", "estado": MotorEspia().estado(), "yolo": None},
+            )
+            respuesta = cliente.post(RUTA_GRABAR, json=ETIQUETAS)
+            self.assertEqual(respuesta.status_code, HTTP_NO_DISPONIBLE)
+            self.assertIn("error", respuesta.json())
+            self.assertEqual(cliente.post(RUTA_PARAR).status_code, HTTP_CONFLICTO)
+            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+
+    def test_validacion(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            for ruta in (RUTA_GRABAR, RUTA_PARAR):
+                token = cliente.post(
+                    ruta, headers={CABECERA_TOKEN: "otro"}, json=ETIQUETAS
+                )
+                self.assertEqual(token.status_code, HTTP_PROHIBIDO)
+                otro = cliente.post(
+                    ruta, headers={CABECERA_CLIENTE: "otro"}, json=ETIQUETAS
+                )
+                self.assertEqual(otro.status_code, HTTP_CONFLICTO)
+            for datos in ({}, {**ETIQUETAS, "uso": []}, {**ETIQUETAS, "luz": "otra"}):
+                respuesta = cliente.post(RUTA_GRABAR, json=datos)
+                self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
+                self.assertIn("error", respuesta.json())
+
+    def test_camara_estado_y_ordenes(self):
+        with _panel_yolo(self.tripode) as (cliente, control):
+            limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
+            while not (estado := control.receive_json()["yolo"])["disponible"]:
+                self.assertLess(time.monotonic(), limite, estado)
+            self.assertTrue(estado["malla_vigente"])
+            ruta = f"/ws/camara/tripode?token={TOKEN_PRUEBA}"
+            with cliente.websocket_connect(ruta) as camara:
+                self.assertTrue(camara.receive_bytes().startswith(b"\xff\xd8"))
+            inicio = cliente.post(RUTA_GRABAR, json=ETIQUETAS)
+            self.assertEqual(inicio.status_code, HTTP_OK)
+            self.assertTrue(inicio.json()["yolo"]["grabando"])
+            repetida = cliente.post(RUTA_GRABAR, json=ETIQUETAS)
+            self.assertEqual(repetida.status_code, HTTP_CONFLICTO)
+            parada = cliente.post(RUTA_PARAR)
+            self.assertEqual(parada.status_code, HTTP_OK)
+            self.assertEqual(len(parada.json()["yolo"]["videos"]), 1)
+            self.assertEqual(cliente.post(RUTA_PARAR).status_code, HTTP_CONFLICTO)
+            self.assertEqual(
+                cliente.post(RUTA_GRABAR, json=ETIQUETAS).status_code, HTTP_OK
+            )
+        self.assertFalse(self.tripode.estado()["disponible"])
+        self.assertEqual(len(self.tripode.estado()["videos"]), 2)
 
 
 class FichaEpisodioTest(unittest.TestCase):
