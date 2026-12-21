@@ -1,0 +1,134 @@
+"""Conecta el cliente del LeKiwi (Pi por wifi) y el brazo leader (USB del PC)."""
+
+import contextlib
+import sys
+
+import zmq
+from lerobot.cameras.opencv import OpenCVCameraConfig
+from lerobot.robots.lekiwi import LeKiwiClient, LeKiwiClientConfig
+from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
+
+# --- Constantes ---
+
+ANCHO_CAMARA = 640
+ALTO_CAMARA = 480
+FPS_CAMARA = 30
+FORMATO_CAMARA = "MJPG"
+
+RUTA_CAMARA_MUNECA = "/dev/v4l/by-path/platform-xhci-hcd.0-usb-0:1:1.0-video-index0"
+RUTA_CAMARA_FRONTAL = "/dev/v4l/by-path/platform-xhci-hcd.1-usb-0:1:1.0-video-index0"
+
+LINGER_ORDENES_ZMQ_MILISEGUNDOS = 200
+LINGER_OBSERVACIONES_ZMQ_MILISEGUNDOS = 0
+TIEMPO_ENVIO_ZMQ_MILISEGUNDOS = 100
+
+
+# --- Internas ---
+
+
+def _construir_camaras() -> dict[str, OpenCVCameraConfig]:
+    return {
+        "wrist": OpenCVCameraConfig(
+            index_or_path=RUTA_CAMARA_MUNECA,
+            width=ANCHO_CAMARA,
+            height=ALTO_CAMARA,
+            fps=FPS_CAMARA,
+            fourcc=FORMATO_CAMARA,
+        ),
+        "front": OpenCVCameraConfig(
+            index_or_path=RUTA_CAMARA_FRONTAL,
+            width=ANCHO_CAMARA,
+            height=ALTO_CAMARA,
+            fps=FPS_CAMARA,
+            fourcc=FORMATO_CAMARA,
+        ),
+    }
+
+
+def _configurar_socket_zmq(
+    socket_zmq: object | None,
+    linger_milisegundos: int,
+    tiempo_envio_milisegundos: int | None = None,
+) -> None:
+    if socket_zmq is None:
+        return
+    socket_zmq.setsockopt(zmq.LINGER, linger_milisegundos)
+    if tiempo_envio_milisegundos is not None:
+        socket_zmq.setsockopt(zmq.SNDTIMEO, tiempo_envio_milisegundos)
+
+
+def _configurar_sockets_cliente(cliente: LeKiwiClient) -> None:
+    _configurar_socket_zmq(
+        getattr(cliente, "zmq_cmd_socket", None),
+        LINGER_ORDENES_ZMQ_MILISEGUNDOS,
+        TIEMPO_ENVIO_ZMQ_MILISEGUNDOS,
+    )
+    _configurar_socket_zmq(
+        getattr(cliente, "zmq_observation_socket", None),
+        LINGER_OBSERVACIONES_ZMQ_MILISEGUNDOS,
+    )
+
+
+def _cerrar_sockets_parciales(cliente: LeKiwiClient) -> None:
+    socket_observaciones = getattr(cliente, "zmq_observation_socket", None)
+    socket_ordenes = getattr(cliente, "zmq_cmd_socket", None)
+    contexto = getattr(cliente, "zmq_context", None)
+    if socket_observaciones is not None:
+        socket_observaciones.close(linger=LINGER_OBSERVACIONES_ZMQ_MILISEGUNDOS)
+    if socket_ordenes is not None:
+        socket_ordenes.close(linger=LINGER_OBSERVACIONES_ZMQ_MILISEGUNDOS)
+    if contexto is not None:
+        contexto.term()
+
+
+def _cerrar_cliente(cliente: LeKiwiClient) -> None:
+    try:
+        _configurar_sockets_cliente(cliente)
+        if cliente.is_connected:
+            cliente.disconnect()
+        else:
+            _cerrar_sockets_parciales(cliente)
+    except Exception as error:  # noqa: BLE001
+        print(f"Aviso: error al cerrar el cliente LeKiwi ({error}).", file=sys.stderr)
+
+
+def _cerrar_maestro(maestro: SO101Leader) -> None:
+    if not maestro.is_connected:
+        return
+    try:
+        maestro.disconnect()
+    except Exception as error:  # noqa: BLE001
+        print(f"Aviso: error al cerrar el brazo leader ({error}).", file=sys.stderr)
+
+
+# --- API pública ---
+
+
+def conectar_cliente(configuracion, pila: contextlib.ExitStack) -> LeKiwiClient:
+    """`configuracion` necesita `ip` y `robot_id`; el cierre queda registrado en `pila`."""
+    configuracion_cliente = LeKiwiClientConfig(
+        remote_ip=configuracion.ip,
+        id=configuracion.robot_id,
+        cameras=_construir_camaras(),
+    )
+    cliente = LeKiwiClient(configuracion_cliente)
+    pila.callback(_cerrar_cliente, cliente)
+    cliente.connect()
+    _configurar_sockets_cliente(cliente)
+    if not cliente.is_connected:
+        raise RuntimeError("No se pudo conectar el cliente LeKiwi.")
+    return cliente
+
+
+def conectar_maestro(configuracion, pila: contextlib.ExitStack) -> SO101Leader:
+    """`configuracion` necesita `puerto_leader` y `leader_id`; el cierre queda registrado en `pila`."""
+    configuracion_leader = SO101LeaderConfig(
+        port=configuracion.puerto_leader,
+        id=configuracion.leader_id,
+    )
+    maestro = SO101Leader(configuracion_leader)
+    pila.callback(_cerrar_maestro, maestro)
+    maestro.connect()
+    if not maestro.is_connected:
+        raise RuntimeError("No se pudo conectar el brazo leader.")
+    return maestro

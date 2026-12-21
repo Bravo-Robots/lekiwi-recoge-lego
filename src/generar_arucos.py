@@ -22,7 +22,9 @@ COLOR_BLANCO = (255, 255, 255)
 COLOR_NEGRO = (0, 0, 0)
 COLOR_GUIA = (160, 160, 160)
 
-RUTA_SALIDA_PDF = Path(__file__).resolve().parent.parent / "arucos" / "arucos_lekiwi_A4.pdf"
+RUTA_SALIDA_PDF = (
+    Path(__file__).resolve().parent.parent / "arucos" / "arucos_lekiwi_A4.pdf"
+)
 RUTA_FUENTE_MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
@@ -58,7 +60,9 @@ def _crear_lienzo_a4() -> Image.Image:
     return Image.new("RGB", (ancho_px, alto_px), COLOR_BLANCO)
 
 
-def _dibujar_marcas_corte(dibujo: ImageDraw.ImageDraw, caja_total: tuple[int, int, int, int]) -> None:
+def _dibujar_marcas_corte(
+    dibujo: ImageDraw.ImageDraw, caja_total: tuple[int, int, int, int]
+) -> None:
     x0, y0, x1, y1 = caja_total
     largo = _mm_a_pixeles(MARCA_CORTE_MM)
     dibujo.rectangle([x0, y0, x1, y1], outline=COLOR_GUIA, width=2)
@@ -85,15 +89,27 @@ def _pegar_marcador(lienzo: Image.Image, marcador: EspecificacionMarcador) -> No
     lienzo.paste(imagen_aruco, (x0, y0))
 
     dibujo = ImageDraw.Draw(lienzo)
-    caja_total = (x0 - borde_px, y0 - borde_px, x0 + lado_px + borde_px, y0 + lado_px + borde_px)
+    caja_total = (
+        x0 - borde_px,
+        y0 - borde_px,
+        x0 + lado_px + borde_px,
+        y0 + lado_px + borde_px,
+    )
     _dibujar_marcas_corte(dibujo, caja_total)
 
     fuente = _cargar_fuente(_mm_a_pixeles(4.5))
     etiqueta = f"ID {marcador.identificador} - {marcador.titulo} ({marcador.tamano_mm // 10}x{marcador.tamano_mm // 10} cm)"
-    dibujo.text((caja_total[0], caja_total[3] + _mm_a_pixeles(3)), etiqueta, fill=COLOR_NEGRO, font=fuente)
+    dibujo.text(
+        (caja_total[0], caja_total[3] + _mm_a_pixeles(3)),
+        etiqueta,
+        fill=COLOR_NEGRO,
+        font=fuente,
+    )
 
 
-def _dibujar_regla_escala(lienzo: Image.Image, centro_x_mm: float, posicion_y_mm: float) -> None:
+def _dibujar_regla_escala(
+    lienzo: Image.Image, centro_x_mm: float, posicion_y_mm: float
+) -> None:
     dibujo = ImageDraw.Draw(lienzo)
     fuente = _cargar_fuente(_mm_a_pixeles(3.5))
     largo_px = _mm_a_pixeles(100)
@@ -102,26 +118,45 @@ def _dibujar_regla_escala(lienzo: Image.Image, centro_x_mm: float, posicion_y_mm
     y0 = _mm_a_pixeles(posicion_y_mm)
     dibujo.line([(x0, y0), (x0 + largo_px, y0)], fill=COLOR_NEGRO, width=4)
     dibujo.line([(x0, y0 - 15), (x0, y0 + 15)], fill=COLOR_NEGRO, width=4)
-    dibujo.line([(x0 + largo_px, y0 - 15), (x0 + largo_px, y0 + 15)], fill=COLOR_NEGRO, width=4)
+    dibujo.line(
+        [(x0 + largo_px, y0 - 15), (x0 + largo_px, y0 + 15)], fill=COLOR_NEGRO, width=4
+    )
     texto = "Escala 10,0 cm (imprimir al 100%)"
     dibujo.text((centro_px, y0 + 26), texto, fill=COLOR_NEGRO, font=fuente, anchor="ma")
 
 
 def _generar_paginas() -> list[Image.Image]:
     pagina_robot = _crear_lienzo_a4()
-    _pegar_marcador(pagina_robot, EspecificacionMarcador(10, "Encima LeKiwi", TAMANO_ROBOT_MM, 105, 130))
+    _pegar_marcador(
+        pagina_robot,
+        EspecificacionMarcador(10, "Encima LeKiwi", TAMANO_ROBOT_MM, 105, 130),
+    )
     _dibujar_regla_escala(pagina_robot, 105, 250)
 
     pagina_fondo = _crear_lienzo_a4()
-    _pegar_marcador(pagina_fondo, EspecificacionMarcador(0, "Suelo Fondo Izq", TAMANO_SUELO_MM, 105, 75))
-    _pegar_marcador(pagina_fondo, EspecificacionMarcador(1, "Suelo Fondo Der", TAMANO_SUELO_MM, 105, 215))
+    _pegar_marcador(
+        pagina_fondo,
+        EspecificacionMarcador(0, "Suelo Fondo Izq", TAMANO_SUELO_MM, 105, 75),
+    )
+    _pegar_marcador(
+        pagina_fondo,
+        EspecificacionMarcador(1, "Suelo Fondo Der", TAMANO_SUELO_MM, 105, 215),
+    )
 
     pagina_frente = _crear_lienzo_a4()
-    _pegar_marcador(pagina_frente, EspecificacionMarcador(2, "Suelo Del. Der", TAMANO_SUELO_MM, 105, 75))
-    _pegar_marcador(pagina_frente, EspecificacionMarcador(3, "Suelo Del. Izq", TAMANO_SUELO_MM, 105, 215))
+    _pegar_marcador(
+        pagina_frente,
+        EspecificacionMarcador(2, "Suelo Del. Der", TAMANO_SUELO_MM, 105, 75),
+    )
+    _pegar_marcador(
+        pagina_frente,
+        EspecificacionMarcador(3, "Suelo Del. Izq", TAMANO_SUELO_MM, 105, 215),
+    )
 
     pagina_caja = _crear_lienzo_a4()
-    _pegar_marcador(pagina_caja, EspecificacionMarcador(4, "Caja Fija", TAMANO_SUELO_MM, 105, 130))
+    _pegar_marcador(
+        pagina_caja, EspecificacionMarcador(4, "Caja Fija", TAMANO_SUELO_MM, 105, 130)
+    )
     _dibujar_regla_escala(pagina_caja, 105, 250)
 
     return [pagina_robot, pagina_fondo, pagina_frente, pagina_caja]

@@ -1,0 +1,739 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import math
+import secrets
+import signal
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from collections.abc import Callable
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+# --- Constantes ---
+
+HOST_LOCAL = "127.0.0.1"
+PUERTO_DEFECTO = 8790
+CARPETA_DATASET_DEFECTO = Path.home() / "lekiwi-datasets" / "agarre_lego"
+RUTA_PANEL_HTML = Path(__file__).with_name("grabacion_panel.html")
+MARCADOR_TOKEN = "__TOKEN_SESION__"
+
+# La demo debe funcionar sin las dependencias de grabacion_dataset.
+PIEZAS_REALES = {
+    "2x2": ("azul", "amarillo", "morado"),
+    "2x4": ("verde", "morado", "blanco"),
+    "2x6": ("azul", "amarillo", "naranja"),
+}
+TAMANOS = tuple(PIEZAS_REALES)
+COLORES = ("azul", "amarillo", "naranja", "verde", "morado", "blanco")
+CAMARAS_VALIDAS = ("front", "wrist")
+
+CABECERA_TOKEN = "x-token-sesion"
+CABECERA_CLIENTE = "x-cliente-id"
+PARAMETRO_TOKEN = "token"
+
+BYTES_TOKEN = 32
+BYTES_CLIENTE = 16
+INTERVALO_ESTADO_SEGUNDOS = 0.1
+INTERVALO_CAMARA_SEGUNDOS = 0.04
+ESPERA_NAVEGADOR_SEGUNDOS = 0.35
+TIEMPO_SIN_LATIDO_SEGUNDOS = 5.0
+TIMEOUT_CIERRE_SEGUNDOS = 3
+
+MAX_RETRASO_MOVIMIENTO_MS = 200.0
+MAX_ADELANTO_RELOJ_MS = 500.0
+LIMITE_VELOCIDAD_BASE = 1.0
+MAX_LONGITUD_LUGAR = 64
+
+CODIGO_WS_NO_AUTORIZADO = 4003
+CODIGO_WS_SIN_LATIDO = 4008
+CODIGO_WS_OTRA_PESTANA = 4009
+
+HTTP_OK = 200
+HTTP_PETICION_INVALIDA = 400
+HTTP_PROHIBIDO = 403
+HTTP_CONFLICTO = 409
+
+
+# --- Tipos ---
+
+
+class PuertoOcupadoError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class FichaEpisodioLocal:
+    tamano: str
+    color: str
+    lugar: str
+
+
+@dataclass(frozen=True)
+class ConfiguracionServidor:
+    puerto: int = PUERTO_DEFECTO
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(BYTES_TOKEN))
+    abrir_navegador: bool = False
+    gestionar_motor: bool = False
+    clase_ficha: type[Any] = FichaEpisodioLocal
+    tiempo_sin_latido: float = TIEMPO_SIN_LATIDO_SEGUNDOS
+
+
+@dataclass
+class ContextoServidor:
+    motor: Any
+    configuracion: ConfiguracionServidor
+    cliente_activo: str | None = None
+    bloqueo_cliente: asyncio.Lock = field(default_factory=asyncio.Lock)
+    tarea_pausa_guardado: asyncio.Task[None] | None = None
+    error_inicio: Exception | None = None
+
+
+@dataclass
+class SesionControl:
+    cliente_id: str
+    ultima_secuencia: int = 0
+
+
+# --- Internas ---
+
+
+def _host_esperado(puerto: int) -> str:
+    return f"{HOST_LOCAL}:{puerto}"
+
+
+def _origen_esperado(puerto: int) -> str:
+    return f"http://{HOST_LOCAL}:{puerto}"
+
+
+def _cabeceras_seguridad(puerto: int) -> dict[str, str]:
+    politica = (
+        "default-src 'self' 'unsafe-inline' blob: data:; "
+        f"connect-src 'self' ws://{HOST_LOCAL}:{puerto}; "
+        "frame-ancestors 'none'"
+    )
+    return {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": politica,
+    }
+
+
+def _host_valido(host: str | None, puerto: int) -> bool:
+    if not host:
+        return False
+    return host.strip().lower() == _host_esperado(puerto)
+
+
+def _origen_valido(origen: str | None, puerto: int) -> bool:
+    if not origen:
+        return False
+    return origen.strip().lower() == _origen_esperado(puerto)
+
+
+def _token_valido(recibido: str | None, esperado: str) -> bool:
+    if not recibido:
+        return False
+    return secrets.compare_digest(recibido, esperado)
+
+
+def _es_orden_no_permitida(error: Exception) -> bool:
+    return type(error).__name__ == "OrdenNoPermitida"
+
+
+def _detener_base_segura(motor: Any) -> None:
+    with suppress(Exception):
+        motor.mover_base(0.0, 0.0, 0.0)
+
+
+def _pausar_si_listo(motor: Any) -> None:
+    with suppress(Exception):
+        if motor.estado().get("fase") == "listo":
+            motor.pausar_seguimiento()
+
+
+def _validar_cliente_activo(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse | None:
+    cliente = peticion.headers.get(CABECERA_CLIENTE)
+    if not contexto.cliente_activo or not cliente:
+        return JSONResponse(
+            {"error": "No hay una pestaña de control activa"},
+            status_code=HTTP_CONFLICTO,
+        )
+    if not secrets.compare_digest(cliente, contexto.cliente_activo):
+        return JSONResponse(
+            {"error": "Otra pestaña tiene el control activo"},
+            status_code=HTTP_CONFLICTO,
+        )
+    return None
+
+
+def _validar_peticion_orden(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse | None:
+    puerto = contexto.configuracion.puerto
+    if not _host_valido(peticion.headers.get("host"), puerto):
+        return JSONResponse(
+            {"error": "Cabecera Host no permitida"}, status_code=HTTP_PROHIBIDO
+        )
+    if not _origen_valido(peticion.headers.get("origin"), puerto):
+        return JSONResponse(
+            {"error": "Cabecera Origin no permitida"}, status_code=HTTP_PROHIBIDO
+        )
+    if not _token_valido(
+        peticion.headers.get(CABECERA_TOKEN), contexto.configuracion.token
+    ):
+        return JSONResponse(
+            {"error": "Token de sesión inválido"}, status_code=HTTP_PROHIBIDO
+        )
+    return _validar_cliente_activo(peticion, contexto)
+
+
+def _validar_websocket(conexion: WebSocket, contexto: ContextoServidor) -> bool:
+    puerto = contexto.configuracion.puerto
+    host_ok = _host_valido(conexion.headers.get("host"), puerto)
+    origen_ok = _origen_valido(conexion.headers.get("origin"), puerto)
+    token_ok = _token_valido(
+        conexion.query_params.get(PARAMETRO_TOKEN), contexto.configuracion.token
+    )
+    return host_ok and origen_ok and token_ok
+
+
+def _leer_panel_html(token: str) -> str:
+    contenido = RUTA_PANEL_HTML.read_text(encoding="utf-8")
+    return contenido.replace(MARCADOR_TOKEN, token)
+
+
+async def _ejecutar_accion_motor(
+    peticion: Request,
+    contexto: ContextoServidor,
+    accion: Callable[[], None],
+) -> JSONResponse:
+    error_validacion = _validar_peticion_orden(peticion, contexto)
+    if error_validacion is not None:
+        return error_validacion
+    try:
+        accion()
+    except Exception as error:
+        if _es_orden_no_permitida(error):
+            return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
+        raise
+    return JSONResponse({"aceptada": True}, status_code=HTTP_OK)
+
+
+def _extraer_numero_acotado(datos: dict[str, Any], clave: str) -> float | None:
+    valor = datos.get(clave)
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return None
+    numero = float(valor)
+    if not math.isfinite(numero) or abs(numero) > LIMITE_VELOCIDAD_BASE:
+        return None
+    return numero
+
+
+def _movimiento_caducado(
+    datos: dict[str, Any], velocidades: tuple[float, float, float]
+) -> bool:
+    if velocidades == (0.0, 0.0, 0.0):
+        return False
+    enviado_ms = datos.get("enviado_ms")
+    if isinstance(enviado_ms, bool) or not isinstance(enviado_ms, (int, float)):
+        return True
+    ahora_ms = time.time() * 1000.0
+    retraso_ms = ahora_ms - float(enviado_ms)
+    return retraso_ms > MAX_RETRASO_MOVIMIENTO_MS or retraso_ms < -MAX_ADELANTO_RELOJ_MS
+
+
+def _parsear_ficha_episodio(
+    datos: dict[str, Any], clase_ficha: type[Any]
+) -> Any | None:
+    tamano = datos.get("tamano")
+    color = datos.get("color")
+    lugar = datos.get("lugar", "")
+    if tamano not in TAMANOS or color not in PIEZAS_REALES[tamano]:
+        return None
+    if not isinstance(lugar, str):
+        return None
+    return clase_ficha(
+        tamano=tamano, color=color, lugar=lugar.strip()[:MAX_LONGITUD_LUGAR]
+    )
+
+
+async def _leer_json_cuerpo(peticion: Request) -> dict[str, Any] | None:
+    try:
+        cuerpo = await peticion.json()
+    except Exception:  # noqa: BLE001
+        return None
+    return cuerpo if isinstance(cuerpo, dict) else None
+
+
+async def _servir_panel(
+    peticion: Request, contexto: ContextoServidor
+) -> HTMLResponse | JSONResponse:
+    puerto = contexto.configuracion.puerto
+    if not _host_valido(peticion.headers.get("host"), puerto):
+        return JSONResponse(
+            {"error": "Cabecera Host no permitida"}, status_code=HTTP_PROHIBIDO
+        )
+    origen = peticion.headers.get("origin")
+    if origen is not None and not _origen_valido(origen, puerto):
+        return JSONResponse(
+            {"error": "Cabecera Origin no permitida"}, status_code=HTTP_PROHIBIDO
+        )
+    html = _leer_panel_html(contexto.configuracion.token)
+    return HTMLResponse(html, headers=_cabeceras_seguridad(puerto))
+
+
+async def _ruta_empezar(peticion: Request, contexto: ContextoServidor) -> JSONResponse:
+    error_validacion = _validar_peticion_orden(peticion, contexto)
+    if error_validacion is not None:
+        return error_validacion
+    datos = await _leer_json_cuerpo(peticion)
+    if datos is None:
+        return JSONResponse(
+            {"error": "Cuerpo JSON inválido"}, status_code=HTTP_PETICION_INVALIDA
+        )
+    ficha = _parsear_ficha_episodio(datos, contexto.configuracion.clase_ficha)
+    if ficha is None:
+        return JSONResponse(
+            {"error": "Tamaño, color o lugar inválido"},
+            status_code=HTTP_PETICION_INVALIDA,
+        )
+    error_cliente = _validar_cliente_activo(peticion, contexto)
+    if error_cliente is not None:
+        return error_cliente
+    try:
+        contexto.motor.empezar_episodio(ficha)
+    except Exception as error:
+        if _es_orden_no_permitida(error):
+            return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
+        raise
+    return JSONResponse({"aceptada": True}, status_code=HTTP_OK)
+
+
+def _aplicar_movimiento_base(
+    datos: dict[str, Any],
+    sesion: SesionControl,
+    motor: Any,
+) -> dict[str, Any]:
+    secuencia = datos.get("secuencia")
+    if (
+        isinstance(secuencia, bool)
+        or not isinstance(secuencia, int)
+        or secuencia <= sesion.ultima_secuencia
+    ):
+        return {
+            "tipo": "movimiento",
+            "aceptada": False,
+            "motivo": "Secuencia fuera de orden",
+        }
+    avance = _extraer_numero_acotado(datos, "avance")
+    lateral = _extraer_numero_acotado(datos, "lateral")
+    giro = _extraer_numero_acotado(datos, "giro")
+    if avance is None or lateral is None or giro is None:
+        return {
+            "tipo": "movimiento",
+            "aceptada": False,
+            "motivo": "Velocidades fuera de rango",
+        }
+    sesion.ultima_secuencia = secuencia
+    if _movimiento_caducado(datos, (avance, lateral, giro)):
+        return {
+            "tipo": "movimiento",
+            "secuencia": secuencia,
+            "aceptada": False,
+            "motivo": "Orden caducada",
+        }
+    try:
+        motor.mover_base(avance, lateral, giro)
+    except Exception as error:
+        if _es_orden_no_permitida(error):
+            return {
+                "tipo": "movimiento",
+                "secuencia": secuencia,
+                "aceptada": False,
+                "motivo": str(error),
+            }
+        raise
+    return {"tipo": "movimiento", "secuencia": secuencia, "aceptada": True}
+
+
+async def _bucle_envio_estado(conexion: WebSocket, motor: Any) -> None:
+    while True:
+        await asyncio.sleep(INTERVALO_ESTADO_SEGUNDOS)
+        await conexion.send_json({"tipo": "estado", "estado": motor.estado()})
+
+
+async def _procesar_mensaje_control(
+    conexion: WebSocket,
+    sesion: SesionControl,
+    contexto: ContextoServidor,
+) -> None:
+    mensaje = await asyncio.wait_for(
+        conexion.receive_json(),
+        timeout=contexto.configuracion.tiempo_sin_latido,
+    )
+    if not isinstance(mensaje, dict):
+        return
+    if mensaje.get("tipo") == "mover_base":
+        respuesta = _aplicar_movimiento_base(mensaje, sesion, contexto.motor)
+        await conexion.send_json(respuesta)
+
+
+async def _recibir_control(
+    conexion: WebSocket,
+    sesion: SesionControl,
+    contexto: ContextoServidor,
+) -> None:
+    try:
+        while True:
+            await _procesar_mensaje_control(conexion, sesion, contexto)
+    except TimeoutError:
+        with suppress(Exception):
+            await conexion.close(
+                code=CODIGO_WS_SIN_LATIDO, reason="Sesión expirada sin latido"
+            )
+    except (WebSocketDisconnect, ValueError, RuntimeError):
+        return
+
+
+async def _cancelar_pausa_guardado(contexto: ContextoServidor) -> None:
+    tarea = contexto.tarea_pausa_guardado
+    contexto.tarea_pausa_guardado = None
+    if tarea is not None and not tarea.done():
+        tarea.cancel()
+        with suppress(asyncio.CancelledError):
+            await tarea
+
+
+async def _esperar_fin_guardado_y_pausar(contexto: ContextoServidor) -> None:
+    try:
+        while contexto.cliente_activo is None:
+            if contexto.motor.estado().get("fase") != "guardando":
+                break
+            await asyncio.sleep(INTERVALO_ESTADO_SEGUNDOS)
+        async with contexto.bloqueo_cliente:
+            if contexto.cliente_activo is None:
+                _detener_base_segura(contexto.motor)
+                _pausar_si_listo(contexto.motor)
+    except asyncio.CancelledError:
+        return
+    finally:
+        if contexto.tarea_pausa_guardado is asyncio.current_task():
+            contexto.tarea_pausa_guardado = None
+
+
+async def _adquirir_cliente_control(contexto: ContextoServidor) -> str | None:
+    async with contexto.bloqueo_cliente:
+        if contexto.cliente_activo is not None:
+            return None
+        cliente_id = secrets.token_urlsafe(BYTES_CLIENTE)
+        contexto.cliente_activo = cliente_id
+        if contexto.tarea_pausa_guardado is not None:
+            contexto.tarea_pausa_guardado.cancel()
+            contexto.tarea_pausa_guardado = None
+        return cliente_id
+
+
+async def _liberar_cliente_control(contexto: ContextoServidor, cliente_id: str) -> None:
+    liberado = False
+    async with contexto.bloqueo_cliente:
+        if contexto.cliente_activo == cliente_id:
+            contexto.cliente_activo = None
+            liberado = True
+    if not liberado:
+        return
+    _detener_base_segura(contexto.motor)
+    fase = contexto.motor.estado().get("fase")
+    if fase == "listo":
+        _pausar_si_listo(contexto.motor)
+    elif fase == "guardando":
+        await _cancelar_pausa_guardado(contexto)
+        contexto.tarea_pausa_guardado = asyncio.create_task(
+            _esperar_fin_guardado_y_pausar(contexto)
+        )
+
+
+async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) -> None:
+    if not _validar_websocket(conexion, contexto):
+        await conexion.close(code=CODIGO_WS_NO_AUTORIZADO)
+        return
+    cliente_id = await _adquirir_cliente_control(contexto)
+    if cliente_id is None:
+        await conexion.accept()
+        await conexion.close(
+            code=CODIGO_WS_OTRA_PESTANA, reason="Ya hay otra pestaña conectada"
+        )
+        return
+    tarea_estado: asyncio.Task[None] | None = None
+    try:
+        await conexion.accept()
+        sesion = SesionControl(cliente_id=cliente_id)
+        tarea_estado = asyncio.create_task(
+            _bucle_envio_estado(conexion, contexto.motor)
+        )
+        await conexion.send_json(
+            {
+                "tipo": "sesion",
+                "cliente_id": cliente_id,
+                "estado": contexto.motor.estado(),
+            }
+        )
+        await _recibir_control(conexion, sesion, contexto)
+    except Exception:  # noqa: BLE001
+        return
+    finally:
+        if tarea_estado is not None:
+            tarea_estado.cancel()
+        await _liberar_cliente_control(contexto, cliente_id)
+
+
+async def _enviar_si_nuevo(
+    conexion: WebSocket,
+    fotograma: bytes | None,
+    ultimo_enviado: bytes | None,
+) -> bytes | None:
+    if fotograma is None or fotograma is ultimo_enviado:
+        return ultimo_enviado
+    await conexion.send_bytes(fotograma)
+    return fotograma
+
+
+async def _bucle_envio_camara(conexion: WebSocket, motor: Any, camara: str) -> None:
+    ultimo_enviado: bytes | None = None
+    while True:
+        fotograma = motor.fotograma(camara)
+        ultimo_enviado = await _enviar_si_nuevo(conexion, fotograma, ultimo_enviado)
+        await asyncio.sleep(INTERVALO_CAMARA_SEGUNDOS)
+
+
+async def _esperar_cierre_websocket(conexion: WebSocket) -> None:
+    try:
+        while True:
+            mensaje = await conexion.receive()
+            if mensaje.get("type") == "websocket.disconnect":
+                return
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+async def _websocket_camara(conexion: WebSocket, contexto: ContextoServidor) -> None:
+    camara = conexion.path_params.get("camara", "")
+    if camara not in CAMARAS_VALIDAS or not _validar_websocket(conexion, contexto):
+        await conexion.close(code=CODIGO_WS_NO_AUTORIZADO)
+        return
+    await conexion.accept()
+    tarea_envio = asyncio.create_task(
+        _bucle_envio_camara(conexion, contexto.motor, camara)
+    )
+    tarea_cierre = asyncio.create_task(_esperar_cierre_websocket(conexion))
+    try:
+        _, pendientes = await asyncio.wait(
+            {tarea_envio, tarea_cierre},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for tarea in pendientes:
+            tarea.cancel()
+    finally:
+        tarea_envio.cancel()
+        tarea_cierre.cancel()
+
+
+def _abrir_navegador_diferido(puerto: int) -> None:
+    def _lanzar() -> None:
+        time.sleep(ESPERA_NAVEGADOR_SEGUNDOS)
+        webbrowser.open(f"http://{HOST_LOCAL}:{puerto}/")
+
+    threading.Thread(target=_lanzar, daemon=True).start()
+
+
+def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], Any]:
+    @asynccontextmanager
+    async def _ciclo_vida(_aplicacion: Starlette) -> Any:
+        if contexto.configuracion.gestionar_motor:
+            try:
+                await asyncio.to_thread(contexto.motor.iniciar)
+            except Exception as error:
+                contexto.error_inicio = error
+                raise
+        if contexto.configuracion.abrir_navegador:
+            _abrir_navegador_diferido(contexto.configuracion.puerto)
+        try:
+            yield
+        finally:
+            await _cancelar_pausa_guardado(contexto)
+            if contexto.configuracion.gestionar_motor:
+                await asyncio.to_thread(contexto.motor.cerrar)
+
+    return _ciclo_vida
+
+
+def _ruta_accion(
+    ruta: str, contexto: ContextoServidor, accion: Callable[[], None]
+) -> Route:
+    return Route(
+        ruta,
+        partial(_ejecutar_accion_motor, contexto=contexto, accion=accion),
+        methods=["POST"],
+    )
+
+
+def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]:
+    motor = contexto.motor
+    return [
+        Route("/", partial(_servir_panel, contexto=contexto), methods=["GET"]),
+        _ruta_accion("/api/activar", contexto, motor.activar_seguimiento),
+        _ruta_accion("/api/pausar", contexto, motor.pausar_seguimiento),
+        Route(
+            "/api/empezar", partial(_ruta_empezar, contexto=contexto), methods=["POST"]
+        ),
+        _ruta_accion("/api/terminar", contexto, motor.terminar_episodio),
+        _ruta_accion("/api/guardar", contexto, motor.guardar_episodio),
+        _ruta_accion("/api/descartar", contexto, motor.descartar_episodio),
+        WebSocketRoute("/ws/control", partial(_websocket_control, contexto=contexto)),
+        WebSocketRoute(
+            "/ws/camara/{camara}", partial(_websocket_camara, contexto=contexto)
+        ),
+    ]
+
+
+def _verificar_puerto_libre(puerto: int) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as conector:
+        conector.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            conector.bind((HOST_LOCAL, puerto))
+        except OSError as error:
+            raise PuertoOcupadoError(
+                f"El puerto {puerto} en {HOST_LOCAL} ya está ocupado."
+            ) from error
+
+
+def _registrar_senal_sighup(servidor: uvicorn.Server) -> Any:
+    if not hasattr(signal, "SIGHUP"):
+        return None
+    anterior = signal.getsignal(signal.SIGHUP)
+
+    def _al_recibir_sighup(_numero: int, _marco: Any) -> None:
+        servidor.should_exit = True
+
+    signal.signal(signal.SIGHUP, _al_recibir_sighup)
+    return anterior
+
+
+def _parsear_argumentos(argumentos: list[str] | None) -> argparse.Namespace:
+    analizador = argparse.ArgumentParser(
+        description="Servidor local de grabación de demos LeKiwi"
+    )
+    analizador.add_argument("--ip", required=True, help="Dirección IP del robot LeKiwi")
+    analizador.add_argument(
+        "--carpeta",
+        type=Path,
+        default=CARPETA_DATASET_DEFECTO,
+        help="Carpeta destino del dataset",
+    )
+    analizador.add_argument(
+        "--puerto", type=int, default=PUERTO_DEFECTO, help="Puerto local"
+    )
+    analizador.add_argument(
+        "--sin-navegador",
+        action="store_true",
+        help="No abrir el navegador automáticamente",
+    )
+    return analizador.parse_args(argumentos)
+
+
+def _crear_motor_real(argumentos: argparse.Namespace) -> tuple[Any, type[Any]]:
+    # Importación perezosa: grabacion_motor se desarrolla en paralelo y solo se requiere al ejecutar con robot real.
+    from grabacion_motor import ConfigGrabacion, FichaEpisodio, MotorGrabacion
+
+    configuracion_motor = ConfigGrabacion(
+        ip=argumentos.ip, carpeta_dataset=argumentos.carpeta
+    )
+    return MotorGrabacion(configuracion_motor), FichaEpisodio
+
+
+# --- API pública ---
+
+
+def crear_aplicacion(
+    motor: Any,
+    configuracion: ConfiguracionServidor | None = None,
+) -> Starlette:
+    ajustes = configuracion or ConfiguracionServidor()
+    contexto = ContextoServidor(motor=motor, configuracion=ajustes)
+    aplicacion = Starlette(
+        routes=_construir_rutas(contexto),
+        lifespan=_construir_ciclo_vida(contexto),
+    )
+    aplicacion.state.contexto = contexto
+    return aplicacion
+
+
+def arrancar_servidor(
+    motor: Any,
+    configuracion: ConfiguracionServidor,
+) -> int:
+    _verificar_puerto_libre(configuracion.puerto)
+    aplicacion = crear_aplicacion(motor, configuracion)
+    ajustes_uvicorn = uvicorn.Config(
+        aplicacion,
+        host=HOST_LOCAL,
+        port=configuracion.puerto,
+        log_level="warning",
+        timeout_graceful_shutdown=TIMEOUT_CIERRE_SEGUNDOS,
+    )
+    servidor = uvicorn.Server(ajustes_uvicorn)
+    sighup_anterior = _registrar_senal_sighup(servidor)
+    try:
+        servidor.run()
+    except SystemExit:
+        error_inicio = aplicacion.state.contexto.error_inicio
+        if error_inicio is not None:
+            raise error_inicio from None
+        raise
+    finally:
+        if sighup_anterior is not None and hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, sighup_anterior)
+        if configuracion.gestionar_motor:
+            motor.cerrar()
+    return 0
+
+
+def main(argumentos: list[str] | None = None) -> int:
+    opciones = _parsear_argumentos(argumentos)
+    try:
+        motor, clase_ficha = _crear_motor_real(opciones)
+        configuracion = ConfiguracionServidor(
+            puerto=opciones.puerto,
+            abrir_navegador=not opciones.sin_navegador,
+            gestionar_motor=True,
+            clase_ficha=clase_ficha,
+        )
+        return arrancar_servidor(motor, configuracion)
+    except KeyboardInterrupt:
+        return 0
+    except Exception as error:  # noqa: BLE001
+        print(f"Error al iniciar el servidor de grabación: {error}", file=sys.stderr)
+        return 1
+
+
+# --- Entrada ---
+
+if __name__ == "__main__":
+    raise SystemExit(main())

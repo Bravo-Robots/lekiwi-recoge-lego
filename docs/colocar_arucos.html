@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cómo colocar los ArUcos del LeKiwi</title>
+<meta name="claude:search" content="Guía visual para colocar marcadores ArUco en una zona de suelo, una caja y encima de un robot móvil, vistos desde una cámara en trípode. Muestra un plano cenital de la zona, una vista lateral del robot con el marcador y una lista de pasos de montaje y medida. Parecido a una hoja de montaje técnica.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1a19);--ink:light-dark(#111,#ecece8);--plane:light-dark(#d8d8d4,#2b2b29);--soft:light-dark(#555,#a9a9a4);--yellow:#ffe600;--wood:light-dark(#efe4cf,#3a332a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:32px 20px 64px}
+h1{font-weight:500;font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 12px}
+h2{font-weight:500;font-size:26px;line-height:1.15;margin:0 0 12px}
+p{max-width:68ch;margin:0 0 12px}
+.lead{font-size:18px;color:var(--soft)}
+.band{background:var(--plane);margin:32px -20px;padding:32px 20px}
+.band>div{max-width:1240px;margin:0 auto}
+.grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:32px;align-items:start}
+@media(max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}}
+figure{margin:0}
+svg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{font-size:14px;color:var(--soft);margin-top:8px}
+.tag{display:inline-block;background:var(--yellow);color:#111;padding:0 6px;font-weight:700}
+ol,ul{padding-inline-start:22px;margin:0 0 12px}li{margin-bottom:8px;max-width:68ch}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:20px}
+.card{background:var(--bg);padding:20px}
+.card h3{margin:0 0 8px;font-size:18px;font-weight:700}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{text-align:start;padding:8px 10px;border-bottom:1px solid var(--plane)}
+th{font-weight:700}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>Cómo colocar los ArUcos</h1>
+<p class="lead">Seis marcadores: cuatro en las esquinas del suelo (el mapa), uno en la caja (el destino) y uno encima del LeKiwi (dónde está y hacia dónde mira). La cámara del trípode los ve todos a la vez.</p>
+
+<div class="grid">
+<figure>
+<svg viewBox="0 0 640 520" role="img" aria-label="Plano visto desde arriba: zona rectangular con los ArUcos 0 y 1 en las esquinas del fondo, 3 y 2 en las de delante, la caja con el ID 4 en el suelo delante de ella, el LeKiwi con el ID 10 encima y el trípode delante de la zona">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="320" y="24" text-anchor="middle" font-size="13" fill="currentColor">FONDO (lejos del trípode)</text>
+<rect x="60" y="40" width="520" height="340" fill="var(--wood)" stroke="currentColor" stroke-width="2" stroke-dasharray="8 6"/>
+<g font-size="12" fill="currentColor">
+<rect x="66" y="46" width="44" height="44" fill="currentColor"/><rect x="76" y="56" width="24" height="24" fill="var(--bg)"/><text x="120" y="72">ID 0</text>
+<rect x="530" y="46" width="44" height="44" fill="currentColor"/><rect x="540" y="56" width="24" height="24" fill="var(--bg)"/><text x="520" y="72" text-anchor="end">ID 1</text>
+<rect x="530" y="330" width="44" height="44" fill="currentColor"/><rect x="540" y="340" width="24" height="24" fill="var(--bg)"/><text x="520" y="356" text-anchor="end">ID 2</text>
+<rect x="66" y="330" width="44" height="44" fill="currentColor"/><rect x="76" y="340" width="24" height="24" fill="var(--bg)"/><text x="120" y="356">ID 3</text>
+</g>
+<rect x="430" y="120" width="110" height="70" fill="var(--bg)" stroke="currentColor" stroke-width="2"/>
+<text x="485" y="160" text-anchor="middle" font-size="13" fill="currentColor">caja</text>
+<rect x="466" y="196" width="38" height="38" fill="currentColor"/><rect x="474" y="204" width="22" height="22" fill="var(--bg)"/>
+<text x="514" y="220" font-size="12" fill="currentColor">ID 4 en el suelo</text>
+<circle cx="230" cy="220" r="52" fill="var(--bg)" stroke="currentColor" stroke-width="2"/>
+<rect x="208" y="198" width="44" height="44" fill="#ffe600" stroke="#111" stroke-width="2"/>
+<rect x="219" y="209" width="22" height="22" fill="#111"/>
+<line x1="230" y1="168" x2="230" y2="130" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+<text x="240" y="140" font-size="12" fill="currentColor">frente del robot</text>
+<text x="230" y="292" text-anchor="middle" font-size="12" fill="currentColor">LeKiwi · ID 10 encima</text>
+<g font-size="12" fill="currentColor"><rect x="140" y="270" width="10" height="7"/><rect x="300" y="250" width="10" height="7"/><rect x="380" y="310" width="10" height="7"/><text x="395" y="318">piezas</text></g>
+<polygon points="320,470 300,500 340,500" fill="currentColor"/>
+<line x1="320" y1="470" x2="200" y2="390" stroke="currentColor" stroke-dasharray="3 4"/>
+<line x1="320" y1="470" x2="440" y2="390" stroke="currentColor" stroke-dasharray="3 4"/>
+<text x="350" y="494" font-size="13" fill="currentColor">trípode (DELANTE)</text>
+</svg>
+<figcaption>Vista desde arriba. Las cuatro esquinas marcan el borde de la zona que se usa. Todo lo que el robot pueda pisar queda dentro.</figcaption>
+</figure>
+
+<div>
+<h2>Los del suelo (ID 0–3)</h2>
+<ol>
+<li>Pega cada uno en su esquina, <b>plano sobre la tarima</b>, con el ID 0 y el 1 al fondo y el 2 y el 3 en el lado del trípode, como en el plano.</li>
+<li>Los cuatro con <b>el texto de la hoja mirando hacia el trípode</b>, así quedan orientados igual.</li>
+<li>Cinta solo sobre el borde blanco, nunca encima del cuadro negro. Si la tarima brilla, mejor papel mate.</li>
+<li>Mide con el metro de <b>centro a centro</b>: el lado del fondo (0→1), el de delante (3→2), los dos laterales y las dos diagonales. Si las diagonales salen iguales, el rectángulo está a escuadra.</li>
+<li>Haz una foto con el trípode y comprueba que se ven los cuatro enteros. Si uno cae al borde de la imagen, acércalo un poco hacia dentro.</li>
+</ol>
+</div>
+</div>
+
+<div class="band"><div>
+<h2>El del robot (ID 10), explicado</h2>
+<div class="grid">
+<figure>
+<svg viewBox="0 0 600 330" role="img" aria-label="Vista lateral: el ArUco 10 va plano encima del LeKiwi a una altura h del suelo. La cámara del trípode lo ve de lado y, sin corregir, lo situaría más lejos de lo que está; con la altura medida se corrige">
+<defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<line x1="20" y1="280" x2="580" y2="280" stroke="currentColor" stroke-width="2"/>
+<text x="560" y="300" text-anchor="end" font-size="12" fill="currentColor">suelo</text>
+<line x1="60" y1="280" x2="60" y2="100" stroke="currentColor" stroke-width="3"/>
+<rect x="40" y="80" width="40" height="22" fill="currentColor"/>
+<text x="40" y="70" font-size="12" fill="currentColor">cámara del trípode</text>
+<rect x="300" y="200" width="150" height="70" rx="8" fill="var(--bg)" stroke="currentColor" stroke-width="2"/>
+<circle cx="325" cy="272" r="10" fill="currentColor"/><circle cx="425" cy="272" r="10" fill="currentColor"/>
+<rect x="335" y="186" width="80" height="12" fill="#ffe600" stroke="#111" stroke-width="2"/>
+<text x="375" y="178" text-anchor="middle" font-size="12" fill="currentColor">ID 10, plano</text>
+<line x1="475" y1="192" x2="475" y2="280" stroke="currentColor" marker-start="url(#ar2)" marker-end="url(#ar2)"/>
+<text x="485" y="240" font-size="13" fill="currentColor">h</text>
+<line x1="80" y1="92" x2="375" y2="192" stroke="currentColor" stroke-dasharray="4 4"/>
+<line x1="375" y1="192" x2="455" y2="280" stroke="currentColor" stroke-dasharray="4 4"/>
+<circle cx="455" cy="280" r="5" fill="currentColor"/>
+<text x="455" y="320" text-anchor="middle" font-size="12" fill="currentColor">dónde lo pondría sin corregir</text>
+<circle cx="375" cy="280" r="5" fill="#ffe600" stroke="#111" stroke-width="2"/>
+<text x="300" y="320" text-anchor="middle" font-size="12" fill="currentColor">dónde está de verdad</text>
+</svg>
+<figcaption>La cámara ve el marcador de lado. Como está a una altura h, sin corregir lo situaría más lejos del trípode de lo que está. Con h medida, el programa lo corrige.</figcaption>
+</figure>
+<div>
+<p>Es el <b>DNI del robot visto desde arriba</b>. El trípode busca este cuadro y saca dos cosas:</p>
+<ul>
+<li><b>Dónde está</b> el robot en la zona, en cm (x, y).</li>
+<li><b>Hacia dónde mira</b> (el ángulo θ), por cómo de girado se ve el cuadro. Por eso tiene que ir pegado siempre igual respecto al frente del robot.</li>
+</ul>
+<p>Sin él, el programa ve las piezas y la caja, pero no sabe dónde está el robot ni hacia dónde girarlo.</p>
+</div>
+</div>
+</div></div>
+
+<h2>Montar el ID 10 paso a paso</h2>
+<div class="cards">
+<div class="card"><h3>1 · Rígido</h3><p>Pega la hoja recortada sobre cartón pluma o un cartón duro. Si el papel se ondula, la cámara calcula mal el ángulo.</p></div>
+<div class="card"><h3>2 · Plano y arriba del todo</h3><p>En la parte plana más alta del LeKiwi, horizontal, sin que el brazo lo tape en la postura de conducir. Si el brazo lo tapa, súbelo con un soporte.</p></div>
+<div class="card"><h3>3 · Alineado con el frente</h3><p>Uno de los lados del cuadro paralelo al frente del robot (donde está la cámara frontal). Dibuja una flecha <span class="tag">→ frente</span> en el borde blanco para no girarlo nunca.</p></div>
+<div class="card"><h3>4 · Centrado</h3><p>Lo más cerca posible del centro de la base. Si no se puede, mide cuánto se desvía hacia delante y hacia un lado: el programa lo descuenta.</p></div>
+<div class="card"><h3>5 · Mide h</h3><p>Del suelo a la superficie del marcador, en cm. Apúntalo: es el dato que corrige el error de la vista lateral.</p></div>
+<div class="card"><h3>6 · No tapar nada</h3><p>Que no cubra la ventilación de la Pi ni la batería, ni quede encima de las antenas wifi si van por arriba.</p></div>
+</div>
+
+<h2 style="margin-top:32px">La caja (ID 4)</h2>
+<p>Pégalo <b>plano en el suelo, justo delante de la caja</b>, en el lado por el que llegará el robot. Así lo calcula igual que los de las esquinas (sin altura) y marca dónde parar para soltar. Si lo pegaras en la pared de la caja, quedaría vertical y haría falta otra corrección.</p>
+
+<h2 style="margin-top:32px">Lo que tienes que apuntarme</h2>
+<div class="scroll"><table>
+<thead><tr><th>Medida</th><th>Cómo</th></tr></thead>
+<tbody>
+<tr><td>0→1, 3→2, 0→3, 1→2</td><td>Lados de la zona, de centro a centro, en cm</td></tr>
+<tr><td>0→2 y 1→3</td><td>Diagonales, para comprobar la escuadra</td></tr>
+<tr><td>h del ID 10</td><td>Suelo → superficie del marcador</td></tr>
+<tr><td>Desvío del ID 10</td><td>Desde el centro de la base: cm hacia delante y cm hacia un lado (0 si está centrado)</td></tr>
+<tr><td>Foto del trípode</td><td>Con los seis marcadores puestos y el robot dentro de la zona</td></tr>
+</tbody></table></div>
+</main>
+</body>
+</html>

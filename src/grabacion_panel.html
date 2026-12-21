@@ -1,0 +1,1789 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="token-sesion" content="__TOKEN_SESION__">
+  <title>Grabación de demos — LeKiwi</title>
+  <style>
+    :root {
+      --fondo: #0b0f17;
+      --panel: #141c29;
+      --panel-suave: #1b2536;
+      --borde: #2a374f;
+      --texto: #f1f5f9;
+      --texto-tenue: #94a3b8;
+      --verde: #22c55e;
+      --verde-fondo: #14532d;
+      --rojo: #ef4444;
+      --rojo-fondo: #7f1d1d;
+      --ambar: #f59e0b;
+      --ambar-fondo: #78350f;
+      --azul: #3b82f6;
+      --azul-fondo: #1e3a5f;
+      --indigo: #818cf8;
+      --indigo-fondo: #312e81;
+      --radio: 12px;
+      --espacio: clamp(8px, 0.9vw, 14px);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--fondo);
+      color: var(--texto);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .disposicion {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      gap: var(--espacio);
+      height: 100vh;
+      padding: var(--espacio);
+    }
+
+    .barra-fase {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: clamp(10px, 1.1vh, 16px) clamp(14px, 1.5vw, 24px);
+      border-radius: var(--radio);
+      border: 3px solid var(--borde);
+      background: var(--azul-fondo);
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .barra-fase.fase-pausado { background: var(--azul-fondo); border-color: var(--azul); }
+    .barra-fase.fase-listo { background: var(--verde-fondo); border-color: var(--verde); }
+    .barra-fase.fase-grabando { background: var(--rojo-fondo); border-color: var(--rojo); }
+    .barra-fase.fase-revision { background: var(--ambar-fondo); border-color: var(--ambar); }
+    .barra-fase.fase-guardando { background: var(--indigo-fondo); border-color: var(--indigo); }
+    .barra-fase.fase-error { background: #5c1111; border-color: #f87171; }
+
+    .fase-principal {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .fase-icono {
+      font-size: clamp(24px, 2.5vw, 38px);
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .fase-grabando .fase-icono {
+      animation: pulso 1s infinite;
+    }
+
+    @keyframes pulso {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    .fase-textos {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .fase-titulo {
+      font-size: clamp(20px, 2.1vw, 32px);
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      line-height: 1.1;
+    }
+
+    .fase-mensaje {
+      font-size: clamp(13px, 1.15vw, 18px);
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .fase-derecha {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+
+    .cronometro {
+      font-size: clamp(24px, 2.5vw, 38px);
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      padding: 4px 14px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.35);
+      display: none;
+    }
+
+    .cronometro.visible { display: inline-block; }
+
+    .boton-silencio {
+      background: rgba(0, 0, 0, 0.35);
+      color: var(--texto);
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: clamp(14px, 1.15vw, 18px);
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .boton-silencio:hover { background: rgba(0, 0, 0, 0.55); }
+
+    .zona-camaras {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--espacio);
+      min-height: 0;
+    }
+
+    .tarjeta-camara {
+      position: relative;
+      background: #05080d;
+      border: 2px solid var(--borde);
+      border-radius: var(--radio);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+    }
+
+    .tarjeta-camara canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .etiqueta-camara {
+      position: absolute;
+      top: 10px;
+      left: 12px;
+      background: rgba(11, 15, 23, 0.8);
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: clamp(13px, 1.1vw, 16px);
+      font-weight: 700;
+    }
+
+    .aviso-retraso {
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      background: #b91c1c;
+      color: #ffffff;
+      border: 2px solid #fecaca;
+      border-radius: 8px;
+      padding: 4px 12px;
+      font-size: clamp(13px, 1.1vw, 16px);
+      font-weight: 800;
+      display: none;
+    }
+
+    .aviso-retraso.visible { display: inline-block; }
+
+    .aviso-postura {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      background: rgba(15, 23, 42, 0.94);
+      border: 3px solid var(--azul);
+      border-radius: 10px;
+      padding: 10px 14px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .aviso-postura.visible { display: flex; }
+    .aviso-postura.postura-cerca { border-color: var(--verde); }
+    .aviso-postura.postura-media { border-color: var(--ambar); }
+    .aviso-postura.postura-lejos { border-color: var(--rojo); }
+
+    .postura-texto {
+      font-size: clamp(13px, 1.1vw, 17px);
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    .postura-grados {
+      font-size: clamp(20px, 2vw, 30px);
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .panel-inferior {
+      display: grid;
+      grid-template-columns: minmax(270px, 1.05fr) minmax(320px, 1.25fr) minmax(300px, 1.1fr);
+      gap: var(--espacio);
+      align-items: stretch;
+    }
+
+    .tarjeta {
+      background: var(--panel);
+      border: 2px solid var(--borde);
+      border-radius: var(--radio);
+      padding: clamp(10px, 1vw, 14px);
+      display: flex;
+      flex-direction: column;
+      gap: clamp(6px, 0.7vh, 10px);
+      min-width: 0;
+    }
+
+    .titulo-seccion {
+      font-size: clamp(12px, 0.95vw, 15px);
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--texto-tenue);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rejilla-acciones {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .boton-accion {
+      border: 2px solid transparent;
+      border-radius: 10px;
+      padding: clamp(8px, 1vh, 13px) 10px;
+      font-size: clamp(14px, 1.15vw, 18px);
+      font-weight: 800;
+      color: #ffffff;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      transition: opacity 0.12s ease, transform 0.06s ease;
+    }
+
+    .boton-accion:active:not(:disabled) { transform: scale(0.98); }
+    .boton-accion:disabled { opacity: 0.32; cursor: not-allowed; }
+    .boton-accion.ancho { grid-column: 1 / -1; }
+
+    .tecla-pista {
+      font-size: clamp(10px, 0.8vw, 12px);
+      font-weight: 700;
+      opacity: 0.85;
+      background: rgba(0, 0, 0, 0.28);
+      padding: 1px 7px;
+      border-radius: 5px;
+    }
+
+    .accion-primaria { background: #16a34a; border-color: #4ade80; }
+    .accion-detener { background: #dc2626; border-color: #f87171; }
+    .accion-guardar { background: #2563eb; border-color: #60a5fa; }
+    .accion-descartar { background: #b45309; border-color: #fbbf24; }
+    .accion-pausa { background: #334155; border-color: #64748b; }
+
+    .controles-base {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 5px;
+      margin-top: auto;
+    }
+
+    .boton-base {
+      background: var(--panel-suave);
+      color: var(--texto);
+      border: 2px solid var(--borde);
+      border-radius: 8px;
+      padding: 6px 2px;
+      font-size: clamp(12px, 0.95vw, 14px);
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      line-height: 1.15;
+    }
+
+    .boton-base.activo {
+      background: #1d4ed8;
+      border-color: #93c5fd;
+    }
+
+    .boton-base:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    .fila-tamanos {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .fila-colores {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .boton-opcion {
+      background: var(--panel-suave);
+      color: var(--texto);
+      border: 2px solid var(--borde);
+      border-radius: 9px;
+      padding: clamp(6px, 0.8vh, 10px) 8px;
+      font-size: clamp(14px, 1.15vw, 18px);
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+    }
+
+    .boton-opcion.seleccionado {
+      border-color: #38bdf8;
+      background: #0c4a6e;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45);
+    }
+
+    .boton-opcion:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .campo-lugar:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .tabla-avance.bloqueada td.celda-combinacion {
+      cursor: not-allowed;
+    }
+
+    .muestra-color {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.5);
+      flex-shrink: 0;
+    }
+
+    .campo-lugar-bloque {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .campo-lugar-bloque label {
+      font-size: clamp(13px, 1vw, 16px);
+      font-weight: 700;
+      color: var(--texto-tenue);
+      flex-shrink: 0;
+    }
+
+    .campo-lugar {
+      flex: 1;
+      min-width: 0;
+      background: #0b1220;
+      color: var(--texto);
+      border: 2px solid var(--borde);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: clamp(14px, 1.1vw, 17px);
+      font-weight: 600;
+      user-select: text;
+    }
+
+    .campo-lugar:focus {
+      outline: none;
+      border-color: #38bdf8;
+    }
+
+    .ultima-demo {
+      background: var(--panel-suave);
+      border: 2px solid var(--borde);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: clamp(12px, 0.95vw, 15px);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px 12px;
+      margin-top: auto;
+    }
+
+    .ultima-demo.alerta {
+      border-color: var(--ambar);
+      background: rgba(120, 53, 15, 0.45);
+    }
+
+    .dato-alerta {
+      color: #fde047;
+      font-weight: 800;
+    }
+
+    .barra-progreso-contenedor {
+      height: 10px;
+      background: #0b1220;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--borde);
+    }
+
+    .barra-progreso-relleno {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #22c55e, #38bdf8);
+      transition: width 0.2s ease;
+    }
+
+    .tabla-avance {
+      width: 100%;
+      flex: 1;
+      border-collapse: collapse;
+      font-size: clamp(13px, 1.05vw, 17px);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tabla-avance th, .tabla-avance td {
+      border: 1px solid var(--borde);
+      padding: clamp(4px, 0.55vh, 7px) 4px;
+      text-align: center;
+    }
+
+    .tabla-avance th {
+      background: var(--panel-suave);
+      font-weight: 800;
+      color: var(--texto-tenue);
+      font-size: clamp(11px, 0.85vw, 13px);
+    }
+
+    .tabla-avance td.celda-combinacion {
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .tabla-avance td.celda-completa {
+      background: rgba(22, 163, 74, 0.3);
+      color: #86efac;
+    }
+
+    .tabla-avance td.celda-seleccionada {
+      outline: 2px solid #38bdf8;
+      outline-offset: -2px;
+      background: rgba(14, 116, 144, 0.45);
+    }
+
+    .tabla-avance td.celda-total {
+      font-weight: 800;
+      background: var(--panel-suave);
+    }
+
+    .aviso-error-accion {
+      font-size: clamp(12px, 0.95vw, 14px);
+      color: #fca5a5;
+      font-weight: 700;
+      min-height: 1.2em;
+    }
+
+    .capa-desconexion {
+      position: fixed;
+      inset: 0;
+      background: rgba(9, 13, 22, 0.94);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      text-align: center;
+      padding: 32px;
+      z-index: 100;
+    }
+
+    .capa-desconexion.visible { display: flex; }
+
+    .capa-desconexion h1 {
+      font-size: clamp(28px, 3.2vw, 48px);
+      color: #f87171;
+    }
+
+    .capa-desconexion p {
+      font-size: clamp(16px, 1.5vw, 24px);
+      max-width: 680px;
+      color: var(--texto);
+    }
+
+    .boton-reintentar {
+      background: #2563eb;
+      color: #ffffff;
+      border: 2px solid #93c5fd;
+      border-radius: 10px;
+      padding: 12px 24px;
+      font-size: 20px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    @media (max-width: 1100px), (max-height: 640px) {
+      html, body { overflow: auto; }
+      .disposicion { height: auto; min-height: 100vh; }
+      .zona-camaras { min-height: 300px; }
+      .panel-inferior { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="disposicion">
+    <header id="barra-fase" class="barra-fase fase-pausado">
+      <div class="fase-principal">
+        <span id="fase-icono" class="fase-icono" aria-hidden="true">⏸</span>
+        <div class="fase-textos">
+          <div id="fase-titulo" class="fase-titulo">EN PAUSA — Seguimiento desactivado</div>
+          <div id="fase-mensaje" class="fase-mensaje">Conectando con el servidor local...</div>
+        </div>
+      </div>
+      <div class="fase-derecha">
+        <div id="cronometro" class="cronometro">0.0 s</div>
+        <button id="boton-silencio" class="boton-silencio" type="button">🔊 Sonido</button>
+      </div>
+    </header>
+
+    <main class="zona-camaras">
+      <section class="tarjeta-camara">
+        <canvas id="lienzo-frontal" width="640" height="480"></canvas>
+        <div class="etiqueta-camara">Cámara frontal</div>
+        <div id="aviso-retraso-frontal" class="aviso-retraso">⚠ Imagen atrasada</div>
+        <div id="aviso-postura" class="aviso-postura">
+          <div id="postura-texto" class="postura-texto">
+            Iguala la postura del leader con el robot antes de activar (pulsa P)
+          </div>
+          <div id="postura-grados" class="postura-grados">0.0°</div>
+        </div>
+      </section>
+      <section class="tarjeta-camara">
+        <canvas id="lienzo-muneca" width="640" height="480"></canvas>
+        <div class="etiqueta-camara">Cámara muñeca</div>
+        <div id="aviso-retraso-muneca" class="aviso-retraso">⚠ Imagen atrasada</div>
+      </section>
+    </main>
+
+    <section class="panel-inferior">
+      <div class="tarjeta">
+        <div class="titulo-seccion">
+          <span>Control de grabación</span>
+          <span id="etiqueta-estado-base">Base: solo en listo</span>
+        </div>
+        <div class="rejilla-acciones">
+          <button id="boton-principal" class="boton-accion accion-primaria ancho" type="button">
+            <span id="texto-boton-principal">Empezar demo</span>
+            <span class="tecla-pista">ESPACIO</span>
+          </button>
+          <button id="boton-guardar" class="boton-accion accion-guardar" type="button">
+            <span>Guardar</span>
+            <span class="tecla-pista">ENTER</span>
+          </button>
+          <button id="boton-descartar" class="boton-accion accion-descartar" type="button">
+            <span id="texto-boton-descartar">Descartar</span>
+            <span class="tecla-pista">RETROCESO ×2</span>
+          </button>
+          <button id="boton-pausa" class="boton-accion accion-pausa ancho" type="button">
+            <span id="texto-boton-pausa">Activar seguimiento</span>
+            <span class="tecla-pista">P</span>
+          </button>
+        </div>
+        <div id="aviso-error-accion" class="aviso-error-accion" role="alert"></div>
+        <div class="controles-base" aria-label="Movimiento de base">
+          <button class="boton-base" type="button" data-tecla="KeyW"><span>W</span><span>↑</span></button>
+          <button class="boton-base" type="button" data-tecla="KeyS"><span>S</span><span>↓</span></button>
+          <button class="boton-base" type="button" data-tecla="KeyA"><span>A</span><span>←</span></button>
+          <button class="boton-base" type="button" data-tecla="KeyD"><span>D</span><span>→</span></button>
+          <button class="boton-base" type="button" data-tecla="KeyZ"><span>Z</span><span>↺</span></button>
+          <button class="boton-base" type="button" data-tecla="KeyX"><span>X</span><span>↻</span></button>
+        </div>
+      </div>
+
+      <div class="tarjeta">
+        <div class="titulo-seccion">
+          <span>Pieza actual</span>
+          <span id="etiqueta-propuesta">Se mantiene hasta que la cambies</span>
+        </div>
+        <div id="contenedor-tamanos" class="fila-tamanos"></div>
+        <div id="contenedor-colores" class="fila-colores"></div>
+        <div class="campo-lugar-bloque">
+          <label for="campo-lugar">Lugar:</label>
+          <input id="campo-lugar" class="campo-lugar" type="text" maxlength="64" placeholder="ej. malla, pasillo">
+        </div>
+        <div id="bloque-ultima-demo" class="ultima-demo">
+          <span>Última demo: ninguna todavía</span>
+        </div>
+      </div>
+
+      <div class="tarjeta">
+        <div class="titulo-seccion">
+          <span>Avance de demos</span>
+          <span id="etiqueta-total-demos">0 / 72</span>
+        </div>
+        <div class="barra-progreso-contenedor">
+          <div id="barra-progreso-relleno" class="barra-progreso-relleno"></div>
+        </div>
+        <table class="tabla-avance" aria-label="Tabla de avance por tamaño y color">
+          <thead id="cabecera-tabla"></thead>
+          <tbody id="cuerpo-tabla"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div id="capa-desconexion" class="capa-desconexion" role="alertdialog" aria-modal="true">
+    <h1 id="titulo-desconexion">Sin conexión con el servidor</h1>
+    <p id="texto-desconexion">
+      Se ha perdido la conexión. Ninguna acción pendiente se reenviará al reconectar.
+    </p>
+    <button id="boton-reintentar" class="boton-reintentar" type="button" style="display:none;">
+      Reintentar conexión
+    </button>
+  </div>
+
+  <script>
+    "use strict";
+
+    // --- Constantes ---
+
+    const TAMANOS = ["2x2", "2x4", "2x6"];
+    const COLORES = ["azul", "amarillo", "naranja", "verde", "morado", "blanco"];
+    const MUESTRA_COLOR = {
+      azul: "#3b82f6",
+      amarillo: "#facc15",
+      naranja: "#fb923c",
+      verde: "#22c55e",
+      morado: "#a855f7",
+      blanco: "#f8fafc",
+    };
+    const ETIQUETA_COLOR_CORTA = {
+      azul: "Azu",
+      amarillo: "Ama",
+      naranja: "Nar",
+      verde: "Ver",
+      morado: "Mor",
+      blanco: "Bla",
+    };
+
+    const PIEZAS_DISPONIBLES = {
+      "2x2": ["azul", "amarillo", "morado"],
+      "2x4": ["verde", "morado", "blanco"],
+      "2x6": ["azul", "amarillo", "naranja"],
+    };
+    const OBJETIVO_POR_COMBINACION = 8;
+    const OBJETIVO_TOTAL = OBJETIVO_POR_COMBINACION * Object.values(PIEZAS_DISPONIBLES).flat().length;
+    const PORCENTAJE_COMPLETO = 100;
+    const RUTA_EMPEZAR = "/api/empezar";
+
+    const UMBRAL_ANTIGUEDAD_MS = 300;
+    const UMBRAL_CAMARA_CONGELADA_MS = 500;
+    const INTERVALO_COMPROBAR_CAMARA_MS = 150;
+    const UMBRAL_FPS_MINIMO = 28;
+    const UMBRAL_REPETIDOS_MAXIMO = 5;
+    const UMBRAL_POSTURA_CERCA_GRADOS = 5;
+    const UMBRAL_POSTURA_MEDIA_GRADOS = 15;
+
+    const INTERVALO_MOVIMIENTO_MS = 100;
+    const INTERVALO_LATIDO_MS = 1000;
+    const VENTANA_CONFIRMAR_DESCARTE_MS = 2000;
+    const ESPERA_RECONEXION_MS = 1500;
+    const CODIGO_WS_OTRA_PESTANA = 4009;
+
+    const CLAVE_LUGAR = "lekiwi_grabacion_lugar";
+    const CLAVE_SILENCIO = "lekiwi_grabacion_silencio";
+    const FASES_FICHA_BLOQUEADA = new Set(["grabando", "revision", "guardando"]);
+    const TECLAS_MODIFICADOR = new Set(["Control", "Alt", "Meta", "Shift"]);
+
+    const FASES_VISUALES = {
+      pausado: { icono: "⏸", titulo: "EN PAUSA — Seguimiento desactivado" },
+      listo: { icono: "✓", titulo: "LISTO — Seguimiento activo" },
+      grabando: { icono: "●", titulo: "GRABANDO" },
+      revision: { icono: "👁", titulo: "REVISAR DEMO — ¿Guardar o descartar?" },
+      guardando: { icono: "💾", titulo: "GUARDANDO DEMO..." },
+      error: { icono: "✖", titulo: "ERROR DEL MOTOR" },
+    };
+
+    const TECLAS_BASE = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyZ", "KeyX"]);
+
+    // --- Estado ---
+
+    const tokenMeta = document.querySelector('meta[name="token-sesion"]');
+    const TOKEN_SESION = tokenMeta ? tokenMeta.getAttribute("content") : "";
+
+    const aplicacion = {
+      clienteId: null,
+      conectado: false,
+      idSesionControl: 0,
+      bloqueadoPorOtraPestana: false,
+      accionEnCurso: false,
+      inicioPendiente: false,
+      descartePendienteHasta: 0,
+      temporizadorDescarte: null,
+      secuenciaMovimiento: 0,
+      estado: null,
+      tamanoSeleccionado: TAMANOS[0],
+      colorSeleccionado: PIEZAS_DISPONIBLES[TAMANOS[0]][0],
+      piezaRecuperada: false,
+      claveTablaAnterior: "",
+      ultimaFaseSonido: null,
+      silencio: localStorage.getItem(CLAVE_SILENCIO) === "1",
+      teclasBaseActivas: new Set(),
+      temporizadorBase: null,
+      temporizadorLatido: null,
+      temporizadorReconexionControl: null,
+      temporizadoresCamaras: {},
+      inicioConexionCamaras: {},
+      ultimoDibujoCamara: { front: 0, wrist: 0 },
+      camaraCongelada: { front: false, wrist: false },
+      contextoAudio: null,
+      conexionControl: null,
+      conexionesCamaras: {},
+    };
+
+    const elementos = {
+      barraFase: document.getElementById("barra-fase"),
+      faseIcono: document.getElementById("fase-icono"),
+      faseTitulo: document.getElementById("fase-titulo"),
+      faseMensaje: document.getElementById("fase-mensaje"),
+      cronometro: document.getElementById("cronometro"),
+      botonSilencio: document.getElementById("boton-silencio"),
+      lienzoFrontal: document.getElementById("lienzo-frontal"),
+      lienzoMuneca: document.getElementById("lienzo-muneca"),
+      avisoRetrasoFrontal: document.getElementById("aviso-retraso-frontal"),
+      avisoRetrasoMuneca: document.getElementById("aviso-retraso-muneca"),
+      avisoPostura: document.getElementById("aviso-postura"),
+      posturaTexto: document.getElementById("postura-texto"),
+      posturaGrados: document.getElementById("postura-grados"),
+      botonPrincipal: document.getElementById("boton-principal"),
+      textoBotonPrincipal: document.getElementById("texto-boton-principal"),
+      botonGuardar: document.getElementById("boton-guardar"),
+      botonDescartar: document.getElementById("boton-descartar"),
+      textoBotonDescartar: document.getElementById("texto-boton-descartar"),
+      botonPausa: document.getElementById("boton-pausa"),
+      textoBotonPausa: document.getElementById("texto-boton-pausa"),
+      avisoErrorAccion: document.getElementById("aviso-error-accion"),
+      etiquetaEstadoBase: document.getElementById("etiqueta-estado-base"),
+      contenedorTamanos: document.getElementById("contenedor-tamanos"),
+      contenedorColores: document.getElementById("contenedor-colores"),
+      etiquetaPropuesta: document.getElementById("etiqueta-propuesta"),
+      campoLugar: document.getElementById("campo-lugar"),
+      bloqueUltimaDemo: document.getElementById("bloque-ultima-demo"),
+      etiquetaTotalDemos: document.getElementById("etiqueta-total-demos"),
+      barraProgresoRelleno: document.getElementById("barra-progreso-relleno"),
+      tablaAvance: document.querySelector(".tabla-avance"),
+      cabeceraTabla: document.getElementById("cabecera-tabla"),
+      cuerpoTabla: document.getElementById("cuerpo-tabla"),
+      capaDesconexion: document.getElementById("capa-desconexion"),
+      tituloDesconexion: document.getElementById("titulo-desconexion"),
+      textoDesconexion: document.getElementById("texto-desconexion"),
+      botonReintentar: document.getElementById("boton-reintentar"),
+    };
+
+    // --- Audio ---
+
+    function asegurarAudio() {
+      if (aplicacion.silencio) {
+        return null;
+      }
+      if (!aplicacion.contextoAudio) {
+        const ConstructorAudio = window.AudioContext || window.webkitAudioContext;
+        if (!ConstructorAudio) {
+          return null;
+        }
+        aplicacion.contextoAudio = new ConstructorAudio();
+      }
+      if (aplicacion.contextoAudio.state === "suspended") {
+        aplicacion.contextoAudio.resume().catch(() => {});
+      }
+      return aplicacion.contextoAudio;
+    }
+
+    function programarTono(contexto, configuracion, inicio) {
+      const oscilador = contexto.createOscillator();
+      const ganancia = contexto.createGain();
+      oscilador.type = configuracion.onda;
+      oscilador.frequency.setValueAtTime(configuracion.frecuencia, inicio);
+      ganancia.gain.setValueAtTime(0.001, inicio);
+      ganancia.gain.exponentialRampToValueAtTime(0.18, inicio + 0.012);
+      ganancia.gain.exponentialRampToValueAtTime(0.001, inicio + configuracion.duracion);
+      oscilador.connect(ganancia);
+      ganancia.connect(contexto.destination);
+      oscilador.start(inicio);
+      oscilador.stop(inicio + configuracion.duracion + 0.02);
+    }
+
+    function reproducirSonido(tipo) {
+      const contexto = asegurarAudio();
+      if (!contexto) {
+        return;
+      }
+      const secuencias = {
+        empezar: [
+          { frecuencia: 520, duracion: 0.09, onda: "sine" },
+          { frecuencia: 780, duracion: 0.12, onda: "sine" },
+        ],
+        terminar: [
+          { frecuencia: 740, duracion: 0.09, onda: "sine" },
+          { frecuencia: 460, duracion: 0.13, onda: "sine" },
+        ],
+        guardar: [
+          { frecuencia: 523, duracion: 0.08, onda: "triangle" },
+          { frecuencia: 659, duracion: 0.08, onda: "triangle" },
+          { frecuencia: 784, duracion: 0.14, onda: "triangle" },
+        ],
+        descartar: [
+          { frecuencia: 260, duracion: 0.1, onda: "sawtooth" },
+          { frecuencia: 200, duracion: 0.12, onda: "sawtooth" },
+        ],
+        error: [
+          { frecuencia: 220, duracion: 0.12, onda: "square" },
+          { frecuencia: 165, duracion: 0.18, onda: "square" },
+        ],
+      };
+      const notas = secuencias[tipo];
+      if (!notas) {
+        return;
+      }
+      let instante = contexto.currentTime;
+      for (const nota of notas) {
+        programarTono(contexto, nota, instante);
+        instante += nota.duracion + 0.025;
+      }
+    }
+
+    function actualizarBotonSilencio() {
+      elementos.botonSilencio.textContent = aplicacion.silencio ? "🔇 Silencio" : "🔊 Sonido";
+    }
+
+    // --- Red y órdenes ---
+
+    function mostrarErrorAccion(texto) {
+      elementos.avisoErrorAccion.textContent = texto || "";
+    }
+
+    function limpiarConfirmacionDescarte() {
+      aplicacion.descartePendienteHasta = 0;
+      if (aplicacion.temporizadorDescarte !== null) {
+        clearTimeout(aplicacion.temporizadorDescarte);
+        aplicacion.temporizadorDescarte = null;
+      }
+      elementos.textoBotonDescartar.textContent = "Descartar";
+    }
+
+    function solicitarDescarte() {
+      const fase = aplicacion.estado ? aplicacion.estado.fase : "";
+      if (fase !== "grabando" && fase !== "revision") {
+        return;
+      }
+      const ahora = Date.now();
+      if (ahora <= aplicacion.descartePendienteHasta) {
+        limpiarConfirmacionDescarte();
+        ejecutarAccion("/api/descartar", "descartar");
+        return;
+      }
+      aplicacion.descartePendienteHasta = ahora + VENTANA_CONFIRMAR_DESCARTE_MS;
+      elementos.textoBotonDescartar.textContent = "¿Seguro? Pulsa otra vez";
+      mostrarErrorAccion("Pulsa otra vez para descartar");
+      if (aplicacion.temporizadorDescarte !== null) {
+        clearTimeout(aplicacion.temporizadorDescarte);
+      }
+      aplicacion.temporizadorDescarte = setTimeout(() => {
+        limpiarConfirmacionDescarte();
+        if (elementos.avisoErrorAccion.textContent === "Pulsa otra vez para descartar") {
+          mostrarErrorAccion("");
+        }
+      }, VENTANA_CONFIRMAR_DESCARTE_MS);
+    }
+
+    async function enviarOrden(ruta, cuerpo, sesionLocal) {
+      const cabeceras = {
+        "Content-Type": "application/json",
+        "X-Token-Sesion": TOKEN_SESION,
+        "X-Cliente-Id": aplicacion.clienteId,
+      };
+      const respuesta = await fetch(ruta, {
+        method: "POST",
+        headers: cabeceras,
+        body: JSON.stringify(cuerpo || {}),
+      });
+      if (aplicacion.idSesionControl !== sesionLocal) {
+        return null;
+      }
+      const datos = await respuesta.json().catch(() => ({}));
+      if (!respuesta.ok) {
+        mostrarErrorAccion(datos.error || "Orden rechazada por el servidor");
+        reproducirSonido("error");
+        return null;
+      }
+      mostrarErrorAccion("");
+      return datos;
+    }
+
+    function establecerInicioPendiente(pendiente) {
+      if (aplicacion.inicioPendiente === pendiente) {
+        return;
+      }
+      aplicacion.inicioPendiente = pendiente;
+      actualizarSelectorPieza();
+    }
+
+    function completarAccion(resultado, sonidoExito, esInicio) {
+      if (!resultado) {
+        if (esInicio) {
+          establecerInicioPendiente(false);
+        }
+        return;
+      }
+      if (sonidoExito) {
+        reproducirSonido(sonidoExito);
+      }
+    }
+
+    async function ejecutarAccion(ruta, sonidoExito, cuerpo) {
+      const esInicio = ruta === RUTA_EMPEZAR;
+      if (
+        !aplicacion.conectado ||
+        !aplicacion.clienteId ||
+        aplicacion.accionEnCurso ||
+        (esInicio && aplicacion.inicioPendiente)
+      ) {
+        return;
+      }
+      limpiarConfirmacionDescarte();
+      const sesionLocal = aplicacion.idSesionControl;
+      aplicacion.accionEnCurso = true;
+      if (esInicio) {
+        establecerInicioPendiente(true);
+      }
+      try {
+        const resultado = await enviarOrden(ruta, cuerpo, sesionLocal);
+        if (aplicacion.idSesionControl === sesionLocal) {
+          completarAccion(resultado, sonidoExito, esInicio);
+        }
+      } catch (_error) {
+        if (aplicacion.idSesionControl !== sesionLocal) {
+          return;
+        }
+        mostrarErrorAccion("No se pudo enviar la orden al servidor");
+        if (esInicio) {
+          establecerInicioPendiente(false);
+        }
+      } finally {
+        if (aplicacion.idSesionControl === sesionLocal) {
+          aplicacion.accionEnCurso = false;
+        }
+      }
+    }
+
+    function empezarDemo() {
+      if (aplicacion.inicioPendiente) {
+        return;
+      }
+      if (!piezaDisponible(aplicacion.tamanoSeleccionado, aplicacion.colorSeleccionado)) {
+        const mensaje = aplicacion.tamanoSeleccionado && !aplicacion.colorSeleccionado
+          ? "Elige el color de la pieza antes de empezar"
+          : "Elige una pieza válida antes de empezar";
+        mostrarErrorAccion(mensaje);
+        return;
+      }
+      const cuerpo = {
+        tamano: aplicacion.tamanoSeleccionado,
+        color: aplicacion.colorSeleccionado,
+        lugar: elementos.campoLugar.value.trim(),
+      };
+      ejecutarAccion(RUTA_EMPEZAR, "empezar", cuerpo);
+    }
+
+    function alternarEmpezarTerminar() {
+      const fase = aplicacion.estado ? aplicacion.estado.fase : "";
+      if (fase === "listo") {
+        empezarDemo();
+      } else if (fase === "grabando") {
+        ejecutarAccion("/api/terminar", "terminar");
+      }
+    }
+
+    function alternarPausa() {
+      const fase = aplicacion.estado ? aplicacion.estado.fase : "";
+      if (fase === "pausado") {
+        ejecutarAccion("/api/activar", null);
+      } else if (fase === "listo") {
+        detenerMovimientoBase(true);
+        ejecutarAccion("/api/pausar", null);
+      }
+    }
+
+    // --- Base móvil ---
+
+    function algunaCamaraCongelada() {
+      return aplicacion.camaraCongelada.front || aplicacion.camaraCongelada.wrist;
+    }
+
+    function calcularVectorBase() {
+      const activas = aplicacion.teclasBaseActivas;
+      const avance = (activas.has("KeyW") ? 1 : 0) - (activas.has("KeyS") ? 1 : 0);
+      const lateral = (activas.has("KeyA") ? 1 : 0) - (activas.has("KeyD") ? 1 : 0);
+      const giro = (activas.has("KeyZ") ? 1 : 0) - (activas.has("KeyX") ? 1 : 0);
+      return { avance, lateral, giro };
+    }
+
+    function enviarVectorBase(vector) {
+      const socket = aplicacion.conexionControl;
+      if (!aplicacion.conectado || !socket || socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      aplicacion.secuenciaMovimiento += 1;
+      socket.send(JSON.stringify({
+        tipo: "mover_base",
+        secuencia: aplicacion.secuenciaMovimiento,
+        avance: vector.avance,
+        lateral: vector.lateral,
+        giro: vector.giro,
+        enviado_ms: Date.now(),
+      }));
+    }
+
+    function actualizarBotonesBaseVisuales() {
+      const botones = document.querySelectorAll(".boton-base");
+      const faseLista = Boolean(aplicacion.estado && aplicacion.estado.fase === "listo");
+      const habilitada = faseLista && !algunaCamaraCongelada();
+      for (const boton of botones) {
+        const codigo = boton.getAttribute("data-tecla");
+        boton.disabled = !habilitada;
+        boton.classList.toggle("activo", aplicacion.teclasBaseActivas.has(codigo));
+      }
+    }
+
+    function detenerMovimientoBase(enviarParada) {
+      if (aplicacion.temporizadorBase !== null) {
+        clearInterval(aplicacion.temporizadorBase);
+        aplicacion.temporizadorBase = null;
+      }
+      const estabaMoviendose = aplicacion.teclasBaseActivas.size > 0;
+      aplicacion.teclasBaseActivas.clear();
+      actualizarBotonesBaseVisuales();
+      if (enviarParada && estabaMoviendose && aplicacion.estado && aplicacion.estado.fase === "listo") {
+        enviarVectorBase({ avance: 0, lateral: 0, giro: 0 });
+      }
+    }
+
+    function activarTeclaBase(codigo) {
+      if (!aplicacion.estado || aplicacion.estado.fase !== "listo" || algunaCamaraCongelada()) {
+        return;
+      }
+      aplicacion.teclasBaseActivas.add(codigo);
+      actualizarBotonesBaseVisuales();
+      enviarVectorBase(calcularVectorBase());
+      if (aplicacion.temporizadorBase === null) {
+        aplicacion.temporizadorBase = setInterval(() => {
+          if (!aplicacion.estado || aplicacion.estado.fase !== "listo" || algunaCamaraCongelada()) {
+            detenerMovimientoBase(true);
+            return;
+          }
+          enviarVectorBase(calcularVectorBase());
+        }, INTERVALO_MOVIMIENTO_MS);
+      }
+    }
+
+    function soltarTeclaBase(codigo) {
+      if (!aplicacion.teclasBaseActivas.has(codigo)) {
+        return;
+      }
+      aplicacion.teclasBaseActivas.delete(codigo);
+      actualizarBotonesBaseVisuales();
+      if (aplicacion.teclasBaseActivas.size === 0) {
+        detenerMovimientoBase(false);
+        if (aplicacion.estado && aplicacion.estado.fase === "listo") {
+          enviarVectorBase({ avance: 0, lateral: 0, giro: 0 });
+        }
+        return;
+      }
+      enviarVectorBase(calcularVectorBase());
+    }
+
+    // --- Selector de pieza y tabla ---
+
+    function obtenerConteoCelda(conteo, tamano, color) {
+      if (!conteo || !conteo[tamano]) {
+        return 0;
+      }
+      return Number(conteo[tamano][color] || 0);
+    }
+
+    function sincronizarFichaActiva(estado) {
+      if (!FASES_FICHA_BLOQUEADA.has(estado.fase) || !estado.ficha_activa) {
+        return;
+      }
+      const ficha = estado.ficha_activa;
+      aplicacion.tamanoSeleccionado = ficha.tamano;
+      aplicacion.colorSeleccionado = ficha.color;
+      if (typeof ficha.lugar === "string") {
+        elementos.campoLugar.value = ficha.lugar;
+      }
+      aplicacion.piezaRecuperada = true;
+    }
+
+    function recuperarUltimaPieza(estado) {
+      if (aplicacion.piezaRecuperada) {
+        return;
+      }
+      aplicacion.piezaRecuperada = true;
+      const ultima = estado.ultimo_episodio;
+      if (!ultima) {
+        return;
+      }
+      if (piezaDisponible(ultima.tamano, ultima.color)) {
+        aplicacion.tamanoSeleccionado = ultima.tamano;
+        aplicacion.colorSeleccionado = ultima.color;
+        return;
+      }
+      aplicacion.tamanoSeleccionado = null;
+      aplicacion.colorSeleccionado = null;
+    }
+
+    function fichaBloqueada() {
+      const bloqueadaPorFase = Boolean(
+        aplicacion.estado && FASES_FICHA_BLOQUEADA.has(aplicacion.estado.fase)
+      );
+      return aplicacion.inicioPendiente || bloqueadaPorFase;
+    }
+
+    function piezaDisponible(tamano, color) {
+      const coloresValidos = PIEZAS_DISPONIBLES[tamano];
+      return Array.isArray(coloresValidos) && coloresValidos.includes(color);
+    }
+
+    function seleccionarPieza(tamano, color) {
+      if (fichaBloqueada()) {
+        return;
+      }
+      aplicacion.tamanoSeleccionado = tamano;
+      aplicacion.colorSeleccionado = piezaDisponible(tamano, color) ? color : null;
+      actualizarSelectorPieza();
+      if (aplicacion.estado) {
+        actualizarTablaAvance(aplicacion.estado);
+      }
+    }
+
+    function construirBotonesPieza() {
+      for (const tamano of TAMANOS) {
+        const boton = document.createElement("button");
+        boton.type = "button";
+        boton.className = "boton-opcion";
+        boton.dataset.tamano = tamano;
+        boton.textContent = tamano;
+        boton.addEventListener("click", () => seleccionarPieza(tamano, aplicacion.colorSeleccionado));
+        elementos.contenedorTamanos.appendChild(boton);
+      }
+      for (const color of COLORES) {
+        const boton = document.createElement("button");
+        boton.type = "button";
+        boton.className = "boton-opcion";
+        boton.dataset.color = color;
+        const muestra = document.createElement("span");
+        muestra.className = "muestra-color";
+        muestra.style.background = MUESTRA_COLOR[color];
+        const texto = document.createElement("span");
+        texto.textContent = color;
+        boton.appendChild(muestra);
+        boton.appendChild(texto);
+        boton.addEventListener("click", () => seleccionarPieza(aplicacion.tamanoSeleccionado, color));
+        elementos.contenedorColores.appendChild(boton);
+      }
+    }
+
+    function actualizarSelectorPieza() {
+      const bloqueada = fichaBloqueada();
+      for (const boton of elementos.contenedorTamanos.children) {
+        boton.classList.toggle("seleccionado", boton.dataset.tamano === aplicacion.tamanoSeleccionado);
+        boton.disabled = bloqueada;
+      }
+      for (const boton of elementos.contenedorColores.children) {
+        boton.classList.toggle("seleccionado", boton.dataset.color === aplicacion.colorSeleccionado);
+        boton.disabled = bloqueada || !piezaDisponible(aplicacion.tamanoSeleccionado, boton.dataset.color);
+      }
+      elementos.campoLugar.disabled = bloqueada;
+      if (elementos.tablaAvance) {
+        elementos.tablaAvance.classList.toggle("bloqueada", bloqueada);
+      }
+      elementos.etiquetaPropuesta.textContent = bloqueada
+        ? "Ficha bloqueada durante demo"
+        : "Se mantiene hasta que la cambies";
+    }
+
+    function construirCabeceraTabla() {
+      const fila = document.createElement("tr");
+      const celdaEsquina = document.createElement("th");
+      celdaEsquina.textContent = "Pieza";
+      fila.appendChild(celdaEsquina);
+      for (const color of COLORES) {
+        const cabecera = document.createElement("th");
+        cabecera.textContent = ETIQUETA_COLOR_CORTA[color];
+        cabecera.title = color;
+        fila.appendChild(cabecera);
+      }
+      const cabeceraTotal = document.createElement("th");
+      cabeceraTotal.textContent = "Total";
+      fila.appendChild(cabeceraTotal);
+      elementos.cabeceraTabla.appendChild(fila);
+    }
+
+    function calcularProgresoTamano(conteo, tamano) {
+      let completadas = 0;
+      for (const color of PIEZAS_DISPONIBLES[tamano]) {
+        const valor = obtenerConteoCelda(conteo, tamano, color);
+        completadas += Math.min(valor, OBJETIVO_POR_COMBINACION);
+      }
+      return completadas;
+    }
+
+    function crearFilaAvance(conteo, tamano) {
+      const fila = document.createElement("tr");
+      const celdaNombre = document.createElement("th");
+      celdaNombre.textContent = tamano;
+      fila.appendChild(celdaNombre);
+      for (const color of COLORES) {
+        const valor = obtenerConteoCelda(conteo, tamano, color);
+        const celda = document.createElement("td");
+        if (!piezaDisponible(tamano, color) && valor === 0) {
+          celda.textContent = "–";
+          fila.appendChild(celda);
+          continue;
+        }
+        celda.className = "celda-combinacion";
+        celda.textContent = `${valor}/${OBJETIVO_POR_COMBINACION}`;
+        if (valor >= OBJETIVO_POR_COMBINACION) {
+          celda.classList.add("celda-completa");
+        }
+        if (tamano === aplicacion.tamanoSeleccionado && color === aplicacion.colorSeleccionado) {
+          celda.classList.add("celda-seleccionada");
+        }
+        celda.addEventListener("click", () => seleccionarPieza(tamano, color));
+        fila.appendChild(celda);
+      }
+      const sumaTamano = calcularProgresoTamano(conteo, tamano);
+      const celdaTotal = document.createElement("td");
+      celdaTotal.className = "celda-total";
+      celdaTotal.textContent = `${sumaTamano}/${PIEZAS_DISPONIBLES[tamano].length * OBJETIVO_POR_COMBINACION}`;
+      fila.appendChild(celdaTotal);
+      return fila;
+    }
+
+    function calcularProgresoObjetivo(conteo) {
+      let completadas = 0;
+      for (const tamano of TAMANOS) {
+        completadas += calcularProgresoTamano(conteo, tamano);
+      }
+      return completadas;
+    }
+
+    function actualizarTablaAvance(estado) {
+      const guardados = Number(estado.episodios_guardados || 0);
+      const clave = JSON.stringify({
+        guardados,
+        conteo: estado.conteo || {},
+        tamano: aplicacion.tamanoSeleccionado,
+        color: aplicacion.colorSeleccionado,
+      });
+      if (clave === aplicacion.claveTablaAnterior) {
+        return;
+      }
+      aplicacion.claveTablaAnterior = clave;
+      const progreso = calcularProgresoObjetivo(estado.conteo);
+      elementos.etiquetaTotalDemos.textContent = guardados === progreso
+        ? `${progreso} / ${OBJETIVO_TOTAL}`
+        : `${progreso} / ${OBJETIVO_TOTAL} (${guardados} guardadas)`;
+      const porcentaje = Math.min(
+        PORCENTAJE_COMPLETO,
+        (progreso / OBJETIVO_TOTAL) * PORCENTAJE_COMPLETO
+      );
+      elementos.barraProgresoRelleno.style.width = `${porcentaje}%`;
+      elementos.cuerpoTabla.textContent = "";
+      for (const tamano of TAMANOS) {
+        elementos.cuerpoTabla.appendChild(crearFilaAvance(estado.conteo, tamano));
+      }
+    }
+
+    // --- Renderizado de estado ---
+
+    function actualizarBarraFase(estado) {
+      const fase = estado.fase || "pausado";
+      const visual = FASES_VISUALES[fase] || FASES_VISUALES.error;
+      elementos.barraFase.className = `barra-fase fase-${fase}`;
+      elementos.faseIcono.textContent = visual.icono;
+      elementos.faseTitulo.textContent = visual.titulo;
+      elementos.faseMensaje.textContent = estado.mensaje || "";
+      const mostrarCrono = fase === "grabando" || fase === "revision";
+      elementos.cronometro.classList.toggle("visible", mostrarCrono);
+      elementos.cronometro.textContent = `${Number(estado.segundos_episodio || 0).toFixed(1)} s`;
+    }
+
+    function actualizarAvisoPostura(estado) {
+      const enPausa = estado.fase === "pausado";
+      elementos.avisoPostura.classList.toggle("visible", enPausa);
+      if (!enPausa) {
+        return;
+      }
+      const diferencia = Number(estado.diferencia_maxima_grados || 0);
+      const articulacion = estado.articulacion_mas_lejana || "articulación";
+      const unidad = articulacion === "gripper" ? " unidades" : "°";
+      elementos.posturaTexto.textContent =
+        `Diferencia en ${articulacion}. Iguala la postura del leader con el robot antes de activar (P).`;
+      elementos.posturaGrados.textContent = `${diferencia.toFixed(1)}${unidad}`;
+      elementos.avisoPostura.classList.remove("postura-cerca", "postura-media", "postura-lejos");
+      if (diferencia <= UMBRAL_POSTURA_CERCA_GRADOS) {
+        elementos.avisoPostura.classList.add("postura-cerca");
+      } else if (diferencia <= UMBRAL_POSTURA_MEDIA_GRADOS) {
+        elementos.avisoPostura.classList.add("postura-media");
+      } else {
+        elementos.avisoPostura.classList.add("postura-lejos");
+      }
+    }
+
+    function actualizarBotonesAccion(fase) {
+      const grabando = fase === "grabando";
+      elementos.botonPrincipal.disabled = !(fase === "listo" || grabando);
+      elementos.botonPrincipal.classList.toggle("accion-primaria", !grabando);
+      elementos.botonPrincipal.classList.toggle("accion-detener", grabando);
+      elementos.textoBotonPrincipal.textContent = grabando ? "Terminar demo" : "Empezar demo";
+
+      elementos.botonGuardar.disabled = fase !== "revision";
+      elementos.botonDescartar.disabled = !(fase === "grabando" || fase === "revision");
+      elementos.botonPausa.disabled = !(fase === "pausado" || fase === "listo");
+      elementos.textoBotonPausa.textContent = fase === "pausado"
+        ? "Activar seguimiento"
+        : "Pausar seguimiento";
+      elementos.etiquetaEstadoBase.textContent = fase === "listo"
+        ? "Base: activa (WASD / ZX)"
+        : "Base: solo en listo";
+    }
+
+    function actualizarUltimaDemo(estado) {
+      const ultima = estado.ultimo_episodio;
+      if (!ultima) {
+        elementos.bloqueUltimaDemo.classList.remove("alerta");
+        elementos.bloqueUltimaDemo.textContent = "Última demo: ninguna todavía";
+        return;
+      }
+      const fps = Number(ultima.fps_real || 0);
+      const repetidos = Number(ultima.fotogramas_repetidos_pct || 0);
+      const segundos = Number(ultima.segundos || 0);
+      const alertaFps = fps < UMBRAL_FPS_MINIMO;
+      const alertaRepetidos = repetidos > UMBRAL_REPETIDOS_MAXIMO;
+      elementos.bloqueUltimaDemo.classList.toggle("alerta", alertaFps || alertaRepetidos);
+      elementos.bloqueUltimaDemo.textContent = "";
+
+      const resumen = document.createElement("span");
+      resumen.textContent = `#${ultima.indice} ${ultima.tamano} ${ultima.color} (${segundos.toFixed(1)} s)`;
+      const datoFps = document.createElement("span");
+      datoFps.textContent = `FPS: ${fps.toFixed(1)}${alertaFps ? " ⚠" : ""}`;
+      if (alertaFps) {
+        datoFps.className = "dato-alerta";
+      }
+      const datoRepetidos = document.createElement("span");
+      datoRepetidos.textContent = `Rep: ${repetidos.toFixed(1)}%${alertaRepetidos ? " ⚠" : ""}`;
+      if (alertaRepetidos) {
+        datoRepetidos.className = "dato-alerta";
+      }
+      elementos.bloqueUltimaDemo.appendChild(resumen);
+      elementos.bloqueUltimaDemo.appendChild(datoFps);
+      elementos.bloqueUltimaDemo.appendChild(datoRepetidos);
+    }
+
+    function actualizarAvisoCamaraIndividual(nombre, elementoAviso, antiguedad) {
+      const congelada = aplicacion.camaraCongelada[nombre];
+      const atrasada = antiguedad > UMBRAL_ANTIGUEDAD_MS;
+      if (congelada) {
+        elementoAviso.textContent = "⚠ Cámara congelada (>500 ms)";
+        elementoAviso.classList.add("visible");
+        return;
+      }
+      if (atrasada) {
+        elementoAviso.textContent = `⚠ Imagen atrasada (${Math.round(antiguedad)} ms)`;
+        elementoAviso.classList.add("visible");
+        return;
+      }
+      elementoAviso.classList.remove("visible");
+    }
+
+    function actualizarAvisoImagen(estado) {
+      const antiguedad = estado ? Number(estado.antiguedad_imagen_ms || 0) : 0;
+      actualizarAvisoCamaraIndividual("front", elementos.avisoRetrasoFrontal, antiguedad);
+      actualizarAvisoCamaraIndividual("wrist", elementos.avisoRetrasoMuneca, antiguedad);
+    }
+
+    function comprobarCamarasCongeladas() {
+      const ahora = Date.now();
+      let cambioEstado = false;
+      for (const nombre of ["front", "wrist"]) {
+        const referencia = aplicacion.ultimoDibujoCamara[nombre] || aplicacion.inicioConexionCamaras[nombre] || 0;
+        const congelada = Boolean(aplicacion.conectado && referencia > 0 && (ahora - referencia) > UMBRAL_CAMARA_CONGELADA_MS);
+        if (aplicacion.camaraCongelada[nombre] !== congelada) {
+          aplicacion.camaraCongelada[nombre] = congelada;
+          cambioEstado = true;
+        }
+      }
+      if (algunaCamaraCongelada()) {
+        detenerMovimientoBase(true);
+      }
+      if (cambioEstado) {
+        actualizarAvisoImagen(aplicacion.estado);
+        actualizarBotonesBaseVisuales();
+      }
+    }
+
+    function aplicarEstado(estado) {
+      const faseAnterior = aplicacion.estado ? aplicacion.estado.fase : null;
+      aplicacion.estado = estado;
+      if (estado.fase === "error" && aplicacion.ultimaFaseSonido !== "error") {
+        reproducirSonido("error");
+      }
+      aplicacion.ultimaFaseSonido = estado.fase;
+      if (faseAnterior === "listo" && estado.fase !== "listo") {
+        detenerMovimientoBase(false);
+      }
+      if (estado.fase !== "listo") {
+        aplicacion.inicioPendiente = false;
+      }
+      if (estado.fase !== "grabando" && estado.fase !== "revision") {
+        limpiarConfirmacionDescarte();
+      }
+      sincronizarFichaActiva(estado);
+      recuperarUltimaPieza(estado);
+      actualizarBarraFase(estado);
+      actualizarAvisoPostura(estado);
+      actualizarBotonesAccion(estado.fase);
+      actualizarBotonesBaseVisuales();
+      actualizarSelectorPieza();
+      actualizarUltimaDemo(estado);
+      actualizarAvisoImagen(estado);
+      actualizarTablaAvance(estado);
+    }
+
+    // --- Cámaras por WebSocket (siempre último fotograma) ---
+
+    function programarReconexionCamara(nombre, lienzo) {
+      if (aplicacion.temporizadoresCamaras[nombre] || aplicacion.bloqueadoPorOtraPestana) {
+        return;
+      }
+      aplicacion.temporizadoresCamaras[nombre] = setTimeout(() => {
+        aplicacion.temporizadoresCamaras[nombre] = null;
+        conectarCamara(nombre, lienzo);
+      }, ESPERA_RECONEXION_MS);
+    }
+
+    function conectarCamara(nombre, lienzo) {
+      const contexto2d = lienzo.getContext("2d");
+      let decodificando = false;
+      let pendiente = null;
+
+      async function dibujarUltimo(blob) {
+        if (decodificando) {
+          pendiente = blob;
+          return;
+        }
+        decodificando = true;
+        try {
+          const mapa = await createImageBitmap(blob);
+          if (lienzo.width !== mapa.width || lienzo.height !== mapa.height) {
+            lienzo.width = mapa.width;
+            lienzo.height = mapa.height;
+          }
+          contexto2d.drawImage(mapa, 0, 0);
+          mapa.close();
+          aplicacion.ultimoDibujoCamara[nombre] = Date.now();
+          if (aplicacion.camaraCongelada[nombre]) {
+            aplicacion.camaraCongelada[nombre] = false;
+            actualizarAvisoImagen(aplicacion.estado);
+            actualizarBotonesBaseVisuales();
+          }
+        } catch (_error) {
+          // Fotograma incompleto descartado
+        } finally {
+          decodificando = false;
+          if (pendiente !== null) {
+            const siguiente = pendiente;
+            pendiente = null;
+            dibujarUltimo(siguiente);
+          }
+        }
+      }
+
+      const anterior = aplicacion.conexionesCamaras[nombre];
+      if (anterior && anterior.readyState <= WebSocket.OPEN) {
+        anterior.close();
+      }
+      aplicacion.inicioConexionCamaras[nombre] = Date.now();
+      const url = `ws://${window.location.host}/ws/camara/${nombre}?token=${encodeURIComponent(TOKEN_SESION)}`;
+      const socket = new WebSocket(url);
+      socket.binaryType = "blob";
+      aplicacion.conexionesCamaras[nombre] = socket;
+      socket.onmessage = (evento) => {
+        if (aplicacion.conexionesCamaras[nombre] === socket && evento.data instanceof Blob) {
+          dibujarUltimo(evento.data);
+        }
+      };
+      socket.onclose = () => {
+        if (aplicacion.conexionesCamaras[nombre] === socket) {
+          programarReconexionCamara(nombre, lienzo);
+        }
+      };
+    }
+
+    // --- Conexión de control ---
+
+    function detenerLatido() {
+      if (aplicacion.temporizadorLatido !== null) {
+        clearInterval(aplicacion.temporizadorLatido);
+        aplicacion.temporizadorLatido = null;
+      }
+    }
+
+    function iniciarLatido(socket) {
+      detenerLatido();
+      aplicacion.temporizadorLatido = setInterval(() => {
+        if (aplicacion.conexionControl === socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ tipo: "latido" }));
+        }
+      }, INTERVALO_LATIDO_MS);
+    }
+
+    function programarReconexionControl() {
+      if (aplicacion.temporizadorReconexionControl !== null || aplicacion.bloqueadoPorOtraPestana) {
+        return;
+      }
+      aplicacion.temporizadorReconexionControl = setTimeout(() => {
+        aplicacion.temporizadorReconexionControl = null;
+        conectarControl();
+      }, ESPERA_RECONEXION_MS);
+    }
+
+    function mostrarCapaDesconexion(otraPestana) {
+      elementos.capaDesconexion.classList.add("visible");
+      if (otraPestana) {
+        elementos.tituloDesconexion.textContent = "Otra pestaña ya controla el robot";
+        elementos.textoDesconexion.textContent =
+          "Solo una pestaña puede enviar órdenes a la vez. Cierra la otra pestaña y pulsa reintentar.";
+        elementos.botonReintentar.style.display = "inline-block";
+        return;
+      }
+      elementos.tituloDesconexion.textContent = "Sin conexión con el servidor";
+      elementos.textoDesconexion.textContent =
+        "Se ha perdido la conexión. Ninguna acción pendiente se reenviará al reconectar.";
+      elementos.botonReintentar.style.display = "none";
+    }
+
+    function conectarControl() {
+      if (aplicacion.temporizadorReconexionControl !== null) {
+        clearTimeout(aplicacion.temporizadorReconexionControl);
+        aplicacion.temporizadorReconexionControl = null;
+      }
+      const anterior = aplicacion.conexionControl;
+      if (anterior && anterior.readyState <= WebSocket.OPEN) {
+        anterior.close();
+      }
+      const url = `ws://${window.location.host}/ws/control?token=${encodeURIComponent(TOKEN_SESION)}`;
+      const socket = new WebSocket(url);
+      aplicacion.conexionControl = socket;
+
+      socket.onmessage = (evento) => {
+        if (aplicacion.conexionControl !== socket) {
+          return;
+        }
+        const paquete = JSON.parse(evento.data);
+        if (paquete.tipo === "sesion") {
+          aplicacion.idSesionControl += 1;
+          aplicacion.clienteId = paquete.cliente_id;
+          aplicacion.conectado = true;
+          aplicacion.accionEnCurso = false;
+          aplicacion.inicioPendiente = false;
+          aplicacion.secuenciaMovimiento = 0;
+          aplicacion.bloqueadoPorOtraPestana = false;
+          elementos.capaDesconexion.classList.remove("visible");
+          iniciarLatido(socket);
+        }
+        if (paquete.estado) {
+          aplicarEstado(paquete.estado);
+        }
+      };
+
+      socket.onclose = (evento) => {
+        if (aplicacion.conexionControl !== socket) {
+          return;
+        }
+        detenerLatido();
+        aplicacion.idSesionControl += 1;
+        aplicacion.conectado = false;
+        aplicacion.clienteId = null;
+        aplicacion.accionEnCurso = false;
+        establecerInicioPendiente(false);
+        limpiarConfirmacionDescarte();
+        detenerMovimientoBase(false);
+        const esOtraPestana = evento.code === CODIGO_WS_OTRA_PESTANA;
+        aplicacion.bloqueadoPorOtraPestana = esOtraPestana;
+        mostrarCapaDesconexion(esOtraPestana);
+        if (!esOtraPestana) {
+          programarReconexionControl();
+        }
+      };
+    }
+
+    // --- Eventos de teclado y botones ---
+
+    function enCampoTexto() {
+      return document.activeElement === elementos.campoLugar;
+    }
+
+    function tieneModificador(evento) {
+      return Boolean(
+        evento.ctrlKey || evento.altKey || evento.metaKey || evento.shiftKey ||
+        TECLAS_MODIFICADOR.has(evento.key)
+      );
+    }
+
+    function alPulsarTecla(evento) {
+      if (enCampoTexto()) {
+        if (evento.code === "Escape") {
+          elementos.campoLugar.blur();
+        }
+        return;
+      }
+      if (tieneModificador(evento)) {
+        detenerMovimientoBase(true);
+        return;
+      }
+      if (evento.code === "Space" || evento.code === "Enter") {
+        evento.preventDefault();
+      }
+      if (!aplicacion.conectado) {
+        return;
+      }
+      if (TECLAS_BASE.has(evento.code)) {
+        evento.preventDefault();
+        if (!evento.repeat) {
+          activarTeclaBase(evento.code);
+        }
+        return;
+      }
+      if (evento.repeat) {
+        return;
+      }
+      const fase = aplicacion.estado ? aplicacion.estado.fase : "";
+      if (evento.code === "Space") {
+        alternarEmpezarTerminar();
+      } else if (evento.code === "Enter" && fase === "revision") {
+        ejecutarAccion("/api/guardar", "guardar");
+      } else if (evento.code === "Backspace" && (fase === "grabando" || fase === "revision")) {
+        evento.preventDefault();
+        solicitarDescarte();
+      } else if (evento.code === "KeyP") {
+        evento.preventDefault();
+        alternarPausa();
+      }
+    }
+
+    function alSoltarTecla(evento) {
+      if (TECLAS_BASE.has(evento.code)) {
+        soltarTeclaBase(evento.code);
+      }
+    }
+
+    function vincularBotonesBase() {
+      const botones = document.querySelectorAll(".boton-base");
+      for (const boton of botones) {
+        const codigo = boton.getAttribute("data-tecla");
+        boton.addEventListener("pointerdown", (evento) => {
+          if (!evento.isPrimary || evento.button !== 0 || tieneModificador(evento)) {
+            return;
+          }
+          evento.preventDefault();
+          activarTeclaBase(codigo);
+        });
+        boton.addEventListener("pointerup", () => soltarTeclaBase(codigo));
+        boton.addEventListener("pointerleave", () => soltarTeclaBase(codigo));
+        boton.addEventListener("pointercancel", () => soltarTeclaBase(codigo));
+      }
+    }
+
+    function inicializarEventos() {
+      elementos.botonPrincipal.addEventListener("click", (evento) => {
+        evento.currentTarget.blur();
+        alternarEmpezarTerminar();
+      });
+      elementos.botonGuardar.addEventListener("click", (evento) => {
+        evento.currentTarget.blur();
+        ejecutarAccion("/api/guardar", "guardar");
+      });
+      elementos.botonDescartar.addEventListener("click", (evento) => {
+        evento.currentTarget.blur();
+        solicitarDescarte();
+      });
+      elementos.botonPausa.addEventListener("click", (evento) => {
+        evento.currentTarget.blur();
+        alternarPausa();
+      });
+      elementos.botonSilencio.addEventListener("click", (evento) => {
+        evento.currentTarget.blur();
+        aplicacion.silencio = !aplicacion.silencio;
+        localStorage.setItem(CLAVE_SILENCIO, aplicacion.silencio ? "1" : "0");
+        actualizarBotonSilencio();
+      });
+      elementos.botonReintentar.addEventListener("click", () => {
+        aplicacion.bloqueadoPorOtraPestana = false;
+        conectarControl();
+      });
+      elementos.campoLugar.value = localStorage.getItem(CLAVE_LUGAR) || "malla";
+      elementos.campoLugar.addEventListener("input", () => {
+        localStorage.setItem(CLAVE_LUGAR, elementos.campoLugar.value);
+      });
+      elementos.campoLugar.addEventListener("focus", () => detenerMovimientoBase(true));
+
+      window.addEventListener("keydown", alPulsarTecla);
+      window.addEventListener("keyup", alSoltarTecla);
+      window.addEventListener("blur", () => detenerMovimientoBase(true));
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          detenerMovimientoBase(true);
+        }
+      });
+      vincularBotonesBase();
+    }
+
+    function iniciarPanel() {
+      actualizarBotonSilencio();
+      construirBotonesPieza();
+      construirCabeceraTabla();
+      actualizarSelectorPieza();
+      inicializarEventos();
+      conectarControl();
+      conectarCamara("front", elementos.lienzoFrontal);
+      conectarCamara("wrist", elementos.lienzoMuneca);
+      setInterval(comprobarCamarasCongeladas, INTERVALO_COMPROBAR_CAMARA_MS);
+    }
+
+    iniciarPanel();
+  </script>
+</body>
+</html>

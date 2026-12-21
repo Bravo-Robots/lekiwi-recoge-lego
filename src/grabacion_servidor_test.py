@@ -1,0 +1,878 @@
+from __future__ import annotations
+
+import asyncio
+import http.client
+import json
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+import websockets
+from starlette.datastructures import Headers
+from starlette.requests import Request
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from grabacion_servidor import (
+    CABECERA_CLIENTE,
+    CABECERA_TOKEN,
+    CODIGO_WS_OTRA_PESTANA,
+    CODIGO_WS_SIN_LATIDO,
+    HOST_LOCAL,
+    HTTP_CONFLICTO,
+    HTTP_OK,
+    HTTP_PETICION_INVALIDA,
+    HTTP_PROHIBIDO,
+    RUTA_PANEL_HTML,
+    TIMEOUT_CIERRE_SEGUNDOS,
+    ConfiguracionServidor,
+    ContextoServidor,
+    PuertoOcupadoError,
+    _ruta_empezar,
+    arrancar_servidor,
+    crear_aplicacion,
+)
+
+# --- Constantes ---
+
+TOKEN_PRUEBA = "token-secreto-de-prueba-123456"
+FOTOGRAMA_PRUEBA = b"\xff\xd8\xff\xe0JPEG_PRUEBA\xff\xd9"
+ESPERA_ARRANQUE_SEGUNDOS = 3.0
+RETRASO_CADUCADO_MS = 600
+LATIDO_CORTO_SEGUNDOS = 0.35
+HTTP_NO_ENCONTRADO = 404
+LIMITE_CIERRE_SEGUNDOS = 5.0
+
+
+# --- Tipos ---
+
+
+class OrdenNoPermitida(Exception):
+    pass
+
+
+class MotorEspia:
+    def __init__(self) -> None:
+        self.fase = "pausado"
+        self.inicios = 0
+        self.cierres = 0
+        self.hilo_inicio: int | None = None
+        self.hilo_cierre: int | None = None
+        self.movimientos: list[tuple[float, float, float]] = []
+        self.ultima_ficha: Any = None
+        self.congelar_camara = False
+
+    def iniciar(self) -> None:
+        self.inicios += 1
+        self.hilo_inicio = threading.get_ident()
+
+    def cerrar(self) -> None:
+        self.cierres += 1
+        self.hilo_cierre = threading.get_ident()
+
+    def estado(self) -> dict[str, Any]:
+        return {
+            "fase": self.fase,
+            "mensaje": "",
+            "segundos_episodio": 0.0,
+            "fotogramas_episodio": 0,
+            "fps_real": 30.0,
+            "fotogramas_repetidos_pct": 0.0,
+            "antiguedad_imagen_ms": 10,
+            "diferencia_maxima_grados": 2.0,
+            "articulacion_mas_lejana": "shoulder_lift",
+            "episodios_guardados": 0,
+            "conteo": {},
+            "ultimo_episodio": None,
+            "carpeta_dataset": "/tmp/prueba",
+        }
+
+    def fotograma(self, camara: str) -> bytes | None:
+        if self.congelar_camara:
+            return None
+        return FOTOGRAMA_PRUEBA if camara in ("front", "wrist") else None
+
+    def activar_seguimiento(self) -> None:
+        if self.fase != "pausado":
+            raise OrdenNoPermitida("Solo desde pausa")
+        self.fase = "listo"
+
+    def pausar_seguimiento(self) -> None:
+        if self.fase != "listo":
+            raise OrdenNoPermitida("Solo desde listo")
+        self.fase = "pausado"
+
+    def empezar_episodio(self, ficha: Any) -> None:
+        if self.fase != "listo":
+            raise OrdenNoPermitida("Debes activar seguimiento antes de grabar")
+        self.ultima_ficha = ficha
+        self.fase = "grabando"
+
+    def terminar_episodio(self) -> None:
+        if self.fase != "grabando":
+            raise OrdenNoPermitida("No está grabando")
+        self.fase = "revision"
+
+    def guardar_episodio(self) -> None:
+        if self.fase != "revision":
+            raise OrdenNoPermitida("No está en revisión")
+        self.fase = "listo"
+
+    def descartar_episodio(self) -> None:
+        if self.fase not in ("grabando", "revision"):
+            raise OrdenNoPermitida("Nada que descartar")
+        self.fase = "listo"
+
+    def mover_base(self, avance: float, lateral: float, giro: float) -> None:
+        if self.fase != "listo":
+            raise OrdenNoPermitida("La base solo se mueve en listo")
+        self.movimientos.append((avance, lateral, giro))
+
+
+# --- Internas ---
+
+
+def _buscar_puerto_libre() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as conector:
+        conector.bind((HOST_LOCAL, 0))
+        return int(conector.getsockname()[1])
+
+
+def _peticion_http(
+    puerto: int,
+    metodo: str,
+    ruta: str,
+    cabeceras: dict[str, str],
+    cuerpo: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conexion = http.client.HTTPConnection(HOST_LOCAL, puerto, timeout=3)
+    datos = json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None
+    cabeceras_envio = dict(cabeceras)
+    if datos is not None:
+        cabeceras_envio.setdefault("Content-Type", "application/json")
+    try:
+        conexion.putrequest(metodo, ruta, skip_host=True)
+        for clave, valor in cabeceras_envio.items():
+            conexion.putheader(clave, valor)
+        if datos is not None:
+            conexion.putheader("Content-Length", str(len(datos)))
+        conexion.endheaders(datos)
+        respuesta = conexion.getresponse()
+        return respuesta.status, dict(respuesta.getheaders()), respuesta.read()
+    finally:
+        conexion.close()
+
+
+async def _leer_hasta_tipo(conexion: Any, tipo: str) -> dict[str, Any]:
+    while True:
+        paquete = json.loads(await asyncio.wait_for(conexion.recv(), timeout=2.0))
+        if paquete.get("tipo") == tipo:
+            return paquete
+
+
+def _extraer_script_panel() -> str:
+    html = Path(RUTA_PANEL_HTML).read_text(encoding="utf-8")
+    coincidencia = re.search(r"<script>(.*?)</script>", html, flags=re.DOTALL)
+    if coincidencia is None:
+        raise AssertionError(
+            "No se encontró el bloque <script> en grabacion_panel.html"
+        )
+    return coincidencia.group(1)
+
+
+class _ServidorPrueba:
+    def __init__(
+        self,
+        motor: MotorEspia,
+        gestionar_motor: bool = True,
+        tiempo_sin_latido: float = 5.0,
+    ) -> None:
+        self.puerto = _buscar_puerto_libre()
+        self.motor = motor
+        self.hilo_bucle: int | None = None
+        configuracion = ConfiguracionServidor(
+            puerto=self.puerto,
+            token=TOKEN_PRUEBA,
+            abrir_navegador=False,
+            gestionar_motor=gestionar_motor,
+            tiempo_sin_latido=tiempo_sin_latido,
+        )
+        aplicacion = crear_aplicacion(motor, configuracion)
+        ajustes = uvicorn.Config(
+            aplicacion,
+            host=HOST_LOCAL,
+            port=self.puerto,
+            log_level="error",
+            timeout_graceful_shutdown=TIMEOUT_CIERRE_SEGUNDOS,
+        )
+        self.servidor = uvicorn.Server(ajustes)
+        self.servidor.install_signal_handlers = lambda: None
+        self._hilo = threading.Thread(target=self._ejecutar, daemon=True)
+
+    def _ejecutar(self) -> None:
+        self.hilo_bucle = threading.get_ident()
+        self.servidor.run()
+
+    def iniciar(self) -> None:
+        self._hilo.start()
+        limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
+        while not self.servidor.started and time.monotonic() < limite:
+            time.sleep(0.02)
+        if not self.servidor.started:
+            raise RuntimeError("El servidor de prueba no arrancó a tiempo")
+
+    def detener(self) -> None:
+        self.servidor.should_exit = True
+        self._hilo.join(timeout=LIMITE_CIERRE_SEGUNDOS)
+
+
+# --- Pruebas ---
+
+
+class FichaEpisodioTest(unittest.TestCase):
+    def test_pieza_inexistente_devuelve_400(self) -> None:
+        motor = MotorEspia()
+        configuracion = ConfiguracionServidor(token=TOKEN_PRUEBA)
+        contexto = ContextoServidor(motor, configuracion, cliente_activo="cliente")
+        host = f"{HOST_LOCAL}:{configuracion.puerto}"
+        cabeceras = Headers(
+            {
+                "Host": host,
+                "Origin": f"http://{host}",
+                CABECERA_TOKEN: TOKEN_PRUEBA,
+                CABECERA_CLIENTE: "cliente",
+            }
+        )
+
+        async def recibir():
+            ficha = {"tamano": "2x4", "color": "naranja", "lugar": "malla"}
+            return {"type": "http.request", "body": json.dumps(ficha).encode()}
+
+        peticion = Request({"type": "http", "headers": cabeceras.raw}, recibir)
+        respuesta = asyncio.run(_ruta_empezar(peticion, contexto))
+        self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
+        self.assertEqual(
+            json.loads(respuesta.body)["error"], "Tamaño, color o lugar inválido"
+        )
+        self.assertIsNone(motor.ultima_ficha)
+
+    def test_ficha_activa_por_fase(self):
+        from grabacion_demo import MotorGrabacionFalso
+
+        ficha = {"tamano": "2x4", "color": "verde", "lugar": "malla"}
+        for fase in ("grabando", "revision", "guardando"):
+            estado = MotorGrabacionFalso(fase).estado()
+            self.assertEqual(estado["ficha_activa"], ficha, fase)
+        for fase in ("pausado", "listo", "error"):
+            self.assertIsNone(MotorGrabacionFalso(fase).estado()["ficha_activa"], fase)
+
+
+class GrabacionServidorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.motor = MotorEspia()
+        self.entorno = _ServidorPrueba(self.motor, gestionar_motor=True)
+        self.entorno.iniciar()
+        self.puerto = self.entorno.puerto
+        self.host_ok = f"{HOST_LOCAL}:{self.puerto}"
+        self.origen_ok = f"http://{HOST_LOCAL}:{self.puerto}"
+
+    def tearDown(self) -> None:
+        self.entorno.detener()
+
+    def _cabeceras_validas(self, cliente_id: str) -> dict[str, str]:
+        return {
+            "Host": self.host_ok,
+            "Origin": self.origen_ok,
+            CABECERA_TOKEN: TOKEN_PRUEBA,
+            CABECERA_CLIENTE: cliente_id,
+        }
+
+    def test_panel_html_y_cabeceras_host(self) -> None:
+        estado, cabeceras, cuerpo = _peticion_http(
+            self.puerto, "GET", "/", {"Host": self.host_ok}
+        )
+        self.assertEqual(estado, HTTP_OK)
+        self.assertIn(TOKEN_PRUEBA.encode("utf-8"), cuerpo)
+        self.assertEqual(cabeceras.get("x-frame-options"), "DENY")
+
+        estado_malo, _, _ = _peticion_http(
+            self.puerto, "GET", "/", {"Host": "evil.example:8790"}
+        )
+        self.assertEqual(estado_malo, HTTP_PROHIBIDO)
+
+    def test_ruta_http_mover_base_eliminada(self) -> None:
+        codigo, _, _ = _peticion_http(
+            self.puerto, "POST", "/api/mover_base", {"Host": self.host_ok}, {}
+        )
+        self.assertEqual(codigo, HTTP_NO_ENCONTRADO)
+
+    def test_validacion_token_host_y_origin_en_ordenes(self) -> None:
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok) as conexion:
+                paquete = json.loads(await conexion.recv())
+                cliente_id = paquete["cliente_id"]
+
+                cabeceras_sin_token = {
+                    "Host": self.host_ok,
+                    "Origin": self.origen_ok,
+                    CABECERA_CLIENTE: cliente_id,
+                }
+                codigo, _, _ = _peticion_http(
+                    self.puerto, "POST", "/api/activar", cabeceras_sin_token, {}
+                )
+                self.assertEqual(codigo, HTTP_PROHIBIDO)
+
+                cabeceras_host_malo = self._cabeceras_validas(cliente_id)
+                cabeceras_host_malo["Host"] = "atacante.local:8790"
+                codigo, _, _ = _peticion_http(
+                    self.puerto, "POST", "/api/activar", cabeceras_host_malo, {}
+                )
+                self.assertEqual(codigo, HTTP_PROHIBIDO)
+
+                cabeceras_origen_malo = self._cabeceras_validas(cliente_id)
+                cabeceras_origen_malo["Origin"] = "http://atacante.local"
+                codigo, _, _ = _peticion_http(
+                    self.puerto, "POST", "/api/activar", cabeceras_origen_malo, {}
+                )
+                self.assertEqual(codigo, HTTP_PROHIBIDO)
+
+        asyncio.run(_flujo())
+
+    def test_validacion_websocket_rechaza_token_u_origin_invalido(self) -> None:
+        async def _flujo() -> None:
+            url_mal_token = f"ws://{self.host_ok}/ws/control?token=invalido"
+            with self.assertRaises((InvalidStatus, ConnectionClosed)):
+                async with websockets.connect(url_mal_token, origin=self.origen_ok):
+                    pass
+
+            url_ok = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
+            with self.assertRaises((InvalidStatus, ConnectionClosed)):
+                async with websockets.connect(
+                    url_ok, origin="http://otro-sitio.example"
+                ):
+                    pass
+
+        asyncio.run(_flujo())
+
+    def test_orden_no_permitida_devuelve_409(self) -> None:
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok) as conexion:
+                cliente_id = json.loads(await conexion.recv())["cliente_id"]
+                cuerpo = {"tamano": "2x2", "color": "azul", "lugar": "malla"}
+                codigo, _, datos = _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/empezar",
+                    self._cabeceras_validas(cliente_id),
+                    cuerpo,
+                )
+                self.assertEqual(codigo, HTTP_CONFLICTO)
+                self.assertIn("activar seguimiento", json.loads(datos)["error"])
+
+                codigo_ok, _, _ = _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/activar",
+                    self._cabeceras_validas(cliente_id),
+                    {},
+                )
+                self.assertEqual(codigo_ok, HTTP_OK)
+
+                codigo_empezar, _, _ = _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/empezar",
+                    self._cabeceras_validas(cliente_id),
+                    cuerpo,
+                )
+                self.assertEqual(codigo_empezar, HTTP_OK)
+                self.assertEqual(self.motor.fase, "grabando")
+
+        asyncio.run(_flujo())
+
+    def test_movimiento_por_ws_secuencia_y_caducidad(self) -> None:
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok) as conexion:
+                cliente_id = json.loads(await conexion.recv())["cliente_id"]
+                _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/activar",
+                    self._cabeceras_validas(cliente_id),
+                    {},
+                )
+
+                ahora_ms = time.time() * 1000.0
+                await conexion.send(
+                    json.dumps(
+                        {
+                            "tipo": "mover_base",
+                            "secuencia": 2,
+                            "avance": 0.5,
+                            "lateral": 0.0,
+                            "giro": 0.0,
+                            "enviado_ms": ahora_ms,
+                        }
+                    )
+                )
+                respuesta_ok = await _leer_hasta_tipo(conexion, "movimiento")
+                self.assertTrue(respuesta_ok["aceptada"])
+                self.assertEqual(self.motor.movimientos, [(0.5, 0.0, 0.0)])
+
+                await conexion.send(
+                    json.dumps(
+                        {
+                            "tipo": "mover_base",
+                            "secuencia": 2,
+                            "avance": 0.0,
+                            "lateral": 0.0,
+                            "giro": 0.0,
+                            "enviado_ms": time.time() * 1000.0,
+                        }
+                    )
+                )
+                respuesta_parada_vieja = await _leer_hasta_tipo(conexion, "movimiento")
+                self.assertFalse(respuesta_parada_vieja["aceptada"])
+                self.assertEqual(self.motor.movimientos, [(0.5, 0.0, 0.0)])
+
+                await conexion.send(
+                    json.dumps(
+                        {
+                            "tipo": "mover_base",
+                            "secuencia": 1,
+                            "avance": 0.2,
+                            "lateral": 0.0,
+                            "giro": 0.0,
+                            "enviado_ms": time.time() * 1000.0,
+                        }
+                    )
+                )
+                respuesta_atrasada = await _leer_hasta_tipo(conexion, "movimiento")
+                self.assertFalse(respuesta_atrasada["aceptada"])
+
+                await conexion.send(
+                    json.dumps(
+                        {
+                            "tipo": "mover_base",
+                            "secuencia": 3,
+                            "avance": 0.8,
+                            "lateral": 0.0,
+                            "giro": 0.0,
+                            "enviado_ms": time.time() * 1000.0 - RETRASO_CADUCADO_MS,
+                        }
+                    )
+                )
+                respuesta_caducada = await _leer_hasta_tipo(conexion, "movimiento")
+                self.assertFalse(respuesta_caducada["aceptada"])
+                self.assertEqual(self.motor.movimientos, [(0.5, 0.0, 0.0)])
+
+                await conexion.send(
+                    json.dumps(
+                        {
+                            "tipo": "mover_base",
+                            "secuencia": 4,
+                            "avance": 0.0,
+                            "lateral": 0.0,
+                            "giro": 0.0,
+                            "enviado_ms": time.time() * 1000.0 - RETRASO_CADUCADO_MS,
+                        }
+                    )
+                )
+                respuesta_parada_nueva = await _leer_hasta_tipo(conexion, "movimiento")
+                self.assertTrue(respuesta_parada_nueva["aceptada"])
+                self.assertEqual(self.motor.movimientos[-1], (0.0, 0.0, 0.0))
+
+        asyncio.run(_flujo())
+
+    def test_segunda_pestana_pausa_en_listo_y_no_en_grabando(self) -> None:
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok) as primera:
+                cliente_id = json.loads(await primera.recv())["cliente_id"]
+                _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/activar",
+                    self._cabeceras_validas(cliente_id),
+                    {},
+                )
+
+                async with websockets.connect(url, origin=self.origen_ok) as segunda:
+                    with self.assertRaises(ConnectionClosed) as cierre:
+                        await segunda.recv()
+                    codigo_cierre = (
+                        cierre.exception.rcvd.code if cierre.exception.rcvd else None
+                    )
+                    self.assertEqual(codigo_cierre, CODIGO_WS_OTRA_PESTANA)
+
+                codigo_otro, _, _ = _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/pausar",
+                    self._cabeceras_validas("cliente-ajeno"),
+                    {},
+                )
+                self.assertEqual(codigo_otro, HTTP_CONFLICTO)
+
+            await asyncio.sleep(0.1)
+            self.assertIn((0.0, 0.0, 0.0), self.motor.movimientos)
+            self.assertEqual(self.motor.fase, "pausado")
+
+            async with websockets.connect(url, origin=self.origen_ok) as tercera:
+                cliente_id = json.loads(await tercera.recv())["cliente_id"]
+                _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/activar",
+                    self._cabeceras_validas(cliente_id),
+                    {},
+                )
+                ficha = {"tamano": "2x2", "color": "azul", "lugar": "malla"}
+                _peticion_http(
+                    self.puerto,
+                    "POST",
+                    "/api/empezar",
+                    self._cabeceras_validas(cliente_id),
+                    ficha,
+                )
+                self.assertEqual(self.motor.fase, "grabando")
+
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.motor.fase, "grabando")
+
+        asyncio.run(_flujo())
+
+    def test_desconexion_en_guardando_pausa_solo_si_no_vuelve_cliente(self) -> None:
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok) as primera:
+                await primera.recv()
+                self.motor.fase = "guardando"
+
+            await asyncio.sleep(0.08)
+            self.motor.fase = "listo"
+            await asyncio.sleep(0.25)
+            self.assertEqual(self.motor.fase, "pausado")
+
+            async with websockets.connect(url, origin=self.origen_ok) as segunda:
+                await segunda.recv()
+                self.motor.fase = "guardando"
+
+            await asyncio.sleep(0.05)
+            async with websockets.connect(url, origin=self.origen_ok) as tercera:
+                await tercera.recv()
+                self.motor.fase = "listo"
+                await asyncio.sleep(0.25)
+                self.assertEqual(self.motor.fase, "listo")
+
+        asyncio.run(_flujo())
+
+    def test_reserva_liberada_por_falta_de_latido(self) -> None:
+        motor_latido = MotorEspia()
+        entorno_latido = _ServidorPrueba(
+            motor_latido,
+            gestionar_motor=False,
+            tiempo_sin_latido=LATIDO_CORTO_SEGUNDOS,
+        )
+        entorno_latido.iniciar()
+        try:
+            host = f"{HOST_LOCAL}:{entorno_latido.puerto}"
+            origen = f"http://{host}"
+            url = f"ws://{host}/ws/control?token={TOKEN_PRUEBA}"
+
+            async def _flujo() -> None:
+                async with websockets.connect(url, origin=origen) as muerta:
+                    await muerta.recv()
+                    with self.assertRaises(ConnectionClosed) as cierre:
+                        while True:
+                            await muerta.recv()
+                    codigo = (
+                        cierre.exception.rcvd.code if cierre.exception.rcvd else None
+                    )
+                    self.assertEqual(codigo, CODIGO_WS_SIN_LATIDO)
+
+                async with websockets.connect(url, origin=origen) as nueva:
+                    paquete = json.loads(await nueva.recv())
+                    self.assertEqual(paquete["tipo"], "sesion")
+
+            asyncio.run(_flujo())
+        finally:
+            entorno_latido.detener()
+
+    def test_cierre_con_camara_congelada_y_motor_en_error_en_menos_de_5s(self) -> None:
+        self.motor.congelar_camara = True
+        self.motor.fase = "error"
+
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/camara/front?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok):
+                inicio = time.monotonic()
+                self.entorno.detener()
+                duracion = time.monotonic() - inicio
+                self.assertLess(duracion, LIMITE_CIERRE_SEGUNDOS)
+                self.assertEqual(self.motor.cierres, 1)
+
+        asyncio.run(_flujo())
+
+    def test_websocket_camara_envia_fotograma(self) -> None:
+        async def _flujo() -> None:
+            url = f"ws://{self.host_ok}/ws/camara/front?token={TOKEN_PRUEBA}"
+            async with websockets.connect(url, origin=self.origen_ok) as camara:
+                datos = await asyncio.wait_for(camara.recv(), timeout=2.0)
+                self.assertEqual(datos, FOTOGRAMA_PRUEBA)
+
+        asyncio.run(_flujo())
+
+    def test_ciclo_vida_fuera_del_bucle_y_cierre_limpio(self) -> None:
+        self.assertEqual(self.motor.inicios, 1)
+        self.assertNotEqual(self.motor.hilo_inicio, self.entorno.hilo_bucle)
+        self.entorno.detener()
+        self.assertEqual(self.motor.cierres, 1)
+        self.assertNotEqual(self.motor.hilo_cierre, self.entorno.hilo_bucle)
+
+    def test_puerto_ocupado_da_error_claro(self) -> None:
+        configuracion = ConfiguracionServidor(
+            puerto=self.puerto, abrir_navegador=False, gestionar_motor=False
+        )
+        with self.assertRaises(PuertoOcupadoError) as error:
+            arrancar_servidor(self.motor, configuracion)
+        self.assertIn("ocupado", str(error.exception))
+
+
+class GrabacionPanelJsTest(unittest.TestCase):
+    def test_js_real_modificadores_doble_retroceso_y_accion_unica(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("Node no está disponible en el sistema")
+        codigo_panel = _extraer_script_panel()
+        banco_pruebas = """
+const assert = require("assert");
+const listeners = {};
+const elementosPorId = {};
+const botonesBase = [];
+const peticiones = [];
+const sockets = [];
+let tiempoActual = 10000;
+Date.now = () => tiempoActual;
+
+function crearListaClases() {
+  const clases = new Set();
+  return {
+    add: (...c) => c.forEach((x) => clases.add(x)),
+    remove: (...c) => c.forEach((x) => clases.delete(x)),
+    toggle: (c, f) => (f === undefined ? (clases.has(c) ? clases.delete(c) : clases.add(c)) : (f ? clases.add(c) : clases.delete(c))),
+    contains: (c) => clases.has(c),
+  };
+}
+
+function crearElemento(id) {
+  const elemento = {
+    id,
+    textContent: "",
+    value: "",
+    disabled: false,
+    className: "",
+    style: {},
+    dataset: {},
+    children: [],
+    classList: crearListaClases(),
+    listeners: {},
+    appendChild(hijo) { this.children.push(hijo); return hijo; },
+    addEventListener(tipo, fn) { this.listeners[tipo] = fn; },
+    getAttribute(nombre) { return nombre === "content" ? "tok-js" : (this._attrs && this._attrs[nombre]) || ""; },
+    getContext() { return { drawImage() {} }; },
+    blur() {},
+  };
+  if (id) elementosPorId[id] = elemento;
+  return elemento;
+}
+
+for (const id of [
+  "barra-fase", "fase-icono", "fase-titulo", "fase-mensaje", "cronometro", "boton-silencio",
+  "lienzo-frontal", "lienzo-muneca", "aviso-retraso-frontal", "aviso-retraso-muneca",
+  "aviso-postura", "postura-texto", "postura-grados", "boton-principal", "texto-boton-principal",
+  "boton-guardar", "boton-descartar", "texto-boton-descartar", "boton-pausa", "texto-boton-pausa",
+  "aviso-error-accion", "etiqueta-estado-base", "contenedor-tamanos", "contenedor-colores",
+  "etiqueta-propuesta", "campo-lugar", "bloque-ultima-demo", "etiqueta-total-demos",
+  "barra-progreso-relleno", "cabecera-tabla", "cuerpo-tabla", "capa-desconexion",
+  "titulo-desconexion", "texto-desconexion", "boton-reintentar",
+]) {
+  crearElemento(id);
+}
+for (const tecla of ["KeyW", "KeyS", "KeyA", "KeyD", "KeyZ", "KeyX"]) {
+  const b = crearElemento("");
+  b._attrs = { "data-tecla": tecla };
+  botonesBase.push(b);
+}
+const tablaElemento = crearElemento("tabla");
+const metaToken = crearElemento("meta");
+
+global.localStorage = { _d: {}, getItem(k) { return this._d[k] || null; }, setItem(k, v) { this._d[k] = String(v); } };
+global.document = {
+  hidden: false,
+  activeElement: null,
+  getElementById: (id) => elementosPorId[id],
+  querySelector: (sel) => (sel.includes("token-sesion") ? metaToken : tablaElemento),
+  querySelectorAll: () => botonesBase,
+  createElement: () => crearElemento(""),
+  addEventListener: (t, fn) => { listeners["doc:" + t] = fn; },
+};
+global.window = {
+  location: { host: "127.0.0.1:8790" },
+  addEventListener: (t, fn) => { listeners["win:" + t] = fn; },
+};
+global.WebSocket = class FakeWS {
+  static OPEN = 1;
+  constructor(url) { this.url = url; this.readyState = 1; this.enviados = []; sockets.push(this); }
+  send(datos) { this.enviados.push(JSON.parse(datos)); }
+  close() { this.readyState = 3; }
+};
+global.Blob = class {};
+let resolverFetchActual = null;
+global.fetch = (ruta, opciones) => {
+  peticiones.push({ ruta, opciones });
+  return new Promise((resolve) => {
+    resolverFetchActual = () => resolve({ ok: true, json: async () => ({ aceptada: true }) });
+  });
+};
+global.setInterval = () => 1;
+global.clearInterval = () => {};
+global.setTimeout = () => 1;
+global.clearTimeout = () => {};
+
+__CODIGO_PANEL__
+
+const wsControl = sockets[0];
+const estadoBase = {
+  fase: "listo", mensaje: "", segundos_episodio: 0, fotogramas_episodio: 0, fps_real: 30,
+  fotogramas_repetidos_pct: 0, antiguedad_imagen_ms: 10, diferencia_maxima_grados: 1,
+  articulacion_mas_lejana: "gripper", episodios_guardados: 0, conteo: {}, ultimo_episodio: null,
+};
+wsControl.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c1", estado: estadoBase }) });
+
+function tecla(code, extras = {}) {
+  let prevenido = false;
+  const ev = { code, key: extras.key || code, repeat: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, ...extras, preventDefault() { prevenido = true; } };
+  listeners["win:keydown"](ev);
+  return prevenido;
+}
+
+// 1. Modificadores ignorados y paran la base
+tecla("KeyW");
+assert.strictEqual(wsControl.enviados.length, 1);
+assert.strictEqual(wsControl.enviados[0].avance, 1);
+tecla("KeyW", { ctrlKey: true });
+assert.strictEqual(wsControl.enviados.length, 2);
+assert.strictEqual(wsControl.enviados[1].avance, 0);
+tecla("KeyP", { ctrlKey: true });
+assert.strictEqual(peticiones.length, 0);
+
+// 1b. Botones de direccion: solo boton principal, puntero primario y sin modificadores
+const botonW = botonesBase[0];
+const enviadosAntes = wsControl.enviados.length;
+botonW.listeners.pointerdown({ isPrimary: true, button: 2, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() {} });
+botonW.listeners.pointerdown({ isPrimary: false, button: 0, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() {} });
+botonW.listeners.pointerdown({ isPrimary: true, button: 0, ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, preventDefault() {} });
+assert.strictEqual(wsControl.enviados.length, enviadosAntes);
+botonW.listeners.pointerdown({ isPrimary: true, button: 0, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() {} });
+assert.strictEqual(wsControl.enviados.length, enviadosAntes + 1);
+assert.strictEqual(wsControl.enviados[wsControl.enviados.length - 1].avance, 1);
+botonW.listeners.pointerup({});
+
+// 2. Space/Enter siempre preventDefault incluso con repeat
+assert.strictEqual(tecla("Space", { repeat: true }), true);
+assert.strictEqual(tecla("Enter", { repeat: true }), true);
+assert.strictEqual(peticiones.length, 0);
+
+// 3. Una sola accion pendiente a la vez + ignorar respuesta de conexion anterior
+tecla("Space");
+assert.strictEqual(peticiones.length, 1);
+assert.strictEqual(peticiones[0].ruta, "/api/empezar");
+tecla("KeyP");
+assert.strictEqual(peticiones.length, 1);
+const resolverViejo = resolverFetchActual;
+wsControl.onclose({ code: 1006 });
+resolverViejo();
+
+// Reconexion en grabando: doble RETROCESO requerido en < 2 s
+const wsNuevo = sockets[sockets.length - 1];
+wsControl.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c2", estado: { ...estadoBase, fase: "grabando" } }) });
+// Forzar reconexion directa con conectarControl
+conectarControl();
+const wsActivo = sockets[sockets.length - 1];
+wsActivo.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c2", estado: { ...estadoBase, fase: "grabando" } }) });
+
+tecla("Backspace");
+assert.strictEqual(peticiones.length, 1);
+assert.strictEqual(elementosPorId["aviso-error-accion"].textContent, "Pulsa otra vez para descartar");
+tiempoActual += 2500;
+tecla("Backspace");
+assert.strictEqual(peticiones.length, 1);
+tiempoActual += 500;
+tecla("Backspace");
+assert.strictEqual(peticiones.length, 2);
+assert.strictEqual(peticiones[1].ruta, "/api/descartar");
+
+// 4. Ficha bloqueada en grabando
+assert.strictEqual(elementosPorId["campo-lugar"].disabled, true);
+assert.strictEqual(elementosPorId["contenedor-tamanos"].children[0].disabled, true);
+
+// 5. La pieza elegida no cambia al guardar; al abrir se recupera la de la ultima demo
+function recibir(cambios) {
+  wsActivo.onmessage({ data: JSON.stringify({ tipo: "estado", estado: { ...estadoBase, ...cambios } }) });
+}
+const pieza = () => [aplicacion.tamanoSeleccionado, aplicacion.colorSeleccionado];
+const conteoMorado = { "2x4": { morado: 1 } };
+recibir({ fase: "listo" });
+seleccionarPieza("2x4", "morado");
+recibir({ fase: "grabando" });
+seleccionarPieza("2x2", "azul");
+assert.deepStrictEqual(pieza(), ["2x4", "morado"]);
+recibir({ episodios_guardados: 1, conteo: conteoMorado, ultimo_episodio: { indice: 0, tamano: "2x4", color: "morado", segundos: 9 } });
+assert.deepStrictEqual(pieza(), ["2x4", "morado"]);
+aplicacion.piezaRecuperada = false;
+recibir({ episodios_guardados: 2, conteo: conteoMorado, ultimo_episodio: { indice: 1, tamano: "2x6", color: "naranja", segundos: 9 } });
+assert.deepStrictEqual(pieza(), ["2x6", "naranja"]);
+
+// 6. Solo piezas que existen: al cambiar a un tamano sin ese color hay que elegir otro
+recibir({ fase: "listo" });
+aplicacion.accionEnCurso = false;
+seleccionarPieza("2x4", "naranja");
+assert.deepStrictEqual(pieza(), ["2x4", null]);
+const peticionesAntes = peticiones.length;
+tecla("Space");
+assert.strictEqual(peticiones.length, peticionesAntes);
+assert.ok(elementosPorId["aviso-error-accion"].textContent.includes("Elige el color"));
+seleccionarPieza("2x4", "blanco");
+tecla("Space");
+assert.strictEqual(peticiones.length, peticionesAntes + 1);
+assert.strictEqual(JSON.parse(peticiones[peticionesAntes].opciones.body).color, "blanco");
+assert.strictEqual(OBJETIVO_TOTAL, 72);
+console.log("JS_OK");
+""".replace("__CODIGO_PANEL__", codigo_panel)
+
+        resultado = subprocess.run(
+            ["node", "-e", banco_pruebas],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(
+            resultado.returncode,
+            0,
+            f"STDERR:\n{resultado.stderr}\nSTDOUT:\n{resultado.stdout}",
+        )
+        self.assertIn("JS_OK", resultado.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
