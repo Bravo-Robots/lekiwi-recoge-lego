@@ -5,7 +5,7 @@ y hacia el fondo, z hacia arriba. Ángulos en grados, positivos hacia la izquier
 """
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -46,7 +46,10 @@ DESACUERDO_CINTA_CM = 3.0
 TOLERANCIA_LADO = 0.4
 DUPLICADO_MAXIMO_PX = 10.0
 REFERENCIAS_MINIMAS = 2
+REFERENCIAS_MINIMAS_RECOLOCACION = 3
 DESPLAZAMIENTO_MAXIMO_PX = 4.0
+ERROR_RECOLOCACION_MAXIMO_PX = 2.5
+ESTADOS_MALLA = ("vigente", "recolocada", "faltan_arucos", "arucos_movidos")
 
 ESQUINAS_UNIDAD = np.array([[-0.5, 0.5], [0.5, 0.5], [0.5, -0.5], [-0.5, -0.5]])
 
@@ -73,6 +76,7 @@ class Malla:
     traslacion: list
     centros: dict
     error_pixeles: float
+    angulos: dict = field(default_factory=dict)
 
     def a_pixel(self, puntos) -> np.ndarray:
         """Puntos (x, y, z) en cm a píxeles de la imagen original."""
@@ -97,6 +101,13 @@ class Malla:
         return _optica(self.focal, self.distorsion)
 
 
+@dataclass(frozen=True)
+class Situacion:
+    estado: str
+    malla: Malla
+    referencias: int
+
+
 # --- Internas ---
 
 
@@ -112,10 +123,10 @@ def _girar(puntos, angulo):
     return puntos @ np.array([[coseno, seno], [-seno, coseno]])
 
 
-def _esquinas_suelo(parametros):
+def _esquinas_suelo(marcadores):
     colocados = [
         _girar(ESQUINAS_UNIDAD * LADO_SUELO_CM, angulo) + (x, y)
-        for x, y, angulo in parametros[INDICE_MARCADORES:].reshape(-1, 3)
+        for x, y, angulo in marcadores
     ]
     return np.c_[np.vstack(colocados), np.zeros(4 * len(colocados))]
 
@@ -136,13 +147,13 @@ def _semilla(observadas):
 
 
 def _residuos(parametros, observadas, medidas):
+    marcadores = parametros[INDICE_MARCADORES:].reshape(-1, 3)
     proyectadas = cv2.projectPoints(
-        _esquinas_suelo(parametros),
+        _esquinas_suelo(marcadores),
         parametros[2:5],
         parametros[5:8],
         *_optica(*parametros[:2]),
     )[0][:, 0]
-    marcadores = parametros[INDICE_MARCADORES:].reshape(-1, 3)
     centros = dict(zip(IDS_SUELO, marcadores[:, :2], strict=True))
     cinta = [
         (np.linalg.norm(centros[a] - centros[b]) - distancia) / RUIDO_CINTA_CM
@@ -199,11 +210,13 @@ def _ajustar(funcion, parametros):
 
 def _alinear_eje_x(parametros):
     """Gira los ejes para que el ArUco 2 quede sobre el eje x."""
-    centros = parametros[INDICE_MARCADORES:].reshape(-1, 3)[:, :2]
+    marcadores = parametros[INDICE_MARCADORES:].reshape(-1, 3)
+    centros = marcadores[:, :2]
     angulo = np.arctan2(centros[1][1], centros[1][0])
     vertical = cv2.Rodrigues(np.array([0.0, 0.0, angulo]))[0]
     giro = cv2.Rodrigues(cv2.Rodrigues(parametros[2:5])[0] @ vertical)[0].ravel()
-    return giro, _girar(centros, -angulo)
+    angulos = (marcadores[:, 2] - angulo + np.pi) % (2 * np.pi) - np.pi
+    return giro, _girar(centros, -angulo), np.degrees(angulos)
 
 
 def _observar_suelo(vistas):
@@ -258,6 +271,36 @@ def _agrupar(identificadores, esquinas):
     return grupos
 
 
+def _correspondencias(malla, visibles, usar_esquinas):
+    if not usar_esquinas:
+        suelo = np.array([[*malla.centros[i], 0] for i in visibles], float)
+        return suelo, np.array([cuadro.mean(0) for cuadro in visibles.values()], float)
+    marcadores = [(*malla.centros[i], np.radians(malla.angulos[i])) for i in visibles]
+    return _esquinas_suelo(marcadores), np.vstack(list(visibles.values()))
+
+
+def _recolocar(malla, suelo, pixeles):
+    try:
+        encontrada, giro, traslacion = cv2.solvePnP(
+            suelo, pixeles, *malla._optica(), flags=cv2.SOLVEPNP_ITERATIVE
+        )
+    except cv2.error:
+        return None
+    if not encontrada:
+        return None
+    nueva = replace(
+        malla, giro=giro.ravel().tolist(), traslacion=traslacion.ravel().tolist()
+    )
+    profundidades = suelo @ cv2.Rodrigues(giro)[0][2] + nueva.traslacion[2]
+    if not (nueva.camara()[2] > 0 and np.all(profundidades > 0)):
+        return None
+    residuos = nueva.a_pixel(suelo) - pixeles
+    error = np.sqrt(np.mean(np.sum(residuos**2, axis=1)))
+    if error <= ERROR_RECOLOCACION_MAXIMO_PX:
+        return replace(nueva, error_pixeles=float(error))
+    return None
+
+
 # --- API pública ---
 
 
@@ -294,7 +337,7 @@ def calibrar(vistas: list, medidas: dict | None = None) -> Malla:
     parametros = _ajustar(
         lambda p: _residuos(p, observadas, medidas), _semilla(observadas)
     )
-    giro, centros = _alinear_eje_x(parametros)
+    giro, centros, angulos = _alinear_eje_x(parametros)
     malla = Malla(
         focal=float(parametros[0]),
         distorsion=float(parametros[1]),
@@ -303,6 +346,7 @@ def calibrar(vistas: list, medidas: dict | None = None) -> Malla:
         centros={
             i: centro.tolist() for i, centro in zip(IDS_SUELO, centros, strict=True)
         },
+        angulos=dict(zip(IDS_SUELO, angulos.tolist(), strict=True)),
         error_pixeles=float(
             np.sqrt(
                 np.mean((_residuos(parametros, observadas, {})[:-3] * RUIDO_PIXEL) ** 2)
@@ -337,6 +381,22 @@ def es_creible(malla: Malla, esquinas, marcador: tuple) -> bool:
     return bool(np.all(np.abs(lados / lado - 1) < TOLERANCIA_LADO))
 
 
+def situar(malla: Malla, vistos: dict) -> Situacion:
+    """Conserva la malla vigente o ajusta la cámara con todas las referencias visibles."""
+    visibles = {i: vistos[i] for i in IDS_SUELO if i in vistos}
+    referencias = len(visibles)
+    if vigente(malla, visibles):
+        return Situacion("vigente", malla, referencias)
+    usar_esquinas = all(i in malla.angulos for i in IDS_SUELO)
+    minimo = REFERENCIAS_MINIMAS_RECOLOCACION if usar_esquinas else len(IDS_SUELO)
+    if referencias < minimo:
+        return Situacion("faltan_arucos", malla, referencias)
+    nueva = _recolocar(malla, *_correspondencias(malla, visibles, usar_esquinas))
+    if nueva is None:
+        return Situacion("arucos_movidos", malla, referencias)
+    return Situacion("recolocada", nueva, referencias)
+
+
 def vigente(malla: Malla, vistos: dict) -> bool:
     """Falso si el trípode se ha movido o no se ven marcadores del suelo suficientes para saberlo."""
     referencias = sum(i in vistos for i in IDS_SUELO)
@@ -364,4 +424,5 @@ def guardar(malla: Malla, ruta: Path) -> None:
 def cargar(ruta: Path) -> Malla:
     datos = json.loads(ruta.read_text())
     datos["centros"] = {int(i): centro for i, centro in datos["centros"].items()}
+    datos["angulos"] = {int(i): valor for i, valor in datos.get("angulos", {}).items()}
     return Malla(**datos)

@@ -329,6 +329,15 @@ def _argumentos():
     return analizador.parse_args()
 
 
+def _codificar_jpeg(vista):
+    correcto, jpeg = cv2.imencode(
+        ".jpg", vista, [cv2.IMWRITE_JPEG_QUALITY, CALIDAD_JPEG]
+    )
+    if not correcto:
+        raise RuntimeError("No se pudo codificar la vista del trípode.")
+    return jpeg.tobytes()
+
+
 # --- API pública ---
 
 
@@ -360,8 +369,7 @@ def leer_imagen(camara):
     return imagen
 
 
-def preparar_escena(altura_robot):
-    calculada = malla.cargar(RUTA_MALLA)
+def construir_escena(calculada, altura_robot=ALTURA_ROBOT_CM):
     lineas = [
         _a_vista(calculada.a_pixel(np.c_[linea, np.zeros(len(linea))]))
         for linea in _lineas_suelo(calculada)
@@ -373,16 +381,20 @@ def preparar_escena(altura_robot):
     return Escena(calculada, lineas, marcadores)
 
 
-def vista_jpeg(escena, imagen):
-    vistos = malla.detectar(imagen)
-    vigente = malla.vigente(escena.calculada, vistos)
-    vista = _pintar_vista(escena, imagen, vistos)
-    correcto, jpeg = cv2.imencode(
-        ".jpg", vista, [cv2.IMWRITE_JPEG_QUALITY, CALIDAD_JPEG]
-    )
-    if not correcto:
-        raise RuntimeError("No se pudo codificar la vista del trípode.")
-    return jpeg.tobytes(), bool(vigente)
+def preparar_escena(altura_robot):
+    return construir_escena(malla.cargar(RUTA_MALLA), altura_robot)
+
+
+def vista_jpeg(escena, imagen, vistos=None):
+    if escena is None:
+        vista = cv2.resize(
+            imagen, None, fx=ESCALA_VISTA, fy=ESCALA_VISTA, interpolation=cv2.INTER_AREA
+        )
+        return _codificar_jpeg(vista), False
+    detectados = malla.detectar(imagen) if vistos is None else vistos
+    vigente = malla.vigente(escena.calculada, detectados)
+    vista = _pintar_vista(escena, imagen, detectados)
+    return _codificar_jpeg(vista), bool(vigente)
 
 
 # --- Punto de entrada ---

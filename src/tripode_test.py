@@ -1,15 +1,19 @@
 import json
+import os
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 
 import cv2
 import numpy as np
 import pytest
 
+import malla
 import malla_vista
 import tripode
+from malla_test import _malla_real, _ver
 from tripode import ConflictoVideo, Tripode, TripodeNoDisponible
 
 # --- Constantes ---
@@ -21,6 +25,11 @@ SONDEO_S = 0.01
 ESPERA_CIERRE_PRUEBA_S = 0.05
 LIMITE_CIERRE_PRUEBA_S = 1.0
 ETIQUETAS = ("encendida", "entrenar")
+CONFIRMACION_PRUEBA = 3
+CALIBRACION_PRUEBA = 3
+PERIODO_PRUEBA_S = 0.005
+REINTENTO_PRUEBA_S = 10.0
+IMAGENES_VIDEO_RECALIBRACION = 8
 
 
 # --- Tipos ---
@@ -195,3 +204,475 @@ def test_cerrar_con_lectura_bloqueada(captura_bloqueada, tmp_path, capsys):
     captura.cerrar()
     assert captura.estado()["videos"] == estado["videos"]
     assert captura.fotograma() is None
+
+
+def _preparar_entorno_malla(tmp_path, monkeypatch, guardar_inicial=True):
+    ruta_malla = tmp_path / "malla.json"
+    base = _malla_real()
+    inicial = replace(
+        base,
+        centros={
+            identificador: list(centro)
+            for identificador, centro in base.centros.items()
+        },
+    )
+    if guardar_inicial:
+        malla.guardar(inicial, ruta_malla)
+    monkeypatch.setattr(malla_vista, "RUTA_MALLA", ruta_malla)
+    monkeypatch.setattr(malla_vista, "FOTOGRAMAS_CALIBRACION", CALIBRACION_PRUEBA)
+    monkeypatch.setattr(malla_vista, "PERIODO_VISTA_S", PERIODO_PRUEBA_S)
+    monkeypatch.setattr(tripode, "FOTOGRAMAS_CONFIRMACION_MALLA", CONFIRMACION_PRUEBA)
+    return ruta_malla, inicial
+
+
+@contextmanager
+def _arrancar_tripode(tmp_path, camara):
+    dispositivo = Tripode(tmp_path / "videos", camara.abrir)
+    dispositivo.arrancar()
+    try:
+        yield dispositivo
+    finally:
+        dispositivo.cerrar()
+
+
+def _situar_hasta_adoptar(objetivo, estado_previo):
+    def _situar(actual, _vistos):
+        if actual == objetivo:
+            return malla.Situacion("vigente", actual, 4)
+        destino = objetivo if estado_previo == "recolocada" else actual
+        return malla.Situacion(estado_previo, destino, 4)
+
+    return _situar
+
+
+def test_adopcion_tras_n_recolocadas_y_escritura_atomica(tmp_path, camara, monkeypatch):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    recolocada = replace(inicial, traslacion=[1.0, 2.0, 120.0], error_pixeles=0.3)
+    reemplazos, reemplazar_real = [], os.replace
+
+    def reemplazar_espia(origen, destino):
+        reemplazos.append((origen, destino))
+        return reemplazar_real(origen, destino)
+
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(recolocada, "recolocada")
+    )
+    monkeypatch.setattr(os, "replace", reemplazar_espia)
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+        assert dispositivo.estado()["malla_vigente"] is True
+        assert len(reemplazos) == 1 and reemplazos[0][1] == ruta_malla
+        assert reemplazos[0][0] != ruta_malla
+        assert malla.cargar(ruta_malla) == recolocada
+    assert not any(hilo.name == "malla-tripode" for hilo in threading.enumerate())
+
+
+def test_recolocada_no_es_vigente_antes_de_adoptar(tmp_path, monkeypatch):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    recolocada = replace(inicial, traslacion=[1.0, 2.0, 120.0], error_pixeles=0.3)
+    vistos = _ver(inicial)
+    gestor = tripode._GestorMalla(
+        malla_vista.construir_escena(inicial), threading.Event(), threading.Lock()
+    )
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(recolocada, "recolocada")
+    )
+    for _ in range(CONFIRMACION_PRUEBA - 1):
+        estado = gestor.actualizar(vistos)
+        assert estado["estado"] == "recalibrando"
+        assert estado["estado"] not in tripode.ESTADOS_MALLA_VIGENTE
+        assert gestor.escena.calculada == inicial
+    assert gestor.actualizar(vistos)["estado"] == "recalibrando"
+    _esperar(lambda: gestor._trabajo is not None and gestor._trabajo[0].done())
+    assert gestor.actualizar(vistos)["estado"] == "recolocada"
+    assert gestor.escena.calculada == recolocada
+    assert malla.cargar(ruta_malla) == recolocada
+
+
+def test_recalibracion_tras_arucos_movidos_con_respaldo(tmp_path, camara, monkeypatch):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    contenido_anterior = ruta_malla.read_text(encoding="utf-8")
+    calibrada = replace(inicial, focal=1450.0, error_pixeles=0.2)
+    vistas_recibidas = []
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(calibrada, "arucos_movidos")
+    )
+    monkeypatch.setattr(
+        malla,
+        "calibrar",
+        lambda vistas: (vistas_recibidas.append(vistas), calibrada)[1],
+    )
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+        assert len(vistas_recibidas) == 1
+        assert len(vistas_recibidas[0]) == CALIBRACION_PRUEBA
+        assert malla.cargar(ruta_malla) == calibrada
+        respaldo = tmp_path / tripode.NOMBRE_RESPALDO_MALLA
+        assert respaldo.read_text(encoding="utf-8") == contenido_anterior
+
+
+def test_reintento_tras_malla_no_calibrable(tmp_path, camara, monkeypatch):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    calibrada = replace(inicial, focal=1460.0, error_pixeles=0.25)
+    ahora, intentos = 100.0, 0
+
+    def calibrar_falso(_vistas):
+        nonlocal intentos
+        intentos += 1
+        if intentos == 1:
+            raise malla.MallaNoCalibrable("ArUcos tapados")
+        return calibrada
+
+    monkeypatch.setattr(tripode, "monotonic", lambda: ahora)
+    monkeypatch.setattr(tripode, "ESPERA_REINTENTO_CALIBRACION_S", REINTENTO_PRUEBA_S)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(calibrada, "arucos_movidos")
+    )
+    monkeypatch.setattr(malla, "calibrar", calibrar_falso)
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        _esperar(lambda: dispositivo.estado()["malla"]["mensaje"] == "ArUcos tapados")
+        time.sleep(PERIODO_PRUEBA_S * 5)
+        assert intentos == 1
+        ahora += REINTENTO_PRUEBA_S
+        _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+        assert intentos == 2 and malla.cargar(ruta_malla) == calibrada
+
+
+def test_arranque_sin_malla_json_y_calibracion_automatica(
+    tmp_path, camara, monkeypatch
+):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch, False)
+    vistos_actuales = {}
+    calibrada = replace(inicial, focal=1420.0, error_pixeles=0.2)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: vistos_actuales)
+    monkeypatch.setattr(malla, "calibrar", lambda _vistas: calibrada)
+    monkeypatch.setattr(
+        malla, "situar", lambda actual, _vistos: malla.Situacion("vigente", actual, 4)
+    )
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        _esperar(lambda: dispositivo.estado()["disponible"])
+        assert dispositivo.estado()["malla"]["estado"] == "sin_malla"
+        assert dispositivo.estado()["malla_vigente"] is False
+        vistos_actuales = _ver(inicial)
+        _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+        assert malla.cargar(ruta_malla) == calibrada
+
+
+def _parchear_reemplazo_lento(monkeypatch):
+    guardando, liberar = threading.Event(), threading.Event()
+    reemplazar_real = os.replace
+
+    def reemplazar_lento(origen, destino):
+        guardando.set()
+        assert liberar.wait(timeout=ESPERA_S)
+        return reemplazar_real(origen, destino)
+
+    monkeypatch.setattr(os, "replace", reemplazar_lento)
+    return guardando, liberar
+
+
+def test_video_no_pierde_imagenes_con_escritura_lenta(tmp_path, monkeypatch):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    calibrada = replace(inicial, focal=1470.0, error_pixeles=0.2)
+    guardando, liberar = _parchear_reemplazo_lento(monkeypatch)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(calibrada, "arucos_movidos")
+    )
+    monkeypatch.setattr(malla, "calibrar", lambda _vistas: calibrada)
+    with _arrancar_tripode(tmp_path, _Camara()) as dispositivo:
+        try:
+            assert guardando.wait(timeout=ESPERA_S)
+            dispositivo.empezar_video(*ETIQUETAS)
+            _esperar(
+                lambda: (
+                    dispositivo.estado()["actual"]["imagenes"]
+                    >= IMAGENES_VIDEO_RECALIBRACION
+                )
+            )
+            assert (
+                dispositivo.parar_video()["videos"][0]["imagenes"]
+                >= IMAGENES_VIDEO_RECALIBRACION
+            )
+            liberar.set()
+            _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+            assert malla.cargar(ruta_malla) == calibrada
+        finally:
+            liberar.set()
+
+
+def test_cerrar_impide_sobrescribir_malla_despues_de_retornar(
+    tmp_path, camara, monkeypatch
+):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    contenido_original = ruta_malla.read_text(encoding="utf-8")
+    recolocada = replace(inicial, traslacion=[1.0, 2.0, 120.0], error_pixeles=0.3)
+    bloqueada, liberar, llamadas = threading.Event(), threading.Event(), 0
+
+    def detectar_bloqueado(_imagen):
+        nonlocal llamadas
+        llamadas += 1
+        if llamadas == CONFIRMACION_PRUEBA:
+            bloqueada.set()
+            liberar.wait(timeout=ESPERA_S)
+        return _ver(inicial)
+
+    monkeypatch.setattr(tripode, "ESPERA_CIERRE_S", ESPERA_CIERRE_PRUEBA_S)
+    monkeypatch.setattr(malla, "detectar", detectar_bloqueado)
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(recolocada, "recolocada")
+    )
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        try:
+            assert bloqueada.wait(timeout=ESPERA_S)
+            dispositivo.cerrar()
+            liberar.set()
+            _esperar(lambda: camara.liberada)
+            assert ruta_malla.read_text(encoding="utf-8") == contenido_original
+        finally:
+            liberar.set()
+
+
+def test_error_disco_y_excepcion_futura_no_cortan_video(tmp_path, camara, monkeypatch):
+    _, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    recolocada = replace(inicial, traslacion=[1.0, 2.0, 120.0], error_pixeles=0.3)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(recolocada, "recolocada")
+    )
+    monkeypatch.setattr(
+        os, "replace", lambda _o, _d: (_ for _ in ()).throw(OSError("disco lleno"))
+    )
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        _esperar(lambda: dispositivo.estado()["disponible"])
+        dispositivo.empezar_video(*ETIQUETAS)
+        _esperar(lambda: dispositivo.estado()["malla"]["mensaje"] == "disco lleno")
+        estado = dispositivo.estado()
+        assert estado["disponible"] and estado["grabando"] and estado["error"] is None
+        assert dispositivo.parar_video()["videos"][0]["imagenes"] > 0
+
+
+def test_excepcion_inesperada_en_calibrar_no_corta_captura(
+    tmp_path, camara, monkeypatch
+):
+    _, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    calibrada = replace(inicial, focal=1490.0, error_pixeles=0.2)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(calibrada, "arucos_movidos")
+    )
+    monkeypatch.setattr(
+        malla,
+        "calibrar",
+        lambda _v: (_ for _ in ()).throw(RuntimeError("error interno")),
+    )
+    with _arrancar_tripode(tmp_path, camara) as dispositivo:
+        _esperar(lambda: dispositivo.estado()["malla"]["mensaje"] == "error interno")
+        assert dispositivo.estado()["disponible"] is True
+        assert dispositivo.estado()["error"] is None
+
+
+def test_recogida_reinicia_si_faltan_arucos_y_contrasta_al_adoptar(
+    tmp_path, monkeypatch
+):
+    _, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    calibrada = replace(inicial, focal=1480.0, error_pixeles=0.2)
+    vistos = _ver(inicial)
+    gestor = tripode._GestorMalla(
+        malla_vista.construir_escena(inicial), threading.Event(), threading.Lock()
+    )
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(calibrada, "arucos_movidos")
+    )
+    monkeypatch.setattr(malla, "calibrar", lambda _vistas: calibrada)
+    for _ in range(CONFIRMACION_PRUEBA + 1):
+        gestor.actualizar(vistos)
+    assert gestor._vistas_calibracion is not None
+    gestor.actualizar({})
+    assert gestor._vistas_calibracion is None and gestor._trabajo is None
+    for _ in range(CONFIRMACION_PRUEBA + CALIBRACION_PRUEBA - 1):
+        gestor.actualizar(vistos)
+    _esperar(lambda: gestor._trabajo is not None and gestor._trabajo[0].done())
+    monkeypatch.setattr(
+        malla, "situar", lambda actual, _v: malla.Situacion("faltan_arucos", actual, 0)
+    )
+    estado = gestor.actualizar({})
+    assert estado == {"estado": "faltan_arucos", "referencias": 0, "mensaje": None}
+
+
+def test_escribir_atomico_limpia_temporal_si_falla_close(tmp_path, monkeypatch):
+    destino = tmp_path / "malla.json"
+    cerrar_real = os.close
+
+    def close_roto(descriptor):
+        cerrar_real(descriptor)
+        raise OSError("fallo close")
+
+    monkeypatch.setattr(os, "close", close_roto)
+    with pytest.raises(OSError, match="fallo close"):
+        tripode._escribir_atomico(destino, lambda _ruta: None)
+    assert list(tmp_path.iterdir()) == []
+
+
+def _hay_hilo_malla():
+    return any(hilo.name == "malla-tripode" for hilo in threading.enumerate())
+
+
+def _parchear_calibrar_dos(monkeypatch, vieja, nueva):
+    en_vuelo, liberar, llamadas = threading.Event(), threading.Event(), 0
+
+    def calibrar_dos(_vistas):
+        nonlocal llamadas
+        llamadas += 1
+        if llamadas == 1:
+            en_vuelo.set()
+            assert liberar.wait(timeout=ESPERA_S)
+            return vieja
+        return nueva
+
+    monkeypatch.setattr(malla, "calibrar", calibrar_dos)
+    return en_vuelo, liberar
+
+
+def test_trabajo_viejo_no_sobrescribe_malla_tras_rearranque(
+    tmp_path, camara, monkeypatch
+):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    vieja = replace(inicial, focal=1410.0, error_pixeles=0.2)
+    nueva = replace(inicial, focal=1495.0, error_pixeles=0.2)
+    en_vuelo, liberar_vieja = _parchear_calibrar_dos(monkeypatch, vieja, nueva)
+    monkeypatch.setattr(tripode, "ESPERA_CIERRE_S", ESPERA_CIERRE_PRUEBA_S)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(malla, "situar", _situar_hasta_adoptar(nueva, "arucos_movidos"))
+    dispositivo = Tripode(tmp_path / "videos", camara.abrir)
+    try:
+        dispositivo.arrancar()
+        assert en_vuelo.wait(timeout=ESPERA_S)
+        dispositivo.cerrar()
+        dispositivo.arrancar()
+        assert "guardado de la malla anterior" in dispositivo.estado()["error"]
+        liberar_vieja.set()
+        _esperar(lambda: not _hay_hilo_malla())
+        assert malla.cargar(ruta_malla) == inicial
+        dispositivo.arrancar()
+        _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+        assert malla.cargar(ruta_malla) == nueva
+    finally:
+        liberar_vieja.set()
+        dispositivo.cerrar()
+
+
+def _parchear_guardar_bloqueado(monkeypatch):
+    guardando, liberar = threading.Event(), threading.Event()
+    guardar_real = malla.guardar
+
+    def guardar_bloqueado(calculada, ruta):
+        guardando.set()
+        assert liberar.wait(timeout=ESPERA_S)
+        return guardar_real(calculada, ruta)
+
+    monkeypatch.setattr(malla, "guardar", guardar_bloqueado)
+    return guardando, liberar
+
+
+def test_cerrar_acotado_si_guardado_bloqueado_y_no_sobrescribe(
+    tmp_path, camara, monkeypatch
+):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    contenido_original = ruta_malla.read_text(encoding="utf-8")
+    recolocada = replace(inicial, traslacion=[1.0, 2.0, 120.0], error_pixeles=0.3)
+    guardando, liberar = _parchear_guardar_bloqueado(monkeypatch)
+    monkeypatch.setattr(tripode, "ESPERA_CIERRE_S", ESPERA_CIERRE_PRUEBA_S)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(recolocada, "recolocada")
+    )
+    dispositivo = Tripode(tmp_path / "videos", camara.abrir)
+    dispositivo.arrancar()
+    try:
+        assert guardando.wait(timeout=ESPERA_S)
+        inicio = time.monotonic()
+        dispositivo.cerrar()
+        assert time.monotonic() - inicio < LIMITE_CIERRE_PRUEBA_S
+        liberar.set()
+        _esperar(lambda: not _hay_hilo_malla())
+        assert ruta_malla.read_text(encoding="utf-8") == contenido_original
+        assert [ruta.name for ruta in tmp_path.iterdir()] == ["malla.json"]
+    finally:
+        liberar.set()
+        dispositivo.cerrar()
+
+
+def _parchear_reemplazo_respaldo(monkeypatch):
+    en_respaldo, liberar = threading.Event(), threading.Event()
+    reemplazar_real = os.replace
+
+    def reemplazar_respaldo(origen, destino):
+        if destino.name == tripode.NOMBRE_RESPALDO_MALLA:
+            en_respaldo.set()
+            assert liberar.wait(timeout=ESPERA_S)
+        return reemplazar_real(origen, destino)
+
+    monkeypatch.setattr(os, "replace", reemplazar_respaldo)
+    return en_respaldo, liberar
+
+
+def test_cierre_en_respaldo_no_reemplaza_malla_y_bloquea_rearranque(
+    tmp_path, camara, monkeypatch, capsys
+):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    contenido_original = ruta_malla.read_text(encoding="utf-8")
+    calibrada = replace(inicial, focal=1485.0, error_pixeles=0.2)
+    en_respaldo, liberar = _parchear_reemplazo_respaldo(monkeypatch)
+    monkeypatch.setattr(tripode, "ESPERA_CIERRE_S", ESPERA_CIERRE_PRUEBA_S)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(
+        malla, "situar", _situar_hasta_adoptar(calibrada, "arucos_movidos")
+    )
+    monkeypatch.setattr(malla, "calibrar", lambda _vistas: calibrada)
+    dispositivo = Tripode(tmp_path / "videos", camara.abrir)
+    dispositivo.arrancar()
+    try:
+        assert en_respaldo.wait(timeout=ESPERA_S)
+        dispositivo.cerrar()
+        assert "El guardado de la malla no terminó" in capsys.readouterr().err
+        dispositivo.arrancar()
+        assert "guardado de la malla anterior" in dispositivo.estado()["error"]
+        liberar.set()
+        _esperar(lambda: not _hay_hilo_malla())
+        assert ruta_malla.read_text(encoding="utf-8") == contenido_original
+        dispositivo.arrancar()
+        _esperar(lambda: dispositivo.estado()["disponible"])
+    finally:
+        liberar.set()
+        dispositivo.cerrar()
+
+
+def test_desconexion_cancela_trabajador_antes_de_rearrancar_sin_cerrar(
+    tmp_path, camara, monkeypatch
+):
+    ruta_malla, inicial = _preparar_entorno_malla(tmp_path, monkeypatch)
+    vieja = replace(inicial, focal=1415.0, error_pixeles=0.2)
+    nueva = replace(inicial, focal=1498.0, error_pixeles=0.2)
+    en_vuelo, liberar_vieja = _parchear_calibrar_dos(monkeypatch, vieja, nueva)
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: _ver(inicial))
+    monkeypatch.setattr(malla, "situar", _situar_hasta_adoptar(nueva, "arucos_movidos"))
+    dispositivo = Tripode(tmp_path / "videos", camara.abrir)
+    try:
+        dispositivo.arrancar()
+        assert en_vuelo.wait(timeout=ESPERA_S)
+        camara.conectada = False
+        _esperar(lambda: dispositivo.estado()["error"] is not None)
+        liberar_vieja.set()
+        _esperar(lambda: not _hay_hilo_malla())
+        assert malla.cargar(ruta_malla) == inicial
+        camara.conectada = True
+        dispositivo.arrancar()
+        _esperar(lambda: dispositivo.estado()["malla"]["estado"] == "vigente")
+        assert malla.cargar(ruta_malla) == nueva
+    finally:
+        liberar_vieja.set()
+        dispositivo.cerrar()

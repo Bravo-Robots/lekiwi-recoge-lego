@@ -1,5 +1,8 @@
+import json
 import tempfile
 import unittest
+from dataclasses import replace
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -11,6 +14,9 @@ from generar_arucos import DICCIONARIO_ARUCO
 # --- Constantes ---
 
 CENTROS = {3: (0, 0), 2: (130, 0), 1: (133, 129), 0: (-1, 131)}
+ANGULOS = {3: 6.0, 2: 4.0, 1: 2.0, 0: 0.0}
+DESPLAZAMIENTO_ARUCO_CM = 20
+ERROR_CENTRO_MAXIMO_PX = 1.0
 PIXELES_POR_CM = 12
 ORIGEN_CM = 60
 
@@ -28,9 +34,11 @@ def _mirar(camara, objetivo):
     return cv2.Rodrigues(rotacion)[0].ravel(), -rotacion @ np.array(camara, float)
 
 
-def _malla_real():
-    giro, traslacion = _mirar((50, -165, 134), (65, 60, 0))
-    return malla.Malla(1440.0, -0.3, giro.tolist(), traslacion.tolist(), CENTROS, 0.0)
+def _malla_real(camara=(50, -165, 134)):
+    giro, traslacion = _mirar(camara, (65, 60, 0))
+    return malla.Malla(
+        1440.0, -0.3, giro.tolist(), traslacion.tolist(), CENTROS, 0.0, ANGULOS
+    )
 
 
 def _cuadro(centro, angulo, forma):
@@ -42,12 +50,16 @@ def _cuadro(centro, angulo, forma):
 def _ver(real, ruido=0.0):
     azar = np.random.default_rng(1)
     vista = {
-        i: real.a_pixel(_cuadro(centro, 2.0 * i, (malla.LADO_SUELO_CM, 0)))
-        for i, centro in CENTROS.items()
+        i: real.a_pixel(_cuadro(centro, real.angulos[i], (malla.LADO_SUELO_CM, 0)))
+        for i, centro in real.centros.items()
     }
     return {
         i: esquinas + azar.normal(0, ruido, (4, 2)) for i, esquinas in vista.items()
     }
+
+
+def _tripode_movido():
+    return _malla_real((95, -140, 155))
 
 
 def _pintar(real, identificador, cuadro):
@@ -86,7 +98,15 @@ class MallaTest(unittest.TestCase):
         calculada = malla.calibrar([_ver(_malla_real())])
         for i, centro in CENTROS.items():
             np.testing.assert_allclose(calculada.centros[i], centro, atol=0.2)
+            self.assertAlmostEqual(calculada.angulos[i], ANGULOS[i], places=3)
         self.assertLess(calculada.error_pixeles, 0.05)
+
+    def test_calibrar_normaliza_angulos_al_alinear_el_eje(self):
+        angulos = {3: 20.0, 2: -170.0, 1: 170.0, 0: 0.0}
+        real = replace(_malla_real(), angulos=angulos)
+        calculada = malla.calibrar([_ver(real)])
+        for i, esperado in angulos.items():
+            self.assertAlmostEqual(calculada.angulos[i], esperado, places=3)
 
     def test_la_cinta_mejora_con_ruido(self):
         real = _malla_real()
@@ -175,10 +195,123 @@ class MallaTest(unittest.TestCase):
         self.assertFalse(malla.vigente(real, {i: e + 12 for i, e in vista.items()}))
         self.assertFalse(malla.vigente(real, {3: vista[3]}))
 
+    def test_situar_sin_mover(self):
+        real = _malla_real()
+        situacion = malla.situar(real, _ver(real))
+        self.assertEqual(situacion.estado, "vigente")
+        self.assertIs(situacion.malla, real)
+        self.assertEqual(situacion.referencias, len(CENTROS))
+
+    def test_dos_referencias_solo_permiten_confirmar_vigencia(self):
+        inicial = _malla_real()
+        quieta = _ver(inicial)
+        movida = _ver(_tripode_movido())
+        for pareja in combinations(CENTROS, 2):
+            with self.subTest(pareja):
+                vigente = malla.situar(inicial, {i: quieta[i] for i in pareja})
+                self.assertEqual(vigente.estado, "vigente")
+                situacion = malla.situar(inicial, {i: movida[i] for i in pareja})
+                self.assertEqual(situacion.estado, "faltan_arucos")
+                self.assertEqual(situacion.referencias, 2)
+                self.assertIs(situacion.malla, inicial)
+
+    def test_recolocar_con_cuatro_o_tres(self):
+        inicial = malla.calibrar([_ver(_malla_real())])
+        vistos = _ver(_tripode_movido())
+        for grupo in (malla.IDS_SUELO, *combinations(CENTROS, 3)):
+            with self.subTest(grupo):
+                visibles = {i: vistos[i] for i in grupo}
+                situacion = malla.situar(inicial, visibles)
+                self.assertEqual(situacion.estado, "recolocada")
+                self.assertEqual(situacion.referencias, len(grupo))
+                nueva = situacion.malla
+                self.assertGreater(nueva.camara()[2], 0)
+                self.assertIs(nueva.centros, inicial.centros)
+                self.assertIs(nueva.angulos, inicial.angulos)
+                self.assertEqual(nueva.focal, inicial.focal)
+                self.assertEqual(nueva.distorsion, inicial.distorsion)
+                self._comprobar_centros(nueva, vistos)
+
+    def _comprobar_centros(self, nueva, vistos):
+        for i, cuadro in vistos.items():
+            centro = nueva.a_pixel([*nueva.centros[i], 0])[0]
+            error = np.linalg.norm(centro - cuadro.mean(0))
+            self.assertLess(error, ERROR_CENTRO_MAXIMO_PX)
+
+    def test_reproyeccion_de_esquinas_detectadas_en_imagen(self):
+        real = _tripode_movido()
+        imagen = np.minimum.reduce(
+            [
+                _pintar(
+                    real, i, _cuadro(centro, real.angulos[i], (malla.LADO_SUELO_CM, 0))
+                )
+                for i, centro in CENTROS.items()
+            ]
+        )
+        vistos = malla.detectar(imagen)
+        situacion = malla.situar(_malla_real(), vistos)
+        self.assertEqual(situacion.referencias, len(CENTROS))
+        self.assertEqual(situacion.estado, "recolocada")
+        self._comprobar_centros(situacion.malla, vistos)
+        proyectados = _ver(situacion.malla)
+        residuos = np.vstack([proyectados[i] - vistos[i] for i in vistos])
+        esperado = np.linalg.norm(residuos) / np.sqrt(len(residuos))
+        self.assertAlmostEqual(situacion.malla.error_pixeles, esperado)
+
+    def test_rechaza_camara_bajo_el_suelo(self):
+        debajo = _malla_real((95, -140, -155))
+        situacion = malla.situar(_malla_real(), _ver(debajo))
+        self.assertEqual(situacion.estado, "arucos_movidos")
+
+    def test_aruco_desplazado(self):
+        inicial = _malla_real()
+        for i, (x, y) in CENTROS.items():
+            centros = {**CENTROS, i: (x + DESPLAZAMIENTO_ARUCO_CM, y)}
+            vistos = _ver(replace(_tripode_movido(), centros=centros))
+            situacion = malla.situar(inicial, vistos)
+            self.assertEqual(situacion.estado, "arucos_movidos")
+            self.assertIs(situacion.malla, inicial)
+
+    def test_faltan_referencias_del_suelo(self):
+        inicial = _malla_real()
+        cuadro = _ver(_tripode_movido())[3]
+        for suelo in ({}, {3: cuadro}):
+            vistos = {**suelo, malla.ID_ROBOT: cuadro, malla.ID_CAJA: cuadro}
+            situacion = malla.situar(inicial, vistos)
+            self.assertEqual(situacion.estado, "faltan_arucos")
+            self.assertEqual(situacion.referencias, len(suelo))
+            self.assertIs(situacion.malla, inicial)
+
+    def test_angulos_parciales_exigen_cuatro_centros(self):
+        parciales = {i: ANGULOS[i] for i in (0, 1, 2)}
+        inicial = replace(_malla_real(), angulos=parciales)
+        vistos = _ver(_tripode_movido())
+        tres = {i: vistos[i] for i in parciales}
+        self.assertEqual(malla.situar(inicial, tres).estado, "faltan_arucos")
+        situacion = malla.situar(inicial, vistos)
+        self.assertEqual(situacion.estado, "recolocada")
+        self._comprobar_centros(situacion.malla, vistos)
+
+    def test_json_antiguo_necesita_cuatro_para_recolocar(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "antigua.json"
+            datos = vars(_malla_real()).copy()
+            del datos["angulos"]
+            ruta.write_text(json.dumps(datos))
+            antigua = malla.cargar(ruta)
+        self.assertEqual(antigua.angulos, {})
+        vistos = _ver(_tripode_movido())
+        tres = {i: vistos[i] for i in (0, 1, 2)}
+        self.assertEqual(malla.situar(antigua, tres).estado, "faltan_arucos")
+        situacion = malla.situar(antigua, vistos)
+        self.assertEqual(situacion.estado, "recolocada")
+        self._comprobar_centros(situacion.malla, vistos)
+
     def test_guardar_y_cargar(self):
         with tempfile.TemporaryDirectory() as carpeta:
             ruta = Path(carpeta) / "nueva" / "malla.json"
             malla.guardar(_malla_real(), ruta)
+            self.assertEqual(malla.cargar(ruta).angulos, ANGULOS)
             self.assertEqual(malla.cargar(ruta).centros[3], list(CENTROS[3]))
             np.testing.assert_allclose(
                 malla.cargar(ruta).camara(), _malla_real().camara()

@@ -212,6 +212,20 @@ class MallaVistaTest(unittest.TestCase):
                 respuesta.fp.readline()
             conexion.close()
 
+    def test_vista_jpeg_reutiliza_vistos_y_soporta_sin_escena(self):
+        escena, vistos = _escena_y_vistos()
+        imagen = np.full((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), 120, np.uint8)
+        with mock.patch.object(malla, "detectar") as detectar:
+            jpeg, vigente = malla_vista.vista_jpeg(escena, imagen, vistos=vistos)
+            jpeg_sin_malla, vigente_sin_malla = malla_vista.vista_jpeg(
+                None, imagen, vistos={}
+            )
+        detectar.assert_not_called()
+        self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+        self.assertTrue(vigente)
+        self.assertTrue(jpeg_sin_malla.startswith(b"\xff\xd8"))
+        self.assertFalse(vigente_sin_malla)
+
 
 if __name__ == "__main__":
     unittest.main()

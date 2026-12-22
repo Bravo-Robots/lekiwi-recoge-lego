@@ -694,6 +694,7 @@ enviarEstado({ fase: "listo" }, {
   disponible: false,
   error: "Cámara desconectada",
   malla_vigente: true,
+  malla: { estado: "vigente", referencias: 4, mensaje: null },
   grabando: false,
   actual: null,
   videos: [],
@@ -702,28 +703,63 @@ assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), t
 assert.ok(elementosPorId["yolo-aviso"].textContent.includes("Cámara desconectada"));
 assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, true);
 
-enviarEstado({ fase: "listo" }, {
-  disponible: true,
-  error: null,
-  malla_vigente: false,
-  grabando: false,
-  actual: null,
-  videos: [],
-});
-assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
-assert.ok(elementosPorId["yolo-aviso"].textContent.toLowerCase().includes("malla"));
-assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
+const casosMalla = [
+  [
+    { estado: "vigente", referencias: 4, mensaje: null },
+    true,
+    "Malla OK",
+  ],
+  [
+    { estado: "recolocada", referencias: 4, mensaje: null },
+    true,
+    "Malla recolocada (se movió el trípode)",
+  ],
+  [
+    { estado: "recalibrando", referencias: 4, mensaje: null },
+    false,
+    "Recalibrando la malla…",
+  ],
+  [
+    { estado: "faltan_arucos", referencias: 2, mensaje: null },
+    false,
+    "Faltan ArUcos del suelo (se ven 2 de 4)",
+  ],
+  [
+    { estado: "arucos_movidos", referencias: 3, mensaje: null },
+    false,
+    "ArUcos movidos: recalibrando en cuanto se vean los 4",
+  ],
+  [
+    { estado: "arucos_movidos", referencias: 4, mensaje: "Error de ajuste" },
+    false,
+    "No se pudo recalibrar: Error de ajuste",
+  ],
+  [
+    { estado: "sin_malla", referencias: 1, mensaje: null },
+    false,
+    "Faltan ArUcos del suelo (se ven 1 de 4)",
+  ],
+  [
+    { estado: "sin_malla", referencias: 4, mensaje: "ArUco 3 tapado" },
+    false,
+    "No se pudo recalibrar: ArUco 3 tapado",
+  ],
+];
 
-enviarEstado({ fase: "listo" }, {
-  disponible: true,
-  error: null,
-  malla_vigente: true,
-  grabando: false,
-  actual: null,
-  videos: [],
-});
-assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), false);
-assert.strictEqual(elementosPorId["yolo-aviso"].textContent, "");
+for (const [mallaEstado, vigente, textoEsperado] of casosMalla) {
+  enviarEstado({ fase: "listo" }, {
+    disponible: true,
+    error: null,
+    malla_vigente: vigente,
+    malla: mallaEstado,
+    grabando: false,
+    actual: null,
+    videos: [],
+  });
+  assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
+  assert.strictEqual(elementosPorId["yolo-aviso"].textContent, textoEsperado);
+  assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
+}
 console.log("JS_OK");
 """
 

@@ -2,7 +2,10 @@
 
 import json
 import math
+import os
+import shutil
 import sys
+import tempfile
 import threading
 from collections import deque
 from concurrent.futures import Future
@@ -26,6 +29,11 @@ ESPERA_CIERRE_S = 2.0
 TAMANO_VIDEO = (malla.ANCHO_IMAGEN, malla.ALTO_IMAGEN)
 FORMATO_FECHA = "%Y%m%d-%H%M%S"
 CAMPOS_VIDEO = ("luz", "uso", "segundos", "imagenes")
+FOTOGRAMAS_CONFIRMACION_MALLA = 5
+ESPERA_REINTENTO_CALIBRACION_S = 5.0
+NOMBRE_RESPALDO_MALLA = "malla.anterior.json"
+TOTAL_ARUCOS_SUELO = len(malla.IDS_SUELO)
+ESTADOS_MALLA_VIGENTE = ("vigente", "recolocada")
 
 
 # --- Tipos ---
@@ -114,6 +122,238 @@ def _abrir_video(carpeta, luz, uso):
     return _Video(ruta, escritor, inicio, monotonic(), luz, uso)
 
 
+def _estado_malla(estado, referencias=0, mensaje=None):
+    return {"estado": estado, "referencias": referencias, "mensaje": mensaje}
+
+
+def _contar_referencias(vistos):
+    return sum(identificador in vistos for identificador in malla.IDS_SUELO)
+
+
+def _preparar_temporal(destino, escribir):
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, nombre_temporal = tempfile.mkstemp(
+        prefix=f".{destino.name}.", suffix=".tmp", dir=destino.parent
+    )
+    ruta_temporal = Path(nombre_temporal)
+    try:
+        os.close(descriptor)
+        escribir(ruta_temporal)
+    except BaseException:
+        ruta_temporal.unlink(missing_ok=True)
+        raise
+    return ruta_temporal
+
+
+def _escribir_atomico(destino, escribir):
+    ruta_temporal = _preparar_temporal(destino, escribir)
+    try:
+        os.replace(ruta_temporal, destino)
+    except BaseException:
+        ruta_temporal.unlink(missing_ok=True)
+        raise
+
+
+def _lanzar_trabajo(operacion):
+    futuro = Future()
+
+    def _ejecutar():
+        try:
+            futuro.set_result(operacion())
+        except Exception as error:  # noqa: BLE001
+            futuro.set_exception(error)
+
+    hilo = threading.Thread(target=_ejecutar, name="malla-tripode", daemon=True)
+    hilo.start()
+    return futuro, hilo
+
+
+def _cargar_escena_inicial():
+    try:
+        return malla_vista.preparar_escena(malla_vista.ALTURA_ROBOT_CM)
+    except FileNotFoundError:
+        return None
+
+
+class _GestorMalla:
+    def __init__(self, escena, parada, bloqueo_malla):
+        self.escena = escena
+        self.parada = parada
+        self._bloqueo_malla = bloqueo_malla
+        self._racha_recolocada = 0
+        self._racha_movidos = 0
+        self._vistas_calibracion = None
+        self._trabajo = None
+        self._hilo_trabajo = None
+        self._siguiente_reintento = 0.0
+        self._ultimo_error = None
+
+    def _reemplazar_atomico(self, ruta, temporales):
+        temporal_malla, temporal_respaldo = temporales
+        with self._bloqueo_malla:
+            if self.parada.is_set():
+                return False
+            if temporal_respaldo is not None:
+                os.replace(temporal_respaldo, ruta.with_name(NOMBRE_RESPALDO_MALLA))
+                if self.parada.is_set():
+                    return False
+            os.replace(temporal_malla, ruta)
+            return True
+
+    def _guardar_y_construir(self, calculada, respaldar):
+        if self.parada.is_set():
+            return None
+        escena = malla_vista.construir_escena(calculada, malla_vista.ALTURA_ROBOT_CM)
+        ruta = malla_vista.RUTA_MALLA
+        temporal_respaldo = None
+        temporal_malla = _preparar_temporal(
+            ruta, lambda temporal: malla.guardar(calculada, temporal)
+        )
+        try:
+            if respaldar and ruta.exists():
+                destino = ruta.with_name(NOMBRE_RESPALDO_MALLA)
+                temporal_respaldo = _preparar_temporal(
+                    destino, lambda temporal: shutil.copyfile(ruta, temporal)
+                )
+            if not self._reemplazar_atomico(ruta, (temporal_malla, temporal_respaldo)):
+                return None
+            return escena
+        finally:
+            temporal_malla.unlink(missing_ok=True)
+            if temporal_respaldo is not None:
+                temporal_respaldo.unlink(missing_ok=True)
+
+    def _iniciar_adopcion(self, calculada):
+        self._racha_recolocada = 0
+        self._racha_movidos = 0
+        self._ultimo_error = None
+        futuro, hilo = _lanzar_trabajo(
+            lambda: self._guardar_y_construir(calculada, respaldar=False)
+        )
+        self._trabajo = (futuro, True)
+        self._hilo_trabajo = hilo
+
+    def _iniciar_calibracion(self, vistas):
+        def _calibrar_y_guardar():
+            calculada = malla.calibrar(vistas)
+            return self._guardar_y_construir(calculada, respaldar=True)
+
+        futuro, hilo = _lanzar_trabajo(_calibrar_y_guardar)
+        self._trabajo = (futuro, False)
+        self._hilo_trabajo = hilo
+
+    def trabajo_activo(self):
+        return self._hilo_trabajo is not None and self._hilo_trabajo.is_alive()
+
+    def esperar_trabajo(self, limite):
+        hilo = self._hilo_trabajo
+        if hilo is not None and hilo.is_alive():
+            hilo.join(timeout=max(0.0, limite - monotonic()))
+
+    def _iniciar_recogida(self, vistos, referencias):
+        self._racha_recolocada = 0
+        self._racha_movidos = 0
+        self._ultimo_error = None
+        self._vistas_calibracion = []
+        return self._recoger_vista(vistos, referencias)
+
+    def _recoger_vista(self, vistos, referencias):
+        if referencias < TOTAL_ARUCOS_SUELO:
+            self._vistas_calibracion = None
+            return self._evaluar_imagen(vistos, referencias)
+        self._vistas_calibracion.append(vistos)
+        if len(self._vistas_calibracion) >= malla_vista.FOTOGRAMAS_CALIBRACION:
+            vistas = self._vistas_calibracion
+            self._vistas_calibracion = None
+            self._iniciar_calibracion(vistas)
+        return _estado_malla("recalibrando", referencias)
+
+    def _completar_trabajo(self, vistos, referencias):
+        futuro, es_recolocacion = self._trabajo
+        self._trabajo = None
+        try:
+            nueva_escena = futuro.result()
+        except Exception as error:  # noqa: BLE001
+            self._ultimo_error = str(error)
+            self._siguiente_reintento = monotonic() + ESPERA_REINTENTO_CALIBRACION_S
+            estado = "sin_malla" if self.escena is None else "arucos_movidos"
+            return _estado_malla(estado, referencias, self._ultimo_error)
+        if nueva_escena is not None:
+            self.escena = nueva_escena
+            self._racha_recolocada = 0
+            self._racha_movidos = 0
+            self._ultimo_error = None
+            self._siguiente_reintento = 0.0
+        actual = self._evaluar_imagen(vistos, referencias)
+        if (
+            es_recolocacion
+            and nueva_escena is not None
+            and actual["estado"] == "vigente"
+        ):
+            return _estado_malla("recolocada", actual["referencias"])
+        return actual
+
+    def _actualizar_sin_malla(self, vistos, referencias):
+        puede_reintentar = monotonic() >= self._siguiente_reintento
+        if referencias == TOTAL_ARUCOS_SUELO and puede_reintentar:
+            return self._iniciar_recogida(vistos, referencias)
+        return _estado_malla("sin_malla", referencias, self._ultimo_error)
+
+    def _manejar_recolocada(self, situacion):
+        self._racha_movidos = 0
+        if monotonic() < self._siguiente_reintento:
+            self._racha_recolocada = 0
+            return _estado_malla(
+                "arucos_movidos", situacion.referencias, self._ultimo_error
+            )
+        self._racha_recolocada += 1
+        if self._racha_recolocada >= FOTOGRAMAS_CONFIRMACION_MALLA:
+            self._iniciar_adopcion(situacion.malla)
+        return _estado_malla("recalibrando", situacion.referencias)
+
+    def _manejar_movidos(self, vistos, situacion):
+        self._racha_recolocada = 0
+        puede_reintentar = monotonic() >= self._siguiente_reintento
+        if situacion.referencias < TOTAL_ARUCOS_SUELO or not puede_reintentar:
+            self._racha_movidos = 0
+            return _estado_malla(
+                "arucos_movidos", situacion.referencias, self._ultimo_error
+            )
+        self._racha_movidos += 1
+        if self._racha_movidos >= FOTOGRAMAS_CONFIRMACION_MALLA:
+            return self._iniciar_recogida(vistos, situacion.referencias)
+        return _estado_malla(
+            "arucos_movidos", situacion.referencias, self._ultimo_error
+        )
+
+    def _evaluar_imagen(self, vistos, referencias):
+        if self.escena is None:
+            return self._actualizar_sin_malla(vistos, referencias)
+        situacion = malla.situar(self.escena.calculada, vistos)
+        if situacion.estado == "vigente":
+            self._racha_recolocada = 0
+            self._racha_movidos = 0
+            self._ultimo_error = None
+            return _estado_malla("vigente", situacion.referencias)
+        if situacion.estado == "recolocada":
+            return self._manejar_recolocada(situacion)
+        if situacion.estado == "arucos_movidos":
+            return self._manejar_movidos(vistos, situacion)
+        self._racha_recolocada = 0
+        self._racha_movidos = 0
+        return _estado_malla("faltan_arucos", situacion.referencias, self._ultimo_error)
+
+    def actualizar(self, vistos):
+        referencias = _contar_referencias(vistos)
+        if self._trabajo is not None:
+            if not self._trabajo[0].done():
+                return _estado_malla("recalibrando", referencias)
+            return self._completar_trabajo(vistos, referencias)
+        if self._vistas_calibracion is not None:
+            return self._recoger_vista(vistos, referencias)
+        return self._evaluar_imagen(vistos, referencias)
+
+
 # --- API pública ---
 
 
@@ -125,19 +365,22 @@ class Tripode:
         self._fuente = fuente or malla_vista.abrir_camara
         self._bloqueo = threading.Lock()
         self._bloqueo_video = threading.Lock()
+        self._bloqueo_malla = threading.Lock()
         self._parada = threading.Event()
         self._hilo = None
+        self._gestor = None
         self._ordenes = deque()
         self._video = None
         self._videos = []
         self._jpeg = None
-        self._estado = self._resumen(False)
+        self._estado = self._resumen(_estado_malla("sin_malla"))
 
-    def _resumen(self, vigente, error=None):
+    def _resumen(self, estado_malla, error=None):
         return {
             "disponible": self._jpeg is not None,
             "error": error,
-            "malla_vigente": vigente,
+            "malla": estado_malla,
+            "malla_vigente": estado_malla["estado"] in ESTADOS_MALLA_VIGENTE,
             "grabando": self._video is not None,
             "actual": self._video.resumen() if self._video else None,
             "videos": self._videos,
@@ -181,17 +424,21 @@ class Tripode:
             raise
         return respuesta
 
-    def _capturar(self, camara, escena):
+    def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)
-        if self._parada.is_set():
+        if gestor.parada.is_set():
             return
-        vista = malla_vista.vista_jpeg(escena, imagen)
+        vistos = malla.detectar(imagen)
+        if gestor.parada.is_set():
+            return
+        estado_malla = gestor.actualizar(vistos)
+        jpeg, _ = malla_vista.vista_jpeg(gestor.escena, imagen, vistos=vistos)
         with self._bloqueo_video:
-            if not self._parada.is_set():
-                self._grabar_y_publicar(imagen, vista)
+            if not gestor.parada.is_set():
+                self._grabar_y_publicar(imagen, (jpeg, estado_malla))
 
     def _grabar_y_publicar(self, imagen, vista):
-        jpeg, vigente = vista
+        jpeg, estado_malla = vista
         respuesta = self._atender_orden()
         try:
             self._grabar(imagen)
@@ -201,27 +448,30 @@ class Tripode:
             raise
         with self._bloqueo:
             self._jpeg = jpeg
-            self._estado = self._resumen(vigente)
+            self._estado = self._resumen(estado_malla)
         if respuesta:
             respuesta.set_result(self._estado)
 
-    def _bucle(self):
+    def _bucle(self, parada):
         self._videos = _listar_videos(self._carpeta)
         with self._bloqueo:
-            self._estado = self._resumen(False)
-        escena = malla_vista.preparar_escena(malla_vista.ALTURA_ROBOT_CM)
+            self._estado = self._resumen(_estado_malla("sin_malla"))
+        gestor = _GestorMalla(_cargar_escena_inicial(), parada, self._bloqueo_malla)
+        self._gestor = gestor
         with self._fuente() as camara:
-            while not self._parada.is_set():
+            while not parada.is_set():
                 siguiente = monotonic() + malla_vista.PERIODO_VISTA_S
-                self._capturar(camara, escena)
-                self._parada.wait(max(0, siguiente - monotonic()))
+                self._capturar(camara, gestor)
+                parada.wait(max(0, siguiente - monotonic()))
 
-    def _ejecutar(self):
+    def _ejecutar(self, parada):
         mensaje = None
         try:
-            self._bucle()
+            self._bucle(parada)
         except Exception as error:  # noqa: BLE001
             mensaje = f"Trípode no disponible: {error}"
+        finally:
+            parada.set()
         with self._bloqueo_video:
             self._cerrar_captura(mensaje)
 
@@ -234,7 +484,7 @@ class Tripode:
             print(mensaje, file=sys.stderr)
         with self._bloqueo:
             self._jpeg = None
-            self._estado = self._resumen(False, mensaje)
+            self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
             while self._ordenes:
                 _, respuesta = self._ordenes.popleft()
                 respuesta.set_exception(
@@ -258,17 +508,41 @@ class Tripode:
     def arrancar(self):
         if self._hilo and self._hilo.is_alive():
             return
-        self._parada.clear()
+        if self._gestor is not None and self._gestor.trabajo_activo():
+            mensaje = (
+                "No se puede arrancar: el guardado de la malla anterior sigue en curso."
+            )
+            with self._bloqueo:
+                self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
+            return
+        parada = threading.Event()
+        self._parada = parada
+        self._gestor = None
         self._hilo = threading.Thread(
-            target=self._ejecutar, name="tripode", daemon=True
+            target=self._ejecutar, args=(parada,), name="tripode", daemon=True
         )
         self._hilo.start()
+
+    def _esperar_cierre_malla(self, limite):
+        gestor = self._gestor
+        if gestor is not None:
+            gestor.esperar_trabajo(limite)
+        restante = max(0.0, limite - monotonic())
+        if self._bloqueo_malla.acquire(timeout=restante):
+            self._bloqueo_malla.release()
+        if gestor is not None and gestor.trabajo_activo():
+            print(
+                f"El guardado de la malla no terminó en {ESPERA_CIERRE_S} s.",
+                file=sys.stderr,
+            )
 
     def cerrar(self):
         self._parada.set()
         if self._hilo is None:
             return
-        self._hilo.join(timeout=ESPERA_CIERRE_S)
+        limite = monotonic() + ESPERA_CIERRE_S
+        self._hilo.join(timeout=max(0.0, limite - monotonic()))
+        self._esperar_cierre_malla(limite)
         if not self._hilo.is_alive():
             return
         mensaje = f"El hilo del trípode no terminó en {ESPERA_CIERRE_S} s."

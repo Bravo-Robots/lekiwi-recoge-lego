@@ -602,14 +602,30 @@
       border-color: var(--ambar);
     }
 
+    .aviso-yolo.aviso-yolo-ok {
+      background: var(--verde-fondo);
+      border-color: var(--verde);
+    }
+
+    .aviso-yolo.aviso-yolo-info {
+      background: var(--azul-fondo);
+      border-color: var(--azul);
+    }
+
     .zona-camara-yolo {
       display: flex;
       min-height: 0;
     }
 
+    .vista-yolo {
+      grid-template-rows: auto auto auto;
+      overflow-y: auto;
+    }
+
     .zona-camara-yolo .tarjeta-camara {
       width: 100%;
-      height: 100%;
+      aspect-ratio: 16 / 9;
+      max-height: 62vh;
     }
 
     .panel-inferior-yolo {
@@ -942,6 +958,19 @@
     const SEGUNDOS_POR_MINUTO = 60;
     const DIGITOS_TIEMPO = 2;
     const COLUMNAS_TABLA_YOLO = 4;
+    const TOTAL_ARUCOS_SUELO = 4;
+    const CLASES_AVISO_YOLO = [
+      "visible",
+      "aviso-yolo-error",
+      "aviso-yolo-alerta",
+      "aviso-yolo-ok",
+      "aviso-yolo-info",
+    ];
+    const AVISOS_MALLA_FIJOS = {
+      vigente: { texto: "Malla OK", clase: "aviso-yolo-ok" },
+      recolocada: { texto: "Malla recolocada (se movió el trípode)", clase: "aviso-yolo-ok" },
+      recalibrando: { texto: "Recalibrando la malla…", clase: "aviso-yolo-info" },
+    };
 
     // --- Estado ---
 
@@ -1800,12 +1829,38 @@
       actualizarGrupoBotonesYolo(elementos.yoloContenedorUso, aplicacion.usoYolo, bloqueado);
     }
 
+    function describirEstadoMalla(estadoYolo) {
+      const malla = estadoYolo.malla;
+      if (!malla) {
+        return estadoYolo.malla_vigente
+          ? AVISOS_MALLA_FIJOS.vigente
+          : { texto: `Faltan ArUcos del suelo (se ven 0 de ${TOTAL_ARUCOS_SUELO})`, clase: "aviso-yolo-alerta" };
+      }
+      if (AVISOS_MALLA_FIJOS[malla.estado]) {
+        return AVISOS_MALLA_FIJOS[malla.estado];
+      }
+      if (malla.mensaje) {
+        return { texto: `No se pudo recalibrar: ${malla.mensaje}`, clase: "aviso-yolo-alerta" };
+      }
+      if (malla.estado === "arucos_movidos") {
+        return {
+          texto: `ArUcos movidos: recalibrando en cuanto se vean los ${TOTAL_ARUCOS_SUELO}`,
+          clase: "aviso-yolo-alerta",
+        };
+      }
+      const vistos = Number(malla.referencias || 0);
+      return {
+        texto: `Faltan ArUcos del suelo (se ven ${vistos} de ${TOTAL_ARUCOS_SUELO})`,
+        clase: "aviso-yolo-alerta",
+      };
+    }
+
     function actualizarAvisoYolo(estadoYolo) {
       const aviso = elementos.yoloAviso;
       if (!aviso) {
         return;
       }
-      aviso.classList.remove("visible", "aviso-yolo-error", "aviso-yolo-alerta");
+      aviso.classList.remove(...CLASES_AVISO_YOLO);
       if (estadoYolo === null) {
         aviso.textContent = "Trípode no conectado";
         aviso.classList.add("visible", "aviso-yolo-error");
@@ -1817,12 +1872,9 @@
         aviso.classList.add("visible", "aviso-yolo-error");
         return;
       }
-      if (!estadoYolo.malla_vigente) {
-        aviso.textContent = "Malla no vigente: recalibra la malla antes de grabar";
-        aviso.classList.add("visible", "aviso-yolo-alerta");
-        return;
-      }
-      aviso.textContent = "";
+      const estadoMalla = describirEstadoMalla(estadoYolo);
+      aviso.textContent = estadoMalla.texto;
+      aviso.classList.add("visible", estadoMalla.clase);
     }
 
     function actualizarControlesGrabacionYolo(estadoYolo) {
