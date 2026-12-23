@@ -10,6 +10,7 @@ import numpy as np
 
 import malla
 import malla_vista
+from detector_piezas import Deteccion, area, interseccion
 from malla_test import _cuadro, _malla_real, _ver
 
 # --- Constantes ---
@@ -68,7 +69,7 @@ class MallaVistaTest(unittest.TestCase):
     def test_pinta_el_robot_cuando_la_malla_vale(self):
         escena, vistos = _escena_y_vistos()
         imagen = np.full((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), 190, np.uint8)
-        vista = malla_vista._pintar_vista(escena, imagen, vistos)
+        vista, _, _ = malla_vista._pintar_vista(escena, imagen, vistos)
         self.assertEqual(
             vista.shape[:2],
             (
@@ -92,7 +93,11 @@ class MallaVistaTest(unittest.TestCase):
             malla.ID_ROBOT: vistos[malla.ID_ROBOT],
         }
         imagen = np.full((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), 190, np.uint8)
-        vista = malla_vista._pintar_vista(escena, imagen, vistos)
+        with mock.patch.object(
+            malla_vista, "_codificar_jpeg", side_effect=lambda vista: vista
+        ):
+            vista, vigente = malla_vista.vista_jpeg(escena, imagen, vistos)
+        self.assertFalse(vigente)
         self.assertTrue(_hay_color(vista, malla_vista.ROJO))
         self.assertFalse(_hay_color(vista, malla_vista.NARANJA))
 
@@ -225,6 +230,241 @@ class MallaVistaTest(unittest.TestCase):
         self.assertTrue(vigente)
         self.assertTrue(jpeg_sin_malla.startswith(b"\xff\xd8"))
         self.assertFalse(vigente_sin_malla)
+
+
+class MarcadoresTest(unittest.TestCase):
+    def setUp(self):
+        escena, self.vistos = _escena_y_vistos()
+        self.escena = malla_vista.construir_escena(
+            escena.calculada, ALTURA_ROBOT_PRUEBA
+        )
+        self.vistos[malla.ID_CAJA] = escena.calculada.a_pixel(
+            _cuadro((85, 65), 15, (malla.LADO_SUELO_CM, 0))
+        )
+        self.imagen = np.zeros((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), np.uint8)
+
+    def _carteles(self, piezas=()):
+        with (
+            mock.patch.object(malla, "detectar", side_effect=AssertionError),
+            mock.patch.object(
+                malla_vista, "_pintar_cartel", wraps=malla_vista._pintar_cartel
+            ) as pintar,
+        ):
+            malla_vista.vista_jpeg(self.escena, self.imagen, self.vistos, piezas)
+        return [(llamada.args[1], llamada.args[2]) for llamada in pintar.call_args_list]
+
+    def test_base_en_suelo_flecha_y_contorno_real_del_deposito(self):
+        with (
+            mock.patch.object(malla_vista.cv2, "polylines") as lineas,
+            mock.patch.object(malla_vista.cv2, "arrowedLine") as flecha,
+        ):
+            self._carteles()
+        flecha.assert_called_once()
+        _, robot, deposito = lineas.call_args_list
+        self.assertTrue(robot.args[2] and deposito.args[2])
+        suelo = self.escena.calculada.a_suelo(robot.args[1][0])
+        centro = np.array([60, 60]) + 5.5 * np.array([-0.5, np.sqrt(3) / 2])
+        np.testing.assert_allclose(
+            np.linalg.norm(suelo - centro, axis=1), 11, atol=0.25
+        )
+        np.testing.assert_array_equal(
+            deposito.args[1][0], malla_vista._a_vista(self.vistos[malla.ID_CAJA])
+        )
+
+    def test_prioridad_con_pieza_dentro_del_robot_y_sin_detector(self):
+        textos = ["ROBOT F7 120 grados", "DEPOSITO I7"]
+        self.assertEqual([texto for texto, _ in self._carteles()], textos)
+        aviso = "YOLO no disponible"
+        self.assertEqual(
+            [texto for texto, _ in self._carteles(aviso)], [aviso, *textos]
+        )
+        x, y = self.escena.calculada.a_pixel([[57, 65, 0]])[0]
+        pieza = Deteccion("2x4 verde", 0.9, (x - 8, y - 8, x + 8, y + 8))
+        carteles = self._carteles([pieza])
+        self.assertEqual([texto for texto, _ in carteles[:2]], textos)
+        self.assertTrue(carteles[2][0].startswith("2x4 verde "))
+        for indice, (_, caja) in enumerate(carteles):
+            for _, anterior in carteles[:indice]:
+                self.assertEqual(area(interseccion(caja, anterior)), 0)
+
+    def test_sin_posiciones_antiguas_ni_marcadores_increibles(self):
+        self.assertEqual(len(self._carteles()), 2)
+        del self.vistos[malla.ID_ROBOT]
+        self.assertEqual([texto for texto, _ in self._carteles()], ["DEPOSITO I7"])
+        self.vistos[malla.ID_CAJA] = np.zeros((4, 2))
+        self.assertEqual(self._carteles(), [])
+
+
+class TableroTest(unittest.TestCase):
+    def test_casillas_bordes_y_fuera(self):
+        calculada = mock.Mock(centros={3: (0, 0), 1: (130.8, 123.8)})
+        casos = {
+            (0, 0): "A1",
+            (9.9, 10): "A2",
+            (64, 86): "G9",
+            (130.7, 123.7): "M12",
+            (-2, 50): "A6",
+            (-4, 50): "fuera",
+            (50, 128): "fuera",
+            (float("nan"), 5): "fuera",
+        }
+        for (x, y), casilla in casos.items():
+            with self.subTest(x=x, y=y):
+                self.assertEqual(malla_vista._casilla(calculada, x, y), casilla)
+
+    def test_ejes_completos_sin_pisarse_ni_quedar_tapados(self):
+        escena, vistos = _escena_y_vistos()
+        escena = malla_vista.construir_escena(escena.calculada, ALTURA_ROBOT_PRUEBA)
+        columnas, filas = malla_vista._tablero(escena.calculada)
+        self.assertEqual(len(escena.ejes), columnas + filas)
+        cajas = [caja for _, caja in escena.ejes]
+        for indice, caja in enumerate(cajas):
+            self.assertFalse(any(area(interseccion(caja, c)) for c in cajas[:indice]))
+        piezas = [
+            Deteccion("2x4 blanco", 0.9, (x - 40, y, x - 20, y + 20))
+            for _, (x, y, _, _) in escena.ejes[columnas:]
+        ]
+        imagen = np.zeros((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), np.uint8)
+        with mock.patch.object(malla_vista, "_pintar_cartel") as pintar:
+            malla_vista.vista_jpeg(escena, imagen, vistos, piezas)
+        for llamada in pintar.call_args_list:
+            cartel = llamada.args[2]
+            self.assertFalse(any(area(interseccion(cartel, c)) for c in cajas))
+
+
+class CartelesTest(unittest.TestCase):
+    def test_carteles_legibles_en_bordes_y_monton(self):
+        vista = np.full((480, 640, 3), 127, np.uint8)
+        centros = [(0, 0), (615, 455), (300, 240), (325, 240), (310, 265)]
+        piezas = [
+            Deteccion("2x4 verde", 0.9, (x, y, x + 20, y + 20)) for x, y in centros
+        ]
+        with mock.patch.object(
+            malla_vista, "_pintar_cartel", wraps=malla_vista._pintar_cartel
+        ) as pintar:
+            rotulos = malla_vista._pintar_piezas(vista, piezas, None)
+            malla_vista._pintar_carteles(vista, rotulos)
+        self.assertEqual(pintar.call_count, len(piezas))
+        ocupados = []
+        for llamada in pintar.call_args_list:
+            _, texto, cartel = llamada.args
+            self.assertEqual(texto, "2x4 verde")
+            self.assertEqual(interseccion(cartel, (0, 0, 640, 480)), cartel)
+            self.assertFalse(any(area(interseccion(cartel, otro)) for otro in ocupados))
+            ocupados.append(cartel)
+            x, y, derecha, abajo = cartel
+            fondo = vista[y:abajo, x + 2 : derecha]
+            self.assertFalse(fondo[0].any())
+            self.assertTrue((fondo == 255).all(axis=2).any())
+
+    def test_centro_a_media_altura_solo_con_malla_vigente(self):
+        escena, vistos = _escena_y_vistos()
+        pieza = Deteccion("2x4 verde", 0.9, (100, 100, 140, 120))
+        calculada = mock.Mock()
+        calculada.centros = {3: (0, 0), 1: (130, 120)}
+        calculada.a_suelo.return_value = [(45, 32), (64, 15)]
+        otra = Deteccion("2x2 azul", 0.9, (200, 200, 220, 220))
+        self.assertEqual(
+            malla_vista._textos_piezas([pieza, otra], calculada),
+            ["2x4 verde E4", "2x2 azul G2"],
+        )
+        calculada.a_suelo.assert_called_once_with([(120, 110), (210, 210)], 0.95)
+        imagen = np.zeros((1080, 1920, 3), np.uint8)
+        with mock.patch.object(
+            malla_vista, "_textos_piezas", return_value=["verde"]
+        ) as texto:
+            malla_vista.vista_jpeg(escena, imagen, vistos, [pieza])
+            texto.assert_called_with([pieza], escena.calculada)
+            malla_vista.vista_jpeg(escena, imagen, {}, [pieza])
+            texto.assert_called_with([pieza], None)
+            malla_vista.vista_jpeg(None, imagen, {}, [pieza])
+            texto.assert_called_with([pieza], None)
+
+    def _carteles_piezas(self, piezas, escena=None):
+        vista = np.zeros((1080, 1920, 3), np.uint8)
+        with mock.patch.object(malla_vista, "_pintar_cartel") as pintar:
+            rotulos = malla_vista._pintar_piezas(vista, piezas, None)
+            malla_vista._pintar_carteles(
+                vista, malla_vista._anclar_rotulos(rotulos, escena)
+            )
+        self.assertEqual(pintar.call_count, len(piezas))
+        carteles = {
+            llamada.args[1]: llamada.args[2] for llamada in pintar.call_args_list
+        }
+        self.assertEqual(len(carteles), len(piezas))
+        ocupados = []
+        for cartel in carteles.values():
+            self.assertEqual(interseccion(cartel, (0, 0, 1920, 1080)), cartel)
+            self.assertFalse(any(area(interseccion(cartel, otro)) for otro in ocupados))
+            ocupados.append(cartel)
+        return carteles
+
+    def test_monton_estable_al_invertir_orden_y_mover_un_pixel(self):
+        escena, _ = _escena_y_vistos()
+        piezas = []
+        for indice in range(16):
+            x = 844 + (indice % 4) * 35
+            y = 500 + (indice // 4) * 25
+            piezas.append(
+                Deteccion(f"2x6 amarillo {indice},40", 0.9, (x, y, x + 24, y + 16))
+            )
+        original = self._carteles_piezas(piezas, escena)
+        self.assertEqual(original, self._carteles_piezas(list(reversed(piezas))))
+        movidas = [
+            Deteccion(
+                pieza.etiqueta, 0.8, tuple(valor + (-1) ** i for valor in pieza.caja)
+            )
+            for i, pieza in enumerate(reversed(piezas))
+        ]
+        self.assertEqual(original, self._carteles_piezas(movidas, escena))
+
+    def test_piezas_en_cada_borde_y_respaldo_sin_hueco_local(self):
+        puntos = [(0, 0), (0, 540), (900, 0), (1900, 500), (940, 1060), (1900, 1060)]
+        piezas = [
+            Deteccion(f"2x4 verde {i},20", 0.8, (x, y, x + 20, y + 20))
+            for i, (x, y) in enumerate(puntos)
+        ]
+        self._carteles_piezas(piezas)
+        with mock.patch.object(
+            malla_vista, "_posiciones", return_value=[(0, 0, 220, 35)]
+        ):
+            self._carteles_piezas(piezas)
+
+    def test_candidatos_acotados_y_sin_repetir(self):
+        for x, y in [(0, 0), (900, 540)]:
+            posiciones = list(
+                malla_vista._posiciones((x, y, x + 20, y + 20), (220, 35), (1080, 1920))
+            )
+            self.assertEqual(len(posiciones), len(set(posiciones)))
+            self.assertLessEqual(len(posiciones), malla_vista.MAXIMO_CANDIDATOS)
+            self.assertGreater(len({p[0] for p in posiciones}), 3)
+
+    def test_aviso_reserva_fondo_negro_y_medicion_unica(self):
+        escena, _ = _escena_y_vistos()
+        imagen = np.full((1080, 1920, 3), 127, np.uint8)
+        pieza = Deteccion("2x4 verde", 0.9, (80, 50, 100, 70))
+        malla_vista._tamano_cartel.cache_clear()
+        with (
+            mock.patch.object(
+                malla_vista.cv2, "getTextSize", wraps=malla_vista.cv2.getTextSize
+            ) as medir,
+            mock.patch.object(
+                malla_vista, "_pintar_cartel", wraps=malla_vista._pintar_cartel
+            ) as pintar,
+        ):
+            malla_vista.vista_jpeg(escena, imagen, {}, [pieza])
+        self.assertEqual(medir.call_count, 2)
+        aviso, pieza = pintar.call_args_list
+        vista, texto, caja = aviso.args
+        self.assertEqual(texto, malla_vista.AVISO_TRIPODE)
+        self.assertFalse(vista[caja[1], caja[0] + 5 : caja[2]].any())
+        self.assertEqual(area(interseccion(caja, pieza.args[2])), 0)
+
+    def test_zona_limitada_a_imagen(self):
+        imagen = np.zeros((480, 640, 3), np.uint8)
+        escena = mock.Mock(lineas=[np.array([[10, 100], [500, 470]])])
+        self.assertEqual(malla_vista.zona_piezas(escena, imagen), (0, 36, 564, 480))
+        self.assertEqual(malla_vista.zona_piezas(None, imagen), (0, 0, 640, 480))
 
 
 if __name__ == "__main__":

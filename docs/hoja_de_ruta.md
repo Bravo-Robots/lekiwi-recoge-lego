@@ -20,7 +20,7 @@
 - Pendiente: lanzar teleoperación en vivo (`front` + `wrist` en MJPG 640×480), medir retraso wifi con vídeo activo y probar agarres manuales de las piezas sobre la tarima (comprobando si hace falta goma antideslizante en la pinza).
 - **Hecho cuando:** se maneja a mano por toda la zona y coge piezas de forma fiable.
 
-## 2 · El ojo del trípode ⬜
+## 2 · El ojo del trípode 🔄
 - Trípode fijo en su posición definitiva (1080p gran angular; recorte ROI inferior ignorando ventanas/mesas y exposición ajustada para la tarima).
 - **Malla virtual en cm:** corregir distorsión de lente + homografía con 4 ArUcos en las esquinas (`ID 0–3`) y marcar obstáculos/zonas prohibidas.
 - **ArUco en robot y caja:** `ID 10` (10–12 cm plano encima del LeKiwi, compensando su altura respecto al suelo) y `ID 4` en la caja fija (exterior hacia el trípode o junto a la caja).

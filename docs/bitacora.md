@@ -26,3 +26,14 @@
 - Fuera Rerun (consumía demasiado): `src/malla_vista.py ver` sirve la malla en el navegador (MJPEG pintado con OpenCV, ~12 imágenes por segundo). Borrada la teleoperación con Rerun; el panel de grabación la sustituye. Las conexiones con el robot y el leader pasan a `src/conexion_lekiwi.py`.
 - Cámara del trípode recolocada y malla recalibrada (error de ajuste 0,32 px, lados de 128 a 134 cm). La caja se localiza en la malla.
 - Pendiente: que el trípode lea el ArUco 10 del robot, fotos para el detector de piezas (YOLO) y entrenar el agarre.
+
+## 22-dic-2026 · Malla automática y detector de piezas en directo
+- La malla se recoloca sola al mover el trípode (con 3 ArUcos del suelo o más) y se recalibra sola si se mueven los ArUcos (con los 4 a la vista), con la app abierta. Cámara movida 10 px: recolocada en 0,3 s con 0,23 px de error.
+- Cinco vídeos de piezas grabados desde la app, con luz encendida y apagada: cuatro para entrenar y uno, el quinto, solo para validar. Salen 32 fotogramas distintos con 502 piezas etiquetadas (374 y 128), propuestas por color y tamaño en cm, corregidas a mano y con revisión independiente.
+- En la cámara las piezas amarillas se ven anaranjadas y las naranjas, rojas: el entrenamiento varía mucho el brillo y casi nada el tono.
+- Detector YOLO11s con troceado tipo SAHI: teselas de 320 px con 64 de solape, ampliadas ×2 y pasadas en un solo lote. Entrenamiento y directo comparten el mismo troceado.
+- Los fallos se concentraban en piezas pegadas. Se añadieron montones sintéticos (piezas reales de los vídeos de entrenamiento pegadas junto a otras). En las imágenes completas de validación pasa de 119 a 121 aciertos de 128, con 2 falsos. Diferencia pequeña: son 8 imágenes, de la misma sala y usadas también para elegir el modelo.
+- Vista del trípode en directo: recuadro y cartel por pieza (tamaño, color y casilla), base y rumbo del robot (ArUco 10) y zona de depósito (ArUco 4). El modelo corre exportado a TorchScript en media precisión, sin instalar nada en el entorno del robot: 58 ms por imagen.
+- La malla se lee como un tablero de ajedrez: casillas de 10 cm, letras hacia la derecha y números hacia el fondo, con A1 en el ArUco 3. Por dentro se siguen calculando centímetros.
+- El detector solo trabaja con la pestaña YOLO a la vista, en un hilo aparte: el mismo proceso controla el brazo. El vídeo grabado sigue sin recuadros.
+- Pendiente: probarlo con la cámara en vivo, ArUco del robot sobre una placa rígida (la hoja está curvada: parado y a la vista, 0 lecturas en 11 imágenes), medir la caja respecto a su ArUco y entrenar el agarre.

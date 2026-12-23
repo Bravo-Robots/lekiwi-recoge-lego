@@ -5,20 +5,23 @@ python src/malla_vista.py ver
 """
 
 import argparse
+import string
 import sys
 import threading
 import time
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import combinations
+from itertools import combinations, islice, product
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 import malla
+from detector_piezas import area, interseccion
 
 # --- Constantes ---
 
@@ -36,6 +39,12 @@ ALTURA_ROBOT_CM = 9.0
 # El ArUco 10 está a medio radio (base de 22 cm) del centro, hacia atrás: el centro queda delante.
 DESVIO_CENTRO_CM = {"robot": 5.5}
 PASO_CM = 10
+COLUMNAS = string.ascii_uppercase
+TOLERANCIA_BORDE_CM = 3
+FUERA = "fuera"
+SEPARACION_EJE_CM = 5
+ESCALA_EJE = 0.55
+MARGEN_EJE = 3
 PUNTOS_POR_LINEA = 30
 LARGO_FRENTE_CM = 20
 
@@ -52,10 +61,22 @@ PAGINA = (
 
 GROSOR_MALLA = 1
 GROSOR_FLECHA = 2
-TAMANO_TEXTO = 0.7
-GROSOR_TEXTO = 1
-SEPARACION_TEXTO = 10
-POSICION_AVISO = (20, 40)
+DIAMETRO_BASE_CM = 22
+PUNTOS_BASE = 72
+REJILLA_PX = 8
+TOLERANCIA_ANCLA_PX = 2
+MARGEN_CARTEL = 5
+PASO_ANILLO = 40
+RADIO_ANILLOS = 9
+MAXIMO_CANDIDATOS = 192
+CACHE_MEDIDAS = 256
+EJE_ANILLOS = range(-RADIO_ANILLOS, RADIO_ANILLOS + 1)
+ANILLOS = sorted(
+    ((x, y) for x, y in product(EJE_ANILLOS, repeat=2) if x or y),
+    key=lambda par: sum(
+        (MARGEN_CARTEL + (abs(paso) - 1) * PASO_ANILLO) ** 2 for paso in par if paso
+    ),
+)
 AVISO_TRIPODE = "Tripode movido o ArUcos del suelo tapados: sin posiciones"
 
 # OpenCV pinta en BGR.
@@ -63,6 +84,24 @@ AMARILLO = (0, 220, 255)
 NARANJA = (0, 120, 255)
 AZUL = (255, 160, 80)
 ROJO = (0, 0, 255)
+
+
+MARGEN_ZONA = 64
+ALTURA_PIEZA_CM = 1.9
+FUENTE = cv2.FONT_HERSHEY_SIMPLEX
+ESCALA_CARTEL = 0.72
+GROSOR_CARTEL = 2
+GROSOR_CONTORNO = 4
+BLANCO = (255, 255, 255)
+NEGRO = (0, 0, 0)
+COLORES_PIEZAS = {
+    "amarillo": AMARILLO,
+    "azul": (255, 110, 0),
+    "blanco": BLANCO,
+    "morado": (230, 60, 200),
+    "naranja": NARANJA,
+    "verde": (40, 230, 40),
+}
 
 
 # --- Tipos ---
@@ -73,6 +112,14 @@ class Escena:
     calculada: malla.Malla
     lineas: list
     marcadores: tuple
+    anclas_piezas: tuple = ()
+    ejes: tuple = ()
+
+
+@dataclass(frozen=True)
+class Reservas:
+    avisos: tuple = ()
+    ejes: tuple = ()
 
 
 # --- Estado ---
@@ -116,8 +163,71 @@ def _medida(texto):
     return par, float(distancia)
 
 
+def _medidas_suelo(calculada):
+    return np.max(list(calculada.centros.values()), axis=0)
+
+
+def _tablero(calculada):
+    """Columnas y filas. La tira que sobra cuenta como casilla si llega a medio cuadro."""
+    columnas, filas = (
+        max(1, round(lado / PASO_CM)) for lado in _medidas_suelo(calculada)
+    )
+    return min(columnas, len(COLUMNAS)), filas
+
+
+def _casilla(calculada, x, y):
+    ancho, fondo = _medidas_suelo(calculada) + TOLERANCIA_BORDE_CM
+    if not (-TOLERANCIA_BORDE_CM <= x <= ancho and -TOLERANCIA_BORDE_CM <= y <= fondo):
+        return FUERA
+    columna, fila = (
+        min(max(int(valor // PASO_CM), 0), total - 1)
+        for valor, total in zip((x, y), _tablero(calculada), strict=True)
+    )
+    return f"{COLUMNAS[columna]}{fila + 1}"
+
+
+def _ejes(calculada):
+    """Letras y números del borde con su caja en la vista."""
+    columnas, filas = _tablero(calculada)
+    centro = PASO_CM / 2
+    puntos = [(i * PASO_CM + centro, -SEPARACION_EJE_CM, 0) for i in range(columnas)]
+    puntos += [(-SEPARACION_EJE_CM, i * PASO_CM + centro, 0) for i in range(filas)]
+    textos = [*COLUMNAS[:columnas], *(str(i + 1) for i in range(filas))]
+    ejes = []
+    for indice, (x, y) in enumerate(_a_vista(calculada.a_pixel(np.array(puntos)))):
+        ancho, alto = _tamano_eje(textos[indice])
+        # Al fondo las filas distan menos que la altura del número: van al tresbolillo.
+        if indice >= columnas and (indice - columnas) % 2:
+            x -= _tamano_eje(str(filas))[0]
+        izquierda, arriba = int(x) - ancho // 2, int(y) - alto // 2
+        caja = (izquierda, arriba, izquierda + ancho, arriba + alto)
+        ejes.append((textos[indice], caja))
+    return tuple(ejes)
+
+
+def _tamano_eje(texto):
+    (ancho, alto), _ = cv2.getTextSize(texto, FUENTE, ESCALA_EJE, GROSOR_CARTEL)
+    return ancho + 2 * MARGEN_EJE, alto + 2 * MARGEN_EJE
+
+
+def _pintar_ejes(vista, ejes):
+    for texto, (x, y, derecha, abajo) in ejes:
+        cv2.rectangle(vista, (x, y), (derecha - 1, abajo - 1), NEGRO, cv2.FILLED)
+        origen = (x + MARGEN_EJE, abajo - MARGEN_EJE)
+        cv2.putText(
+            vista,
+            texto,
+            origen,
+            FUENTE,
+            ESCALA_EJE,
+            AMARILLO,
+            GROSOR_CARTEL,
+            cv2.LINE_AA,
+        )
+
+
 def _lineas_suelo(calculada):
-    ancho, fondo = np.max(list(calculada.centros.values()), axis=0)
+    ancho, fondo = _medidas_suelo(calculada)
     xs, ys = np.arange(0, ancho + 1, PASO_CM), np.arange(0, fondo + 1, PASO_CM)
     largo_x, largo_y = (
         np.linspace(0, limite, PUNTOS_POR_LINEA) for limite in (ancho, fondo)
@@ -147,60 +257,239 @@ def _a_vista(pixeles):
     return np.round(np.asarray(pixeles) * ESCALA_VISTA).astype(np.int32)
 
 
+def _base_robot(calculada, situado):
+    angulos = np.linspace(0, 2 * np.pi, PUNTOS_BASE, endpoint=False)
+    radio = DIAMETRO_BASE_CM / 2
+    suelo = np.c_[
+        situado.x + radio * np.cos(angulos),
+        situado.y + radio * np.sin(angulos),
+        np.zeros(PUNTOS_BASE),
+    ]
+    return _a_vista(calculada.a_pixel(suelo))
+
+
 def _pintar_marcador(vista, calculada, marcador):
     nombre, esquinas, altura, color = marcador
     situado = _desplazar(
         malla.postura(calculada, esquinas, altura), DESVIO_CENTRO_CM.get(nombre, 0.0)
     )
-    origen, punta = (
-        tuple(punto)
-        for punto in _a_vista(
+    posicion = _casilla(calculada, situado.x, situado.y)
+    if nombre == "robot":
+        contorno = _base_robot(calculada, situado)
+        frente = _a_vista(
             calculada.a_pixel(np.c_[_flecha(situado), np.full(2, altura)])
         )
-    )
-    cv2.arrowedLine(vista, origen, punta, color, GROSOR_FLECHA, cv2.LINE_AA)
-    texto = (
-        f"{nombre} x={situado.x:.0f} y={situado.y:.0f} cm, {situado.angulo:.0f} grados"
-    )
-    posicion = (origen[0] + SEPARACION_TEXTO, origen[1] - SEPARACION_TEXTO)
-    cv2.putText(
-        vista,
-        texto,
-        posicion,
-        cv2.FONT_HERSHEY_SIMPLEX,
-        TAMANO_TEXTO,
-        color,
-        GROSOR_TEXTO,
-        cv2.LINE_AA,
-    )
+        cv2.arrowedLine(
+            vista, tuple(frente[0]), tuple(frente[1]), color, GROSOR_FLECHA, cv2.LINE_AA
+        )
+        texto = f"ROBOT {posicion} {situado.angulo:.0f} grados"
+        limites = np.vstack((contorno, frente))
+    else:
+        contorno = _a_vista(esquinas)
+        texto = f"DEPOSITO {posicion}"
+        limites = contorno
+    cv2.polylines(vista, [contorno], True, color, GROSOR_CARTEL, cv2.LINE_AA)
+    x, y, ancho, alto = cv2.boundingRect(limites)
+    return texto, (x, y, x + ancho, y + alto), color
 
 
 def _pintar_vista(escena, imagen, vistos):
     vista = cv2.resize(
         imagen, None, fx=ESCALA_VISTA, fy=ESCALA_VISTA, interpolation=cv2.INTER_AREA
     )
+    if escena is None:
+        return vista, False, []
     cv2.polylines(vista, escena.lineas, False, AMARILLO, GROSOR_MALLA, cv2.LINE_AA)
+    _pintar_ejes(vista, escena.ejes)
     if not malla.vigente(escena.calculada, vistos):
-        fuente = cv2.FONT_HERSHEY_SIMPLEX
-        cv2.putText(
-            vista,
-            AVISO_TRIPODE,
-            POSICION_AVISO,
-            fuente,
-            TAMANO_TEXTO,
-            ROJO,
-            GROSOR_TEXTO,
-            cv2.LINE_AA,
-        )
-        return vista
+        return vista, False, []
+    rotulos = []
     for nombre, i, (lado, altura), color in escena.marcadores:
-        if i in vistos and malla.es_creible(
+        if i not in vistos or not malla.es_creible(
             escena.calculada, vistos[i], (lado, altura)
         ):
-            _pintar_marcador(
-                vista, escena.calculada, (nombre, vistos[i], altura, color)
-            )
-    return vista
+            continue
+        marcador = (nombre, vistos[i], altura, color)
+        rotulos.append(_pintar_marcador(vista, escena.calculada, marcador))
+    return vista, True, rotulos
+
+
+def _textos_piezas(piezas, calculada):
+    if calculada is None:
+        return [pieza.etiqueta for pieza in piezas]
+    centros = [
+        ((x + derecha) / 2, (y + abajo) / 2)
+        for x, y, derecha, abajo in (pieza.caja for pieza in piezas)
+    ]
+    posiciones = calculada.a_suelo(centros, ALTURA_PIEZA_CM / 2)
+    return [
+        f"{pieza.etiqueta} {_casilla(calculada, x, y)}"
+        for pieza, (x, y) in zip(piezas, posiciones, strict=True)
+    ]
+
+
+@lru_cache(maxsize=CACHE_MEDIDAS)
+def _tamano_cartel(texto):
+    (ancho, alto), base = cv2.getTextSize(texto, FUENTE, ESCALA_CARTEL, GROSOR_CARTEL)
+    return ancho + 2 * MARGEN_CARTEL, alto + base + 2 * MARGEN_CARTEL, base
+
+
+def _eje(inicio, fin, largo):
+    posiciones = {0: (inicio + fin - largo) // 2}
+    for paso in range(1, RADIO_ANILLOS + 1):
+        distancia = MARGEN_CARTEL + (paso - 1) * PASO_ANILLO
+        posiciones[-paso] = inicio - largo - distancia
+        posiciones[paso] = fin + distancia
+    return posiciones
+
+
+def _posiciones(caja, tamano, forma):
+    izquierda, arriba, derecha, abajo = caja
+    ancho, alto = tamano
+    limite_y, limite_x = forma[:2]
+    columnas = _eje(izquierda, derecha, ancho)
+    filas = _eje(arriba, abajo, alto)
+    emitidos = set()
+    for horizontal, vertical in ANILLOS:
+        x = max(0, min(columnas[horizontal], limite_x - ancho))
+        y = max(0, min(filas[vertical], limite_y - alto))
+        if (x, y) in emitidos:
+            continue
+        emitidos.add((x, y))
+        yield x, y, x + ancho, y + alto
+        if len(emitidos) >= MAXIMO_CANDIDATOS:
+            return
+
+
+def _libre(cartel, ocupados):
+    x, y, derecha, abajo = cartel
+    for izquierda, arriba, fin_x, fin_y in ocupados:
+        if izquierda < derecha and arriba < abajo and fin_x > x and fin_y > y:
+            return False
+    return True
+
+
+def _ubicar(opciones, cajas, reservados):
+    respaldo = None
+    for cartel in opciones:
+        if not _libre(cartel, reservados):
+            continue
+        if _libre(cartel, cajas):
+            return cartel
+        if respaldo is None:
+            respaldo = cartel
+    return respaldo
+
+
+def _hueco_global(tamano, forma, reservados):
+    ancho, alto = tamano
+    columnas = sorted({0, *(caja[2] for caja in reservados)})
+    filas = sorted({0, *(caja[3] for caja in reservados)})
+    for y, x in islice(product(filas, columnas), MAXIMO_CANDIDATOS):
+        cartel = x, y, x + ancho, y + alto
+        if (
+            cartel[2] <= forma[1]
+            and cartel[3] <= forma[0]
+            and _libre(cartel, reservados)
+        ):
+            return cartel
+    return None
+
+
+def _pintar_cartel(vista, texto, cartel):
+    x, y, derecha, abajo = cartel
+    cv2.rectangle(vista, (x, y), (derecha - 1, abajo - 1), NEGRO, cv2.FILLED)
+    origen = (x + MARGEN_CARTEL, abajo - MARGEN_CARTEL - _tamano_cartel(texto)[2])
+    cv2.putText(
+        vista, texto, origen, FUENTE, ESCALA_CARTEL, BLANCO, GROSOR_CARTEL, cv2.LINE_AA
+    )
+
+
+def _unir_cartel(vista, extremos, color):
+    caja, cartel = extremos
+    centro = tuple((a + b) // 2 for a, b in zip(caja[:2], caja[2:]))
+    fin = tuple(max(a, min(b, c)) for a, b, c in zip(cartel[:2], cartel[2:], centro))
+    inicio = tuple(max(a, min(b, c)) for a, b, c in zip(caja[:2], caja[2:], fin))
+    cv2.line(vista, inicio, fin, NEGRO, GROSOR_CONTORNO, cv2.LINE_AA)
+    cv2.line(vista, inicio, fin, color, GROSOR_CARTEL, cv2.LINE_AA)
+
+
+def _ajustar_rejilla(caja):
+    return tuple(round(valor / REJILLA_PX) * REJILLA_PX for valor in caja)
+
+
+def _ancla_cercana(caja, anteriores):
+    for ancla in anteriores:
+        if all(abs(a - b) <= TOLERANCIA_ANCLA_PX for a, b in zip(ancla, caja)):
+            anteriores.remove(ancla)
+            return ancla
+    return caja
+
+
+def _anclar_rotulos(rotulos, escena):
+    # Solo se estabiliza la colocación. Cajas y coordenadas proceden de la imagen actual.
+    anteriores = list(escena.anclas_piezas) if escena else []
+    anclados = [
+        (texto, _ancla_cercana(caja, anteriores), color)
+        for texto, caja, color in rotulos
+    ]
+    if escena:
+        escena.anclas_piezas = tuple(caja for _, caja, _ in anclados)
+    return sorted(anclados, key=lambda dato: (_ajustar_rejilla(dato[1]), dato[0]))
+
+
+def _pintar_piezas(vista, piezas, calculada):
+    rotulos = []
+    textos = _textos_piezas(piezas, calculada)
+    for pieza, texto in zip(piezas, textos, strict=True):
+        caja = tuple(map(int, _a_vista(pieza.caja)))
+        color = COLORES_PIEZAS.get(pieza.etiqueta.split()[-1], BLANCO)
+        cv2.rectangle(vista, caja[:2], caja[2:], color, GROSOR_CARTEL)
+        rotulos.append((texto, caja, color))
+    return rotulos
+
+
+def _reservar_avisos(avisos):
+    carteles = []
+    y = MARGEN_CARTEL
+    for aviso in avisos:
+        ancho, alto, _ = _tamano_cartel(aviso)
+        carteles.append((aviso, (0, y, ancho, y + alto), ROJO))
+        y += alto + MARGEN_CARTEL
+    return carteles
+
+
+def _pintar_carteles(vista, rotulos, reservas=Reservas()):
+    cajas = [_ajustar_rejilla(caja) for _, caja, _ in rotulos]
+    carteles = _reservar_avisos(reservas.avisos)
+    reservados = [cartel for _, cartel, _ in carteles]
+    reservados += [caja for _, caja in reservas.ejes]
+    for (texto, caja, color), ajustada in zip(rotulos, cajas, strict=True):
+        tamano = _tamano_cartel(texto)[:2]
+        opciones = _posiciones(ajustada, tamano, vista.shape)
+        cartel = _ubicar(opciones, cajas, reservados)
+        if cartel is None:
+            cartel = _hueco_global(tamano, vista.shape, reservados)
+        if cartel is None:
+            return _compactar_carteles(vista, rotulos, reservas.avisos)
+        reservados.append(cartel)
+        carteles.append((texto, cartel, color))
+        _unir_cartel(vista, (caja, cartel), color)
+    for texto, cartel, color in carteles:
+        _pintar_cartel(vista, texto, cartel)
+        x, y, _, abajo = cartel
+        vista[y:abajo, x : x + GROSOR_CARTEL] = color
+
+
+def _compactar_carteles(vista, rotulos, avisos):
+    x = y = 0
+    for texto in [*avisos, *(texto for texto, _, _ in rotulos)]:
+        ancho, alto, _ = _tamano_cartel(texto)
+        if x + ancho > vista.shape[1]:
+            x = 0
+            y += alto
+        _pintar_cartel(vista, texto, (x, y, x + ancho, y + alto))
+        x += ancho
 
 
 def _crear_manejador(ultima):
@@ -378,23 +667,39 @@ def construir_escena(calculada, altura_robot=ALTURA_ROBOT_CM):
         ("robot", malla.ID_ROBOT, (malla.LADO_ROBOT_CM, altura_robot), NARANJA),
         ("caja", malla.ID_CAJA, (malla.LADO_SUELO_CM, 0.0), AZUL),
     )
-    return Escena(calculada, lineas, marcadores)
+    return Escena(calculada, lineas, marcadores, ejes=_ejes(calculada))
 
 
 def preparar_escena(altura_robot):
     return construir_escena(malla.cargar(RUTA_MALLA), altura_robot)
 
 
-def vista_jpeg(escena, imagen, vistos=None):
+def zona_piezas(escena, imagen):
+    alto, ancho = imagen.shape[:2]
+    completa = (0, 0, ancho, alto)
     if escena is None:
-        vista = cv2.resize(
-            imagen, None, fx=ESCALA_VISTA, fy=ESCALA_VISTA, interpolation=cv2.INTER_AREA
-        )
-        return _codificar_jpeg(vista), False
-    detectados = malla.detectar(imagen) if vistos is None else vistos
-    vigente = malla.vigente(escena.calculada, detectados)
-    vista = _pintar_vista(escena, imagen, detectados)
-    return _codificar_jpeg(vista), bool(vigente)
+        return completa
+    puntos = np.concatenate(escena.lineas) / ESCALA_VISTA
+    izquierda, arriba = puntos.min(axis=0).astype(int) - MARGEN_ZONA
+    derecha, abajo = puntos.max(axis=0).astype(int) + MARGEN_ZONA
+    zona = interseccion(completa, (izquierda, arriba, derecha, abajo))
+    return zona if area(zona) else completa
+
+
+def vista_jpeg(escena, imagen, vistos=None, piezas=()):
+    if escena is not None and vistos is None:
+        vistos = malla.detectar(imagen)
+    vista, vigente, rotulos = _pintar_vista(escena, imagen, vistos)
+    avisos = [AVISO_TRIPODE] if escena is not None and not vigente else []
+    etiquetas = []
+    if isinstance(piezas, str):
+        avisos.append(piezas)
+    elif piezas:
+        etiquetas = _pintar_piezas(vista, piezas, escena.calculada if vigente else None)
+    rotulos.extend(_anclar_rotulos(etiquetas, escena))
+    ejes = escena.ejes if escena is not None else ()
+    _pintar_carteles(vista, rotulos, Reservas(tuple(avisos), ejes))
+    return _codificar_jpeg(vista), vigente
 
 
 # --- Punto de entrada ---

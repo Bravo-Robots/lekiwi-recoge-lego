@@ -13,6 +13,7 @@ import pytest
 import malla
 import malla_vista
 import tripode
+from detector_piezas import Deteccion
 from malla_test import _malla_real, _ver
 from tripode import ConflictoVideo, Tripode, TripodeNoDisponible
 
@@ -32,7 +33,24 @@ REINTENTO_PRUEBA_S = 10.0
 IMAGENES_VIDEO_RECALIBRACION = 8
 
 
+PIEZA = Deteccion("2x4 verde", 0.9, (100, 100, 140, 120))
+
+
 # --- Tipos ---
+
+
+class _DetectorFalso:
+    def __init__(self):
+        self.cargas = []
+        self.imagenes = []
+
+    def cargar(self, ruta):
+        self.cargas.append(threading.get_ident())
+        return self
+
+    def detectar(self, imagen, zona):
+        self.imagenes.append(imagen)
+        return [PIEZA]
 
 
 class _Camara:
@@ -62,6 +80,32 @@ def _esperar(condicion):
     while not condicion():
         assert time.monotonic() < limite
         time.sleep(SONDEO_S)
+
+
+@pytest.fixture(autouse=True)
+def detector_falso(monkeypatch):
+    detector = _DetectorFalso()
+    monkeypatch.setattr(tripode, "DetectorPiezas", detector.cargar)
+    return detector
+
+
+@pytest.fixture
+def detector_lento(detector_falso, monkeypatch):
+    ocupado = threading.Event()
+    continuar = threading.Event()
+
+    def detectar(imagen, zona):
+        detector_falso.imagenes.append(imagen)
+        ocupado.set()
+        continuar.wait(ESPERA_S)
+        continuar.clear()
+        return [PIEZA]
+
+    monkeypatch.setattr(detector_falso, "detectar", detectar)
+    try:
+        yield ocupado, continuar
+    finally:
+        continuar.set()
 
 
 @pytest.fixture
@@ -135,6 +179,15 @@ def test_vista_pintada_y_video_crudo(captura, camara, tmp_path):
     with pytest.raises(ValueError):
         captura.empezar_video("../", "entrenar")
     actual = captura.empezar_video(*ETIQUETAS)["actual"]
+    _esperar(lambda: captura._detector._piezas == [PIEZA])
+    _esperar(
+        lambda: (
+            cv2.imdecode(
+                np.frombuffer(captura.fotograma(), np.uint8), cv2.IMREAD_COLOR
+            )[100, 110, 1]
+            > 100
+        )
+    )
     assert actual["nombre"].endswith("_encendida_entrenar.avi")
     with pytest.raises(ConflictoVideo):
         captura.empezar_video(*ETIQUETAS)
@@ -676,3 +729,116 @@ def test_desconexion_cancela_trabajador_antes_de_rearrancar_sin_cerrar(
     finally:
         liberar_vieja.set()
         dispositivo.cerrar()
+
+
+def test_solo_mientras_se_mira_y_rearranque(captura, detector_falso, monkeypatch):
+    anterior = captura.estado()
+    _esperar(lambda: captura.estado() is not anterior)
+    assert not detector_falso.cargas
+    monkeypatch.setattr(tripode, "VIGENCIA_VISTA_S", 0.35)
+    captura.fotograma()
+    _esperar(lambda: captura._detector._piezas == [PIEZA])
+    hilo = captura._detector.hilo
+    assert detector_falso.cargas == [hilo.ident]
+    _esperar(lambda: not captura._detector._piezas)
+    cantidad = len(detector_falso.imagenes)
+    anterior = captura.estado()
+    _esperar(lambda: captura.estado() is not anterior)
+    assert len(detector_falso.imagenes) == cantidad
+    captura.cerrar()
+    assert not hilo.is_alive()
+    captura.arrancar()
+    _esperar(lambda: captura.estado()["disponible"])
+    captura.fotograma()
+    _esperar(lambda: len(detector_falso.imagenes) > cantidad)
+
+
+@pytest.mark.parametrize("fallo_carga", [True, False])
+def test_fallo_detector_una_vez_sin_perder_vista(captura, monkeypatch, fallo_carga):
+    intentos = []
+    avisos = []
+    pintar = malla_vista._pintar_cartel
+
+    def registrar(vista, texto, cartel):
+        avisos.append(texto)
+        pintar(vista, texto, cartel)
+
+    def fallar(*argumentos):
+        intentos.append(argumentos)
+        raise RuntimeError("fallo simulado")
+
+    monkeypatch.setattr(malla_vista, "_pintar_cartel", registrar)
+    if fallo_carga:
+        monkeypatch.setattr(tripode, "DetectorPiezas", fallar)
+    else:
+        monkeypatch.setattr(_DetectorFalso, "detectar", fallar)
+    captura.fotograma()
+    _esperar(lambda: avisos.count(tripode.AVISO_DETECTOR) >= 2)
+    assert len(intentos) == 1
+    assert captura.fotograma().startswith(b"\xff\xd8")
+    assert captura.estado()["disponible"]
+
+
+def test_ultima_imagen_y_descarte_al_recolocar(detector_falso, detector_lento):
+    parada = threading.Event()
+    detector = tripode._DetectorEnVivo(parada)
+    ocupado, continuar = detector_lento
+    imagenes = [np.full((40, 40, 3), valor, np.uint8) for valor in range(3)]
+    escena = malla_vista.construir_escena(_malla_real())
+    detector.hilo.start()
+    try:
+        detector.mirar()
+        detector.actualizar(imagenes[0], escena)
+        assert ocupado.wait(ESPERA_S)
+        ocupado.clear()
+        detector.actualizar(imagenes[1], escena)
+        detector.actualizar(imagenes[2], replace(escena))
+        continuar.set()
+        assert ocupado.wait(ESPERA_S)
+        assert detector_falso.imagenes[1] is imagenes[2]
+        assert not detector._piezas
+        continuar.set()
+        _esperar(lambda: detector._piezas == [PIEZA])
+    finally:
+        parada.set()
+        continuar.set()
+        detector.detener()
+        detector.hilo.join(ESPERA_S)
+
+
+def test_detector_lento_no_frena_captura_ni_cierre(
+    captura, monkeypatch, detector_lento
+):
+    ocupado, continuar = detector_lento
+    monkeypatch.setattr(tripode, "ESPERA_CIERRE_S", ESPERA_CIERRE_PRUEBA_S)
+    detector = captura._detector
+    captura.fotograma()
+    assert ocupado.wait(ESPERA_S)
+    captura.empezar_video(*ETIQUETAS)
+    _esperar(lambda: captura.estado()["actual"]["imagenes"] >= 3)
+    assert not detector._piezas
+    inicio = time.monotonic()
+    captura.cerrar()
+    assert time.monotonic() - inicio < LIMITE_CIERRE_PRUEBA_S
+    continuar.set()
+    _esperar(lambda: not detector.hilo.is_alive())
+    assert not detector._piezas
+
+
+def test_rearranque_espera_al_detector_anterior(captura, monkeypatch, detector_lento):
+    ocupado, continuar = detector_lento
+    monkeypatch.setattr(tripode, "ESPERA_CIERRE_S", ESPERA_CIERRE_PRUEBA_S)
+    anterior = captura._detector
+    captura.fotograma()
+    assert ocupado.wait(ESPERA_S)
+    captura.cerrar()
+    _esperar(lambda: not captura._hilo.is_alive())
+    captura.arrancar()
+    assert captura._detector is anterior
+    assert "YOLO anterior" in captura.estado()["error"]
+    assert not captura.estado()["disponible"]
+    continuar.set()
+    _esperar(lambda: not anterior.hilo.is_alive())
+    captura.arrancar()
+    _esperar(lambda: captura.estado()["disponible"])
+    assert captura._detector is not anterior

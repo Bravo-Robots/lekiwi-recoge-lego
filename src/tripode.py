@@ -18,10 +18,14 @@ import cv2
 
 import malla
 import malla_vista
+from detector_piezas import DetectorPiezas
 
 # --- Constantes ---
 
 CARPETA_VIDEOS = Path.home() / "lekiwi-datasets" / "yolo_piezas" / "videos"
+RUTA_MODELO = CARPETA_VIDEOS.parent / "pesos" / "piezas.torchscript"
+VIGENCIA_VISTA_S = 1.0
+AVISO_DETECTOR = "YOLO no disponible"
 LUCES = ("encendida", "apagada", "mezcla")
 USOS = ("entrenar", "validar")
 DURACION_MAXIMA_S = 180
@@ -173,6 +177,96 @@ def _cargar_escena_inicial():
         return malla_vista.preparar_escena(malla_vista.ALTURA_ROBOT_CM)
     except FileNotFoundError:
         return None
+
+
+@dataclass
+class _SesionDetector:
+    escena: malla_vista.Escena | None
+
+
+class _DetectorEnVivo:
+    def __init__(self, parada):
+        self._parada = parada
+        self._cambio = threading.Condition()
+        self._hasta = 0.0
+        self._pendiente = None
+        self._sesion = None
+        self._piezas = []
+        self._aviso = None
+        self.hilo = threading.Thread(
+            target=self._ejecutar, name="yolo-tripode", daemon=True
+        )
+
+    def _activo(self):
+        return not self._parada.is_set() and monotonic() < self._hasta
+
+    def _esperar_imagen(self, cargado):
+        with self._cambio:
+            self._cambio.wait_for(
+                lambda: self._pendiente is not None or self._parada.is_set()
+            )
+            if not self._activo():
+                self._pendiente = None
+                return None, None
+            imagen = self._pendiente
+            if cargado:
+                self._pendiente = None
+            return imagen, self._sesion
+
+    def _detectar(self):
+        detector = None
+        while not self._parada.is_set():
+            imagen, sesion = self._esperar_imagen(detector is not None)
+            if imagen is None:
+                continue
+            if detector is None:
+                detector = DetectorPiezas(RUTA_MODELO)
+                # Volver a tomar la última imagen tras cargar los pesos.
+                continue
+            zona = malla_vista.zona_piezas(sesion.escena, imagen)
+            piezas = detector.detectar(imagen, zona)
+            with self._cambio:
+                if self._activo() and sesion is self._sesion:
+                    self._piezas = piezas
+
+    def _ejecutar(self):
+        try:
+            self._detectar()
+        except Exception as error:  # noqa: BLE001
+            with self._cambio:
+                self._aviso = AVISO_DETECTOR
+                self._vaciar()
+            print(f"{AVISO_DETECTOR}: {error}", file=sys.stderr)
+
+    def _vaciar(self):
+        self._sesion = None
+        self._pendiente = None
+        self._piezas = []
+
+    def mirar(self):
+        with self._cambio:
+            if not self._activo():
+                self._vaciar()
+            self._hasta = monotonic() + VIGENCIA_VISTA_S
+
+    def actualizar(self, imagen, escena):
+        with self._cambio:
+            if not self._activo():
+                self._vaciar()
+                return []
+            if self._aviso:
+                return self._aviso
+            if self._sesion is None or escena is not self._sesion.escena:
+                self._sesion = _SesionDetector(escena)
+                self._piezas = []
+            self._pendiente = imagen
+            self._cambio.notify()
+            return self._piezas
+
+    def detener(self):
+        with self._cambio:
+            self._vaciar()
+            self._cambio.notify()
 
 
 class _GestorMalla:
@@ -367,6 +461,7 @@ class Tripode:
         self._bloqueo_video = threading.Lock()
         self._bloqueo_malla = threading.Lock()
         self._parada = threading.Event()
+        self._detector = None
         self._hilo = None
         self._gestor = None
         self._ordenes = deque()
@@ -432,7 +527,10 @@ class Tripode:
         if gestor.parada.is_set():
             return
         estado_malla = gestor.actualizar(vistos)
-        jpeg, _ = malla_vista.vista_jpeg(gestor.escena, imagen, vistos=vistos)
+        piezas = self._detector.actualizar(imagen, gestor.escena)
+        jpeg, _ = malla_vista.vista_jpeg(
+            gestor.escena, imagen, vistos=vistos, piezas=piezas
+        )
         with self._bloqueo_video:
             if not gestor.parada.is_set():
                 self._grabar_y_publicar(imagen, (jpeg, estado_malla))
@@ -472,6 +570,7 @@ class Tripode:
             mensaje = f"Trípode no disponible: {error}"
         finally:
             parada.set()
+            self._detector.detener()
         with self._bloqueo_video:
             self._cerrar_captura(mensaje)
 
@@ -505,23 +604,30 @@ class Tripode:
             self._ordenes.append((etiquetas, respuesta))
         return respuesta.result()
 
-    def arrancar(self):
-        if self._hilo and self._hilo.is_alive():
-            return
+    def _impedimento_arranque(self):
         if self._gestor is not None and self._gestor.trabajo_activo():
-            mensaje = (
+            return (
                 "No se puede arrancar: el guardado de la malla anterior sigue en curso."
             )
-            with self._bloqueo:
+        if self._detector is not None and self._detector.hilo.is_alive():
+            return "No se puede arrancar: el detector YOLO anterior sigue activo."
+        return None
+
+    def arrancar(self):
+        with self._bloqueo:
+            if self._hilo and self._hilo.is_alive():
+                return
+            if mensaje := self._impedimento_arranque():
                 self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
-            return
-        parada = threading.Event()
-        self._parada = parada
-        self._gestor = None
-        self._hilo = threading.Thread(
-            target=self._ejecutar, args=(parada,), name="tripode", daemon=True
-        )
-        self._hilo.start()
+                return
+            self._parada = threading.Event()
+            self._detector = _DetectorEnVivo(self._parada)
+            self._detector.hilo.start()
+            self._gestor = None
+            self._hilo = threading.Thread(
+                target=self._ejecutar, args=(self._parada,), name="tripode", daemon=True
+            )
+            self._hilo.start()
 
     def _esperar_cierre_malla(self, limite):
         gestor = self._gestor
@@ -541,8 +647,12 @@ class Tripode:
         if self._hilo is None:
             return
         limite = monotonic() + ESPERA_CIERRE_S
+        self._detector.detener()
         self._hilo.join(timeout=max(0.0, limite - monotonic()))
         self._esperar_cierre_malla(limite)
+        self._detector.hilo.join(timeout=max(0.0, limite - monotonic()))
+        if self._detector.hilo.is_alive():
+            print(f"YOLO no terminó en {ESPERA_CIERRE_S} s.", file=sys.stderr)
         if not self._hilo.is_alive():
             return
         mensaje = f"El hilo del trípode no terminó en {ESPERA_CIERRE_S} s."
@@ -557,6 +667,8 @@ class Tripode:
 
     def fotograma(self):
         with self._bloqueo:
+            if self._detector is not None:
+                self._detector.mirar()
             return self._jpeg
 
     def estado(self):
