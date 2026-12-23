@@ -207,7 +207,7 @@ def test_voz_panel_sin_resaltar_ni_botones_confirmacion() -> None:
             ruta === "/api/voz/estado"
               ? { disponible: false, motivo: "Falta instalar vosk." }
               : {},
-          ir: () => {},
+          plan: () => {},
           parar: () => {},
         });
         await Promise.resolve();
@@ -231,7 +231,7 @@ def test_globo_ayuda_se_abre_y_cierra() -> None:
         const contenedor = document.createElement("div");
         const controlador = montarVoz(contenedor, {
           enviar: async () => ({ disponible: true, motivo: "" }),
-          ir: () => {},
+          plan: () => {},
           parar: () => {},
         });
         await Promise.resolve();
@@ -261,101 +261,124 @@ def test_globo_ayuda_se_abre_y_cierra() -> None:
             "texto",
             {
                 "texto": "ve a G11",
-                "orden": {"accion": "ir", "destino": "G11"},
+                "orden": {
+                    "accion": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "G11"}],
+                    "resumen": "G11",
+                },
                 "origen": "reglas",
             },
-            ["ir:G11"],
+            [{"tipo": "plan", "pasos": [{"accion": "ir", "casilla": "G11"}]}],
             "→ G11",
         ),
         (
             "texto",
             {
-                "texto": "gira 90",
+                "texto": "ve a G11",
                 "orden": {
-                    "accion": "girar",
-                    "destino": "Girar 90° a la derecha",
-                    "grados": -90,
+                    "accion": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "G11"}],
+                    "resumen": "G11",
                 },
+                "motivo": "Sin IA: solo entiendo órdenes simples.",
                 "origen": "reglas",
             },
-            ["girar:-90"],
-            "→ Girar 90° a la derecha",
+            [{"tipo": "plan", "pasos": [{"accion": "ir", "casilla": "G11"}]}],
+            "→ G11 — Sin IA: solo entiendo órdenes simples.",
         ),
         (
             "texto",
-            {"texto": "para", "orden": {"accion": "parar", "destino": ""}},
-            ["parar"],
+            {
+                "texto": "muévete a H7 mientras giras a la derecha 90º",
+                "orden": {
+                    "accion": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                    "resumen": "H7 girando 90° a la derecha",
+                },
+                "origen": "reglas",
+            },
+            [
+                {
+                    "tipo": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                }
+            ],
+            "→ H7 girando 90° a la derecha",
+        ),
+        (
+            "texto",
+            {
+                "texto": "muévete a H7 mientras giras a la derecha 90º",
+                "orden": {
+                    "accion": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                    "resumen": "H7 girando 90° a la derecha",
+                },
+                "origen": "ia",
+            },
+            [
+                {
+                    "tipo": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                }
+            ],
+            "→ H7 girando 90° a la derecha (IA)",
+        ),
+        (
+            "texto",
+            {"texto": "para", "orden": {"accion": "parar"}},
+            [{"tipo": "parar"}],
             "→ Parando",
         ),
         (
             "texto",
-            {
-                "texto": "al rincón",
-                "orden": {"accion": "ir", "destino": "G11"},
-                "origen": "ia",
-            },
-            ["ir:G11"],
-            "→ G11 (IA)",
-        ),
-        (
-            "texto",
-            {
-                "texto": "media vuelta",
-                "orden": {
-                    "accion": "girar",
-                    "destino": "Girar 180° a la izquierda",
-                    "grados": 180,
-                },
-                "origen": "ia",
-            },
-            ["girar:180"],
-            "→ Girar 180° a la izquierda (IA)",
-        ),
-        (
-            "texto",
-            {
-                "texto": "quieto",
-                "orden": {"accion": "parar", "destino": ""},
-                "origen": "ia",
-            },
-            ["parar"],
+            {"texto": "quieto", "orden": {"accion": "parar"}, "origen": "ia"},
+            [{"tipo": "parar"}],
             "→ Parando (IA)",
         ),
         (
             "texto",
             {
-                "texto": "gira 0",
-                "orden": {"accion": "girar", "destino": "Girar 0°", "grados": 0},
+                "texto": "nada",
+                "orden": {"accion": "plan", "pasos": [], "resumen": ""},
                 "origen": "ia",
-                "motivo": "Grados fuera de rango.",
+                "motivo": "Plan vacío.",
             },
             [],
-            "Grados fuera de rango.",
+            "Plan vacío.",
         ),
         (
             "voz",
             {
                 "texto": "gato once",
-                "orden": {"accion": "ir", "destino": "G11"},
+                "orden": {
+                    "accion": "plan",
+                    "pasos": [{"accion": "ir", "casilla": "G11"}],
+                    "resumen": "G11",
+                },
                 "origen": "reglas",
             },
-            ["ir:G11"],
+            [{"tipo": "plan", "pasos": [{"accion": "ir", "casilla": "G11"}]}],
             "gato once → G11",
         ),
         (
             "voz",
             {
-                "texto": "al rincón",
-                "orden": {"accion": "ir", "destino": "G11"},
+                "texto": "ponte a noventa",
+                "orden": {
+                    "accion": "plan",
+                    "pasos": [{"accion": "orientar", "rumbo": 90}],
+                    "resumen": "Orientar a 90°",
+                },
                 "origen": "ia",
             },
-            ["ir:G11"],
-            "al rincón → G11 (IA)",
+            [{"tipo": "plan", "pasos": [{"accion": "orientar", "rumbo": 90}]}],
+            "ponte a noventa → Orientar a 90° (IA)",
         ),
         (
             "voz",
-            {"texto": "para", "orden": {"accion": "parar", "destino": ""}},
-            ["parar"],
+            {"texto": "para", "orden": {"accion": "parar"}},
+            [{"tipo": "parar"}],
             "para → Parando",
         ),
     ],
@@ -363,7 +386,7 @@ def test_globo_ayuda_se_abre_y_cierra() -> None:
 def test_ejecucion_directa_y_formato_mensaje(
     canal: str,
     respuesta: dict[str, Any],
-    accion_esperada: list[str],
+    accion_esperada: list[dict[str, Any]],
     mensaje_esperado: str,
 ) -> None:
     carga = json.dumps(respuesta, ensure_ascii=False)
@@ -392,9 +415,8 @@ def test_ejecucion_directa_y_formato_mensaje(
         const contenedor = document.createElement("div");
         controlador = montarVoz(contenedor, {{
           enviar: async (ruta) => ruta === "/api/voz/estado" ? {{ disponible: true }} : {carga},
-          ir: (destino) => {{ llamadas.push("ir:" + destino); controlador.limpiarPropuesta(); }},
-          girar: (grados) => {{ llamadas.push("girar:" + grados); controlador.limpiarPropuesta(); }},
-          parar: () => {{ llamadas.push("parar"); controlador.limpiarPropuesta(); }},
+          plan: (pasos) => {{ llamadas.push({{ tipo: "plan", pasos }}); controlador.limpiarPropuesta(); }},
+          parar: () => {{ llamadas.push({{ tipo: "parar" }}); controlador.limpiarPropuesta(); }},
         }});
         await Promise.resolve();
         await Promise.resolve();
@@ -406,16 +428,16 @@ def test_ejecucion_directa_y_formato_mensaje(
     )
 
 
-def test_opciones_ejecutan_directamente_y_se_invalidan_al_limpiar() -> None:
+def test_opciones_ejecutan_plan_directamente_y_se_invalidan_al_limpiar() -> None:
     _ejecutar_guion_node(
         """
-        const viajes = [];
+        const planes = [];
         const contenedor = document.createElement("div");
         const controlador = montarVoz(contenedor, {
           enviar: async (ruta) => ruta === "/api/voz/estado" ? { disponible: true } : {
             texto: "ge once", orden: null, opciones: ["G11", "B11"], motivo: "Elige una opción.",
           },
-          ir: (destino) => viajes.push(destino),
+          plan: (pasos) => planes.push(pasos),
           parar: () => {},
         });
         await Promise.resolve();
@@ -429,7 +451,7 @@ def test_opciones_ejecutan_directamente_y_se_invalidan_al_limpiar() -> None:
         const opcionG11 = buscarBoton(contenedor, "G11");
         controlador.limpiarPropuesta();
         opcionG11.click();
-        assert.deepStrictEqual(viajes, []);
+        assert.deepStrictEqual(planes, []);
 
         await buscarBoton(contenedor, "🎤 Hablar").click();
         simularAudio(0.2);
@@ -441,13 +463,13 @@ def test_opciones_ejecutan_directamente_y_se_invalidan_al_limpiar() -> None:
         opcionB11.click();
         opcionB11.click();
         const estadoTexto = recorrerNodos(contenedor).find((n) => n.getAttribute("role") === "status");
-        assert.deepStrictEqual(viajes, ["B11"]);
+        assert.deepStrictEqual(planes, [[{ accion: "ir", casilla: "B11" }]]);
         assert.strictEqual(estadoTexto.textContent, "ge once → B11");
         """
     )
 
 
-@pytest.mark.parametrize("orden_llegada", ["primero_para", "primero_ir"])
+@pytest.mark.parametrize("orden_llegada", ["primero_para", "primero_plan"])
 def test_orden_nueva_no_aborta_parada_anterior_con_abort_signal(
     orden_llegada: str,
 ) -> None:
@@ -468,11 +490,18 @@ def test_orden_nueva_no_aborta_parada_anterior_con_abort_signal(
                 }}
                 pendientes.push(() => resolve(
                   cuerpo.texto === "para"
-                    ? {{ texto: "para", orden: {{ accion: "parar", destino: "" }} }}
-                    : {{ texto: "ve a G11", orden: {{ accion: "ir", destino: "G11" }} }}
+                    ? {{ texto: "para", orden: {{ accion: "parar" }} }}
+                    : {{
+                        texto: "ve a G11",
+                        orden: {{
+                          accion: "plan",
+                          pasos: [{{ accion: "ir", casilla: "G11" }}],
+                          resumen: "G11",
+                        }},
+                      }}
                 ));
               }}),
-          ir: (destino) => eventos.push("ir:" + destino),
+          plan: (pasos) => eventos.push("plan:" + pasos[0].casilla),
           parar: () => eventos.push("parar"),
         }});
         await Promise.resolve();
@@ -505,27 +534,39 @@ def test_orden_nueva_no_aborta_parada_anterior_con_abort_signal(
     [
         (
             "sin conexión con la base",
-            {"accion": "ir", "destino": "G11"},
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "G11"}],
+                "resumen": "G11",
+            },
             [],
             "No puedo moverme: sin conexión con la base",
         ),
         (
             "viaje en curso",
-            {"accion": "girar", "destino": "Girar 90° a la derecha", "grados": -90},
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "girar", "grados": -90}],
+                "resumen": "Girar 90° a la derecha",
+            },
             [],
             "No puedo moverme: viaje en curso",
         ),
         (
             "sin conexión con la base",
-            {"accion": "parar", "destino": ""},
+            {"accion": "parar"},
             ["parar"],
             "→ Parando",
         ),
         (
             "",
-            {"accion": "girar", "destino": "Girar 90° a la derecha", "grados": -90},
-            ["girar:-90"],
-            "→ Girar 90° a la derecha",
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                "resumen": "H7 girando 90° a la derecha",
+            },
+            ["plan"],
+            "→ H7 girando 90° a la derecha",
         ),
     ],
 )
@@ -542,8 +583,7 @@ def test_motivo_bloqueo_impide_mover_y_no_bloquea_parar(
         const contenedor = document.createElement("div");
         montarVoz(contenedor, {{
           enviar: async (ruta) => ruta === "/api/voz/estado" ? {{ disponible: true }} : {carga},
-          ir: (destino) => llamadas.push("ir:" + destino),
-          girar: (grados) => llamadas.push("girar:" + grados),
+          plan: () => llamadas.push("plan"),
           parar: () => llamadas.push("parar"),
           motivoBloqueo: () => {json.dumps(bloqueo)},
         }});
@@ -585,8 +625,7 @@ def test_invalidacion_descarta_movimiento_y_permite_parar(
           enviar: (ruta) => ruta === "/api/voz/estado"
             ? Promise.resolve({{ disponible: true }})
             : new Promise((resolve) => pendientes.push(resolve)),
-          ir: (destino) => acciones.push("ir:" + destino),
-          girar: (grados) => acciones.push("girar:" + grados),
+          plan: () => acciones.push("plan"),
           parar: () => acciones.push("parar"),
           estaVisible: () => visible,
         }});
@@ -607,7 +646,11 @@ def test_invalidacion_descarta_movimiento_y_permite_parar(
         campo.value = "gira";
         buscarBoton(contenedor, "Enviar texto").click();
         activarEvento({json.dumps(evento_invalidacion)});
-        pendientes.shift()({{ texto: "gira", orden: {{ accion: "girar", grados: -90 }}, origen: "ia" }});
+        pendientes.shift()({{
+          texto: "gira",
+          orden: {{ accion: "plan", pasos: [{{ accion: "girar", grados: -90 }}], resumen: "Girar 90° a la derecha" }},
+          origen: "ia",
+        }});
         await Promise.resolve();
         await Promise.resolve();
         assert.deepStrictEqual(acciones, []);
@@ -619,7 +662,7 @@ def test_invalidacion_descarta_movimiento_y_permite_parar(
         campo.value = "para";
         buscarBoton(contenedor, "Enviar texto").click();
         activarEvento({json.dumps(evento_invalidacion)});
-        pendientes.shift()({{ texto: "para", orden: {{ accion: "parar", destino: "" }}, origen: "ia" }});
+        pendientes.shift()({{ texto: "para", orden: {{ accion: "parar" }}, origen: "ia" }});
         await Promise.resolve();
         await Promise.resolve();
         assert.deepStrictEqual(acciones, ["parar"]);
@@ -628,7 +671,7 @@ def test_invalidacion_descarta_movimiento_y_permite_parar(
 
 
 @pytest.mark.parametrize(
-    "interrupcion", ["limpiarPropuesta", "paraEscrita", "irEscrita"]
+    "interrupcion", ["limpiarPropuesta", "paraEscrita", "planEscrito"]
 )
 def test_interrupcion_durante_grabacion_descarta_audio(interrupcion: str) -> None:
     _ejecutar_guion_node(
@@ -641,15 +684,20 @@ def test_interrupcion_durante_grabacion_descarta_audio(interrupcion: str) -> Non
             if (ruta === "/api/voz/estado") return Promise.resolve({{ disponible: true }});
             envios.push(ruta);
             if (cuerpo && cuerpo.texto === "para") {{
-              return Promise.resolve({{ texto: "para", orden: {{ accion: "parar", destino: "" }} }});
+              return Promise.resolve({{ texto: "para", orden: {{ accion: "parar" }} }});
             }}
             if (cuerpo && cuerpo.texto === "ve a G11") {{
-              return Promise.resolve({{ texto: "ve a G11", orden: {{ accion: "ir", destino: "G11" }} }});
+              return Promise.resolve({{
+                texto: "ve a G11",
+                orden: {{ accion: "plan", pasos: [{{ accion: "ir", casilla: "G11" }}], resumen: "G11" }},
+              }});
             }}
-            return Promise.resolve({{ texto: "gira", orden: {{ accion: "girar", grados: -90 }} }});
+            return Promise.resolve({{
+              texto: "gira",
+              orden: {{ accion: "plan", pasos: [{{ accion: "girar", grados: -90 }}], resumen: "Girar 90° a la derecha" }},
+            }});
           }},
-          ir: (destino) => acciones.push("ir:" + destino),
-          girar: (grados) => acciones.push("girar:" + grados),
+          plan: (pasos) => acciones.push("plan:" + pasos[0].accion),
           parar: () => acciones.push("parar"),
         }});
         await Promise.resolve();
@@ -662,7 +710,7 @@ def test_interrupcion_durante_grabacion_descarta_audio(interrupcion: str) -> Non
           campo.value = "para";
           await buscarBoton(contenedor, "Enviar texto").click();
         }}
-        if ({json.dumps(interrupcion)} === "irEscrita") {{
+        if ({json.dumps(interrupcion)} === "planEscrito") {{
           campo.value = "ve a G11";
           await buscarBoton(contenedor, "Enviar texto").click();
         }}
@@ -671,7 +719,7 @@ def test_interrupcion_durante_grabacion_descarta_audio(interrupcion: str) -> Non
         await Promise.resolve();
         await Promise.resolve();
         assert.strictEqual(pistasDetenidas, 1);
-        assert.ok(!acciones.includes("girar:-90"));
+        assert.ok(!acciones.includes("plan:girar"));
         assert.ok(!envios.some((ruta) => ruta.startsWith("/api/voz/reconocer")));
         """
     )
@@ -680,8 +728,7 @@ def test_interrupcion_durante_grabacion_descarta_audio(interrupcion: str) -> Non
 def test_doble_clic_y_doble_enter_envian_una_sola_orden() -> None:
     _ejecutar_guion_node(
         """
-        const viajes = [];
-        const giros = [];
+        const planes = [];
         let envios = 0;
         const contenedor = document.createElement("div");
         montarVoz(contenedor, {
@@ -689,11 +736,16 @@ def test_doble_clic_y_doble_enter_envian_una_sola_orden() -> None:
             if (ruta === "/api/voz/estado") return { disponible: true };
             envios += 1;
             return cuerpo.texto === "ve a G11"
-              ? { texto: "ve a G11", orden: { accion: "ir", destino: "G11" } }
-              : { texto: "gira", orden: { accion: "girar", grados: -90 } };
+              ? {
+                  texto: "ve a G11",
+                  orden: { accion: "plan", pasos: [{ accion: "ir", casilla: "G11" }], resumen: "G11" },
+                }
+              : {
+                  texto: "gira",
+                  orden: { accion: "plan", pasos: [{ accion: "girar", grados: -90 }], resumen: "Girar 90° a la derecha" },
+                };
           },
-          ir: (destino) => viajes.push(destino),
-          girar: (grados) => giros.push(grados),
+          plan: (pasos) => planes.push(pasos),
           parar: () => {},
         });
         await Promise.resolve();
@@ -703,7 +755,7 @@ def test_doble_clic_y_doble_enter_envian_una_sola_orden() -> None:
         campo.value = "ve a G11";
         await Promise.all([botonEnviar.click(), botonEnviar.click()]);
         assert.strictEqual(envios, 1);
-        assert.deepStrictEqual(viajes, ["G11"]);
+        assert.deepStrictEqual(planes, [[{ accion: "ir", casilla: "G11" }]]);
         campo.value = "gira";
         const tecla = { key: "Enter", repeat: false, preventDefault() {}, stopPropagation() {} };
         await Promise.all([
@@ -712,7 +764,7 @@ def test_doble_clic_y_doble_enter_envian_una_sola_orden() -> None:
           campo.escuchas.keydown({ ...tecla, repeat: true }),
         ]);
         assert.strictEqual(envios, 2);
-        assert.deepStrictEqual(giros, [-90]);
+        assert.deepStrictEqual(planes[1], [{ accion: "girar", grados: -90 }]);
         """
     )
 
@@ -735,7 +787,7 @@ def test_carrera_microfono_y_limite_8s() -> None:
         const contenedor = document.createElement("div");
         const controlador = montarVoz(contenedor, {
           enviar: async (ruta) => ruta === "/api/voz/estado" ? { disponible: true } : {},
-          ir: () => {},
+          plan: () => {},
           parar: () => {},
         });
         await Promise.resolve();

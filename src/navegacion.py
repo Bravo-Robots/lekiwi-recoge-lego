@@ -58,6 +58,9 @@ FIN_CORRECCION_CM = (
     SEPARACION_MINIMA_CM + VELOCIDAD_BASE_CM_S * VELOCIDAD_MAXIMA * EDAD_MAXIMA_S
 )
 PROGRESO_GIRO_GRADOS = 5
+# Cerca de la media vuelta, el ruido cambia el signo del error.
+UMBRAL_SENTIDO_GRADOS = 150
+GIRO_FORZADO_GRADOS = 179
 LIMITE_ENTRADA_CM = 4
 LIMITE_HACIA_CAJA_CM = 5
 # El ArUco 4 puede caer en la raya entre dos casillas: valen las dos.
@@ -87,6 +90,26 @@ class _FinViaje(Exception):
     pass
 
 
+class _Completado(_FinViaje):
+    pass
+
+
+@dataclass(frozen=True)
+class _Colocacion:
+    """Punto y rumbo finales; sin rumbo conserva el que lleve."""
+
+    nombre: str
+    punto: tuple[float, float]
+    rumbo: float | None = None
+
+
+@dataclass(frozen=True)
+class _Llegada:
+    casilla: str
+    giro: float = 0
+    rumbo: float | None = None
+
+
 class _GiroRelativo:
     def __init__(self, grados):
         if (
@@ -96,6 +119,10 @@ class _GiroRelativo:
             raise ViajeRechazado(
                 f"El giro debe ser de {GIRO_MINIMO_GRADOS} a {GIRO_MAXIMO_GRADOS} grados enteros."
             )
+        self._preparar(grados, nombre_giro(grados))
+
+    def _preparar(self, grados, nombre):
+        self.nombre = nombre
         self.grados = grados
         self.pendiente = grados
         self.rumbos = deque([0.0], maxlen=LECTURAS_RUMBO)
@@ -118,6 +145,11 @@ class _GiroRelativo:
                 self.origen = self.rumbo_filtrado
             self.pendiente = self.grados - (self.rumbo_filtrado - self.origen)
         return True
+
+
+class _GiroHasta(_GiroRelativo):
+    def __init__(self, robot, rumbo, nombre):
+        self._preparar(_error_angular(robot, rumbo), nombre)
 
 
 @dataclass(frozen=True)
@@ -200,6 +232,13 @@ def _destino(lectura, casilla):
     if _distancia(lectura.caja, centro) <= ALCANCE_CASILLA_DEPOSITO_CM:
         return DEPOSITO
     return nombre
+
+
+def _centro(calculada, casilla):
+    try:
+        return malla_vista.centro_casilla(calculada, casilla)
+    except ValueError as error:
+        raise ViajeRechazado(str(error)) from error
 
 
 class _Deposito:
@@ -333,16 +372,19 @@ class _Ruta:
         self.validar_tramo(deposito.espera, entrada)
         return [*aproximacion, giro, entrada]
 
-    def planificar(self, robot, destino):
+    def planificar(self, robot, destino, rumbo=None):
         if destino == DEPOSITO:
             return self._al_deposito(robot)
-        try:
-            centro = malla_vista.centro_casilla(self.calculada, destino)
-        except ValueError as error:
-            raise ViajeRechazado(str(error)) from error
+        return self.hasta_punto(robot, _centro(self.calculada, destino), rumbo)
+
+    def hasta_punto(self, robot, centro, rumbo=None):
         salida = self._salida(robot)
         inicio = salida[0].centro if salida else self.inicio
-        return salida + self._hasta(inicio, _Tramo(MARCHA, centro, self.rumbo))
+        if rumbo is None:
+            return salida + self._hasta(inicio, _Tramo(MARCHA, centro, self.rumbo))
+        # Gira durante el recorrido y termina de colocarse al llegar.
+        marcha = self._hasta(inicio, _Tramo(MARCHA, centro, rumbo))
+        return [*salida, *marcha, _Tramo(GIRO, centro, rumbo)]
 
 
 def _motivo_perdida(lectura, ahora):
@@ -360,6 +402,7 @@ class _Viaje:
         _validar_salida(lectura, ahora)
         self.ruta = _Ruta(lectura)
         self.giro = objetivo if isinstance(objetivo, _GiroRelativo) else None
+        self.sentido = 0
         self._planificar(lectura, objetivo)
         self.cajas_giro = deque(maxlen=LECTURAS_LLEGADA)
         self.anterior = lectura.robot
@@ -377,18 +420,30 @@ class _Viaje:
                 raise ViajeRechazado(
                     "Demasiado cerca del ArUco 4. Al girar podría golpear la caja."
                 )
-            self.destino = nombre_giro(self.giro.grados)
+            self.destino = self.giro.nombre
             self.casilla = None
             rumbo = self.ruta.rumbo + self.giro.grados
             self.tramos = [_Tramo(GIRO, self.ruta.inicio, rumbo)]
             return
-        self.destino = _destino(lectura, objetivo)
+        if isinstance(objetivo, _Colocacion):
+            self.destino, self.casilla = objetivo.nombre, None
+            self.tramos = self.ruta.hasta_punto(
+                lectura.robot, objetivo.punto, objetivo.rumbo
+            )
+            return
+        self.destino = _destino(lectura, objetivo.casilla)
         self.casilla = (
             malla_vista.casilla_de_postura(lectura.calculada, lectura.caja)
             if self.destino == DEPOSITO
             else self.destino
         )
-        self.tramos = self.ruta.planificar(lectura.robot, self.destino)
+        rumbo = objetivo.rumbo
+        if objetivo.giro:
+            rumbo = self.ruta.rumbo + objetivo.giro
+            self.sentido = math.copysign(1, objetivo.giro)
+        if self.destino == DEPOSITO and rumbo is not None:
+            raise ViajeRechazado("En el depósito el robot siempre mira a la caja.")
+        self.tramos = self.ruta.planificar(lectura.robot, self.destino, rumbo)
 
     def _iniciar_tramo(self, ahora):
         self.tramo = self.tramos.pop(0)
@@ -411,7 +466,13 @@ class _Viaje:
     def _error_giro(self):
         if self.giro:
             return self.giro.pendiente
-        return _error_angular(self.anterior, self.tramo.rumbo)
+        return _error_angular(self.anterior, self._rumbo_tramo(self.anterior))
+
+    def _rumbo_tramo(self, robot):
+        error = _error_angular(robot, self.tramo.rumbo)
+        if self.sentido * error < -UMBRAL_SENTIDO_GRADOS:
+            return robot.angulo + self.sentido * GIRO_FORZADO_GRADOS
+        return self.tramo.rumbo
 
     def _error_pendiente(self):
         if self.tramo.nombre == GIRO:
@@ -511,12 +572,14 @@ class _Viaje:
             if abs(error) <= TOLERANCIA_GIRO_GRADOS:
                 return PARADA
             return 0.0, 0.0, _giro(error, self._marcha_tramo())
-        rumbo = self.tramo.rumbo
+        rumbo = self._rumbo_tramo(robot)
         if self.tramo.nombre == ENTRADA:
             caja = self.ruta.obstaculos[malla.ID_CAJA]
             if min(self.distancia, _distancia(robot, caja)) < FIN_CORRECCION_CM:
                 rumbo = robot.angulo
-        elif self.tramo.nombre == SALIDA or self.ruta.cerca_de_caja(robot):
+        elif self.tramo.nombre == SALIDA or self.ruta.cerca_de_caja(
+            robot, FIN_CORRECCION_CM
+        ):
             rumbo = robot.angulo
         destino = _Tramo(self.tramo.nombre, self.tramo.centro, rumbo)
         return calcular_orden(robot, destino, self._marcha_tramo())
@@ -529,7 +592,7 @@ class _Viaje:
         self.llegadas = self.llegadas + 1 if llegado else 0
         if self.llegadas >= LECTURAS_LLEGADA:
             if not self.tramos:
-                raise _FinViaje(
+                raise _Completado(
                     "Giro completado." if self.giro else "Destino alcanzado."
                 )
             self._iniciar_tramo(ahora)
@@ -587,6 +650,43 @@ class _Viaje:
         return self.orden
 
 
+class _Espera:
+    casilla = distancia = perdida = None
+
+    def __init__(self, segundos, ahora):
+        self.destino = f"Esperar {segundos} s"
+        self.tramo = _Tramo("esperando", (0, 0), 0)
+        self.fin = ahora + segundos
+
+    def actualizar(self, _lectura, ahora):
+        if ahora >= self.fin:
+            raise _Completado("Espera terminada.")
+        return PARADA
+
+
+def _rumbo_hacia(lectura, casilla):
+    destino = _destino(lectura, casilla)
+    centro = (
+        _punto(lectura.caja)
+        if destino == DEPOSITO
+        else _centro(lectura.calculada, destino)
+    )
+    if _distancia(lectura.robot, centro) <= RADIO_LLEGADA_CM:
+        raise ViajeRechazado(f"El robot ya está en {destino}: no puede mirar hacia él.")
+    return math.degrees(
+        math.atan2(centro[1] - lectura.robot.y, centro[0] - lectura.robot.x)
+    )
+
+
+def _desplazado(robot, avance, lateral):
+    angulo = math.radians(robot.angulo)
+    coseno, seno = math.cos(angulo), math.sin(angulo)
+    return (
+        robot.x + avance * coseno - lateral * seno,
+        robot.y + avance * seno + lateral * coseno,
+    )
+
+
 # --- API pública ---
 
 
@@ -623,9 +723,19 @@ class Navegacion:
         self._distancia = None
         self._mensaje = ""
         self._velocidad = VELOCIDAD_BASE_CM_S
+        self._pasos = deque()
+        self._total_pasos = 0
+        self._plan_movido = False
+        self._salida = None
+        self._inicio = None
+        self._ultimo_plan = None
 
     def _finalizar(self, mensaje):
         self._viaje = None
+        if self._total_pasos > 1 and self._pasos:
+            hechos = self._total_pasos - len(self._pasos)
+            mensaje = f"Paso {hechos} de {self._total_pasos}: {mensaje}"
+        self._pasos.clear()
         self._mensaje = mensaje
         try:
             self._motor.mover_base(*PARADA)
@@ -648,6 +758,12 @@ class Navegacion:
                     else viaje.tramo.nombre
                 )
                 return True
+        except _Completado as fin:
+            mensaje = str(fin)
+            with self._cerrojo:
+                if self._viaje is viaje and self._pasos:
+                    self._continuar(lectura)
+                    return False
         except _FinViaje as fin:
             mensaje = str(fin)
         except Exception as error:  # noqa: BLE001
@@ -667,7 +783,84 @@ class Navegacion:
             target=self._bucle, args=(viaje,), name="navegacion", daemon=True
         ).start()
 
-    def _iniciar(self, objetivo, version_malla=None):
+    def _continuar(self, lectura):
+        try:
+            self._motor.mover_base(*PARADA)
+            self._empezar_paso(lectura)
+        except Exception as error:  # noqa: BLE001
+            self._finalizar(f"Plan cancelado. {error}")
+
+    def _colocar_en(self, nombre, postura):
+        if postura is None:
+            raise ViajeRechazado(
+                "Todavía no hay una posición guardada a la que volver."
+            )
+        return _Colocacion(nombre, _punto(postura), postura.angulo)
+
+    def _objetivo(self, paso, lectura):
+        robot = lectura.robot
+        match paso["accion"]:
+            case "ir":
+                return _Llegada(
+                    paso["casilla"], paso.get("giro") or 0, paso.get("rumbo")
+                )
+            case "girar":
+                return _GiroRelativo(paso["grados"])
+            case "orientar":
+                nombre = f"Orientarse a {paso['rumbo']}°"
+                return _GiroHasta(robot, paso["rumbo"], nombre)
+            case "mirar":
+                rumbo = _rumbo_hacia(lectura, paso["casilla"])
+                return _GiroHasta(robot, rumbo, f"Mirar a {paso['casilla']}")
+            case "mover":
+                punto = _desplazado(robot, paso["avance_cm"], paso["lateral_cm"])
+                return _Colocacion("Desplazamiento", punto)
+            case "volver":
+                return self._colocar_en("Volver", self._salida)
+            case "inicio":
+                return self._colocar_en("Posición inicial", self._inicio)
+        raise ViajeRechazado(f"Acción desconocida: {paso['accion']}.")
+
+    def _crear_viaje(self, paso, lectura):
+        ahora = self._reloj()
+        if paso["accion"] == "esperar":
+            return _Espera(paso["segundos"], ahora)
+        _validar_salida(lectura, ahora)
+        self._inicio = self._inicio or lectura.robot
+        viaje = _Viaje(lectura, self._objetivo(paso, lectura), ahora)
+        if not self._plan_movido:
+            self._salida = lectura.robot
+            self._plan_movido = True
+        return viaje
+
+    def _aplicar_ajuste(self, paso, lectura):
+        if paso["accion"] == "velocidad":
+            self._fijar_velocidad(paso["cm_s"])
+        elif paso["accion"] == "guardar_inicio":
+            _validar_salida(lectura, self._reloj())
+            self._inicio = lectura.robot
+        else:
+            return False
+        return True
+
+    def _empezar_paso(self, lectura):
+        while self._pasos:
+            paso = self._pasos.popleft()
+            if self._aplicar_ajuste(paso, lectura):
+                continue
+            viaje = self._crear_viaje(paso, lectura)
+            self._motor.mover_base(*PARADA)
+            self._viaje = viaje
+            self._destino = viaje.destino
+            self._mensaje = viaje.tramo.nombre
+            self._distancia = viaje.distancia
+            self._lanzar(viaje)
+            return
+        self._destino = None
+        self._finalizar("Hecho.")
+
+    def ejecutar(self, pasos, version_malla=None):
+        """Hace los pasos en orden; si uno falla o se cancela, no sigue con los demás."""
         with self._cerrojo:
             if self._viaje is not None:
                 raise ViajeRechazado(
@@ -682,23 +875,27 @@ class Navegacion:
                 lectura is None or lectura.version_malla != version_malla
             ):
                 raise ViajeRechazado("Cambió la malla. Vuelve a elegir la casilla.")
-            viaje = _Viaje(lectura, objetivo, self._reloj())
-            self._motor.mover_base(*PARADA)
-            self._viaje = viaje
-            self._destino = viaje.destino
-            self._mensaje = viaje.tramo.nombre
-            self._distancia = viaje.distancia
+            self._pasos = deque(pasos)
+            self._total_pasos = len(pasos)
+            self._plan_movido = False
+            previo = self._velocidad, self._inicio, self._salida
             try:
-                self._lanzar(viaje)
+                self._empezar_paso(lectura)
+            except ViajeRechazado:
+                self._pasos.clear()
+                self._velocidad, self._inicio, self._salida = previo
+                raise
             except Exception as error:
+                self._velocidad, self._inicio, self._salida = previo
                 self._finalizar(f"No se pudo iniciar el viaje: {error}")
                 raise ViajeRechazado(self._mensaje) from error
+            self._ultimo_plan = list(pasos)
 
     def ir(self, casilla, version_malla=None):
-        self._iniciar(casilla, version_malla)
+        self.ejecutar([{"accion": "ir", "casilla": casilla}], version_malla)
 
     def girar(self, grados: int) -> None:
-        self._iniciar(_GiroRelativo(grados))
+        self.ejecutar([{"accion": "girar", "grados": grados}])
 
     def cancelar(self, mensaje="Viaje detenido por el operador."):
         with self._cerrojo:
@@ -716,14 +913,21 @@ class Navegacion:
             escala = marcha / max(1.0, math.hypot(avance, lateral))
             self._motor.mover_base(avance * escala, lateral * escala, giro * marcha)
 
-    def fijar_velocidad(self, centimetros_s: int) -> None:
+    def _fijar_velocidad(self, centimetros_s):
         if not VELOCIDAD_LENTA_CM_S <= centimetros_s <= VELOCIDAD_RAPIDA_CM_S:
             raise ViajeRechazado(
                 f"La velocidad debe ser de {VELOCIDAD_LENTA_CM_S} a "
                 f"{VELOCIDAD_RAPIDA_CM_S} cm/s."
             )
+        self._velocidad = centimetros_s
+
+    def fijar_velocidad(self, centimetros_s: int) -> None:
         with self._cerrojo:
-            self._velocidad = centimetros_s
+            self._fijar_velocidad(centimetros_s)
+
+    def ultimo_plan(self):
+        with self._cerrojo:
+            return self._ultimo_plan
 
     def estado(self):
         with self._cerrojo:
@@ -734,4 +938,6 @@ class Navegacion:
                 "distancia_cm": self._distancia,
                 "mensaje": self._mensaje,
                 "velocidad_maxima_cm_s": self._velocidad,
+                "paso": self._total_pasos - len(self._pasos) if self._viaje else 0,
+                "pasos": self._total_pasos if self._viaje else 0,
             }

@@ -24,8 +24,9 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from malla_vista import casillas_proyectadas, pixel_de_postura
+from malla_vista import casilla_de_postura, casillas_proyectadas, pixel_de_postura
 from navegacion import Navegacion, ViajeRechazado
+from plan_ordenes import validar_plan
 from tripode import (
     CARPETA_VIDEOS,
     LUCES,
@@ -72,6 +73,7 @@ TIMEOUT_CIERRE_SEGUNDOS = 3
 MAX_RETRASO_MOVIMIENTO_MS = 200.0
 MAX_ADELANTO_RELOJ_MS = 500.0
 LIMITE_VELOCIDAD_BASE = 1.0
+VUELTA_GRADOS = 360
 MAX_LONGITUD_LUGAR = 64
 
 CODIGO_WS_NO_AUTORIZADO = 4003
@@ -149,8 +151,8 @@ class ContextoServidor:
     def ir(self, casilla, version_malla=None):
         self._salir(partial(self.navegacion.ir, casilla, version_malla))
 
-    def girar(self, grados):
-        self._salir(partial(self.navegacion.girar, grados))
+    def ejecutar(self, pasos):
+        self._salir(partial(self.navegacion.ejecutar, pasos))
 
     def parar_viaje(self, mensaje="Viaje detenido por el operador."):
         self.version_base += 1
@@ -392,10 +394,8 @@ def _accion_ir(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
     return partial(contexto.ir, datos["casilla"], datos.get("version_malla"))
 
 
-def _accion_girar(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
-    if type(datos.get("grados")) is not int:
-        raise TypeError("Indica los grados del giro.")
-    return partial(contexto.girar, datos["grados"])
+def _accion_plan(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
+    return partial(contexto.ejecutar, validar_plan(datos.get("pasos")))
 
 
 async def _ruta_salida(
@@ -409,7 +409,7 @@ async def _ruta_salida(
     datos = await _leer_json_cuerpo(peticion)
     try:
         accion = preparar(contexto, datos or {})
-    except TypeError as fallo:
+    except (TypeError, ValueError) as fallo:
         return JSONResponse({"error": str(fallo)}, status_code=HTTP_PETICION_INVALIDA)
     if version != contexto.version_base:
         return JSONResponse({"error": "Salida cancelada."}, status_code=HTTP_CONFLICTO)
@@ -853,10 +853,26 @@ async def _servir_script_panel(
     )
 
 
-def _crear_interprete_ia() -> Callable[[str], dict[str, Any]] | None:
+def _situacion_robot(contexto: ContextoServidor) -> dict[str, Any]:
+    situacion = {
+        "casilla": None,
+        "rumbo": None,
+        "ultimo_plan": contexto.navegacion.ultimo_plan(),
+    }
+    # Sin postura la IA entiende igual las órdenes que no dependen de ella.
+    with suppress(Exception):
+        lectura = contexto.tripode.lectura_navegacion()
+        situacion["casilla"] = casilla_de_postura(lectura.calculada, lectura.robot)
+        situacion["rumbo"] = round(lectura.robot.angulo) % VUELTA_GRADOS
+    return situacion
+
+
+def _crear_interprete_ia(
+    contexto: ContextoServidor,
+) -> Callable[[str], dict[str, Any]] | None:
     try:
         from configuracion_ia import ArchivoConfiguracionCorruptoError, conexion_activa
-        from interprete_ia import interpretar_con_ia
+        from interprete_ia import ErrorInterprete, interpretar_con_ia
     except Exception:  # noqa: BLE001
         return None
 
@@ -864,14 +880,10 @@ def _crear_interprete_ia() -> Callable[[str], dict[str, Any]] | None:
         try:
             conexion = conexion_activa()
         except ArchivoConfiguracionCorruptoError as error:
-            return {"accion": "ninguna", "casilla": None, "motivo": str(error)}
+            raise ErrorInterprete(str(error)) from None
         if conexion is None:
-            return {
-                "accion": "ninguna",
-                "casilla": None,
-                "motivo": "No hay ninguna IA activa en Configuración.",
-            }
-        return interpretar_con_ia(conexion, texto)
+            raise ErrorInterprete("No hay ninguna IA activa en Configuración.")
+        return interpretar_con_ia(conexion, texto, _situacion_robot(contexto))
 
     return _interpretar
 
@@ -908,7 +920,8 @@ def _construir_rutas_opcionales(contexto: ContextoServidor) -> list[Route]:
         rutas.extend(
             construir_rutas_voz(
                 validador,
-                interpretar_con_ia=_crear_interprete_ia(),
+                interpretar_con_ia=_crear_interprete_ia(contexto),
+                en_movimiento=lambda: contexto.navegacion.estado()["activo"],
             )
         )
     return rutas
@@ -934,7 +947,7 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             )
             for ruta, preparar in (
                 ("/api/base/ir", _accion_ir),
-                ("/api/base/girar", _accion_girar),
+                ("/api/base/plan", _accion_plan),
             )
         ),
         _ruta_accion("/api/base/parar", contexto, contexto.parar_viaje),

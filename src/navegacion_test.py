@@ -1275,6 +1275,8 @@ def test_giro_sin_caja_junto_al_aruco_del_suelo_con_ruido_y_retardo(grados):
         "distancia_cm": None,
         "mensaje": navegacion.GIRO,
         "velocidad_maxima_cm_s": navegacion.VELOCIDAD_BASE_CM_S,
+        "paso": 1,
+        "pasos": 1,
     }
     assert control.estado() == estado
     while control.estado()["activo"]:
@@ -1283,7 +1285,9 @@ def test_giro_sin_caja_junto_al_aruco_del_suelo_con_ruido_y_retardo(grados):
         avance, lateral, giro = simulador.orden
         assert avance == lateral == 0
         assert giro * grados >= 0
-    assert control.estado() == dict(estado, activo=False, mensaje=GIRO_COMPLETADO)
+    assert control.estado() == dict(
+        estado, activo=False, mensaje=GIRO_COMPLETADO, paso=0, pasos=0
+    )
     assert simulador.orden == PARADA
     assert abs(simulador.robot.angulo - grados) <= navegacion.TOLERANCIA_GIRO_GRADOS
 
@@ -1594,7 +1598,7 @@ def test_rapida_baja_a_normal_al_pasar_junto_a_la_caja(distancia, limitada):
     lectura = LecturaNavegacion(
         0, MALLA, Postura(90, 70 + distancia, 0), Postura(90, 70, 90)
     )
-    viaje = navegacion._Viaje(lectura, "G11", 0)
+    viaje = navegacion._Viaje(lectura, navegacion._Llegada("G11"), 0)
     viaje.marcha = 1.5
     assert viaje.tramo.nombre != navegacion.SALIDA
     assert viaje._marcha_tramo() == (1 if limitada else 1.5)
@@ -1611,3 +1615,150 @@ def test_velocidad_manual_y_fuera_de_rango():
         with pytest.raises(ViajeRechazado):
             control.fijar_velocidad(velocidad)
     assert control.estado()["velocidad_maxima_cm_s"] == 15
+
+
+def _ejecutar(simulador, *pasos):
+    simulador.control.ejecutar(list(pasos))
+    mensajes = []
+    limite = simulador.reloj() + LIMITE_SIMULACION_S * len(pasos)
+    while simulador.control.estado()["activo"]:
+        assert simulador.reloj() < limite
+        mensajes.append(simulador.control.estado()["destino"])
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+    return simulador.control.estado()["mensaje"], list(dict.fromkeys(mensajes))
+
+
+def _comprobar_postura(simulador, punto, angulo, margen=1):
+    assert _distancia_real(simulador, punto) <= navegacion.RADIO_LLEGADA_CM + margen
+    error = math.remainder(simulador.robot.angulo - angulo, 360)
+    assert abs(error) <= navegacion.TOLERANCIA_GIRO_GRADOS + 2
+
+
+@pytest.mark.parametrize("rumbo", [0, 90, 180, 270])
+def test_orientar_es_absoluto(rumbo):
+    simulador = Simulador(Postura(65, 35, 30))
+    assert _ejecutar(simulador, {"accion": "orientar", "rumbo": rumbo})[0] == (
+        GIRO_COMPLETADO
+    )
+    _comprobar_postura(simulador, (65, 35), rumbo)
+
+
+@pytest.mark.parametrize("extra, angulo", [({"giro": -90}, 0), ({"rumbo": 180}, 180)])
+def test_ir_girando_llega_con_el_rumbo_pedido(extra, angulo):
+    simulador = Simulador(Postura(65, 35, 90))
+    _ejecutar(simulador, {"accion": "ir", "casilla": "H7", **extra})
+    _comprobar_postura(simulador, (75, 65), angulo)
+
+
+def test_plan_encadena_espera_y_vuelve():
+    simulador = Simulador(Postura(65, 35, 90))
+    inicio = simulador.reloj()
+    mensaje, destinos = _ejecutar(
+        simulador,
+        {"accion": "velocidad", "cm_s": 15},
+        {"accion": "ir", "casilla": "G8"},
+        {"accion": "girar", "grados": 90},
+        {"accion": "esperar", "segundos": 5},
+        {"accion": "volver"},
+    )
+    assert mensaje == "Destino alcanzado."
+    assert destinos == ["G8", "Girar 90° a la izquierda", "Esperar 5 s", "Volver"]
+    assert simulador.reloj() - inicio > 5
+    _comprobar_postura(simulador, (65, 35), 90)
+
+
+def test_volver_deshace_el_ultimo_plan_e_inicio_va_al_primero():
+    simulador = Simulador(Postura(65, 35, 90))
+    _ejecutar(simulador, {"accion": "ir", "casilla": "G6"})
+    _ejecutar(simulador, {"accion": "ir", "casilla": "G8"})
+    _ejecutar(simulador, {"accion": "volver"})
+    # Vuelve a donde paró de verdad, que ya estaba a unos 3 cm del centro.
+    _comprobar_postura(simulador, (65, 55), 90, margen=4)
+    _ejecutar(simulador, {"accion": "inicio"})
+    _comprobar_postura(simulador, (65, 35), 90)
+    _ejecutar(simulador, {"accion": "ir", "casilla": "G8"})
+    simulador.control.ejecutar([{"accion": "guardar_inicio"}])
+    assert not simulador.control.estado()["activo"]
+    _ejecutar(simulador, {"accion": "ir", "casilla": "G5"})
+    _ejecutar(simulador, {"accion": "inicio"})
+    _comprobar_postura(simulador, (65, 75), 90, margen=4)
+
+
+@pytest.mark.parametrize(
+    "avance, lateral, punto", [(20, 0, (65, 55)), (-10, 0, (65, 25)), (0, 20, (45, 35))]
+)
+def test_mover_es_respecto_al_robot(avance, lateral, punto):
+    simulador = Simulador(Postura(65, 35, 90))
+    _ejecutar(
+        simulador, {"accion": "mover", "avance_cm": avance, "lateral_cm": lateral}
+    )
+    _comprobar_postura(simulador, punto, 90)
+
+
+def test_mirar_a_una_casilla():
+    simulador = Simulador(Postura(65, 35, 90))
+    _ejecutar(simulador, {"accion": "mirar", "casilla": "K4"})
+    _comprobar_postura(simulador, (65, 35), 0)
+
+
+def test_cancelar_borra_los_pasos_que_faltan():
+    simulador = Simulador(Postura(65, 35, 90))
+    control = simulador.control
+    control.ejecutar([{"accion": "ir", "casilla": "G8"}, {"accion": "volver"}])
+    assert (control.estado()["paso"], control.estado()["pasos"]) == (1, 2)
+    simulador.avanzar(1)
+    control.cancelar()
+    assert not control.estado()["activo"]
+    assert simulador.orden == PARADA
+    assert not control._pasos
+
+
+def test_un_paso_imposible_detiene_el_plan():
+    simulador = Simulador(Postura(65, 35, 90))
+    mensaje, _ = _ejecutar(
+        simulador,
+        {"accion": "ir", "casilla": "G5"},
+        {"accion": "mover", "avance_cm": -100, "lateral_cm": 0},
+        {"accion": "ir", "casilla": "G8"},
+    )
+    assert "sale de la malla" in mensaje
+    assert mensaje.startswith("Paso 2 de 3")
+    assert not simulador.control._pasos
+    with pytest.raises(ViajeRechazado):
+        simulador.control.ejecutar([{"accion": "bailar"}])
+    assert not simulador.control.estado()["activo"]
+
+
+@pytest.mark.parametrize("giro", [-180, 180])
+@pytest.mark.parametrize("desvio", [-2, 2])
+def test_ir_con_media_vuelta_respeta_el_sentido(giro, desvio):
+    simulador = Simulador(Postura(65, 35, 90))
+    simulador.control.ejecutar([{"accion": "ir", "casilla": "G8", "giro": giro}])
+    simulador.robot = Postura(65, 35, 90 + desvio)
+    ordenes = []
+    while simulador.control.estado()["activo"]:
+        ordenes.append(simulador.orden[2])
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+    primero = next(orden for orden in ordenes if orden)
+    assert primero * giro > 0
+    _comprobar_postura(simulador, (65, 75), 90 + giro)
+
+
+def test_no_gira_en_marcha_junto_a_la_caja():
+    lectura = LecturaNavegacion(0, MALLA, Postura(65, 35, 90), Postura(119, 69, 88))
+    viaje = navegacion._Viaje(lectura, navegacion._Llegada("G8", giro=-90), 0)
+    centro = viaje.ruta.deposito.centro
+    cerca = Postura(centro[0] - navegacion.FIN_CORRECCION_CM + 0.5, centro[1], 90)
+    lejos = Postura(centro[0] - navegacion.FIN_CORRECCION_CM - 0.5, centro[1], 90)
+    assert viaje._orden_tramo(cerca)[2] == 0
+    assert viaje._orden_tramo(lejos)[2] < 0
+
+
+def test_un_plan_rechazado_no_deja_cambios():
+    simulador = Simulador(Postura(65, 35, 90))
+    with pytest.raises(ViajeRechazado):
+        simulador.control.ejecutar(
+            [{"accion": "velocidad", "cm_s": 15}, {"accion": "ir", "casilla": "Z99"}]
+        )
+    assert simulador.control.estado()["velocidad_maxima_cm_s"] == 10
+    assert simulador.control._inicio is None

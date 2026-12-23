@@ -1158,7 +1158,7 @@
     const RUTA_YOLO_GRABAR = "/api/yolo/grabar";
     const RUTA_YOLO_PARAR = "/api/yolo/parar";
     const RUTA_IR = "/api/base/ir";
-    const RUTA_GIRAR = "/api/base/girar";
+    const RUTA_PLAN = "/api/base/plan";
     const RUTA_VELOCIDAD = "/api/base/velocidad";
     const MARCHAS_CM_S = [[5, "Lenta"], [10, "Normal"], [15, "Rápida"]];
     const DEPOSITO = "Depósito";
@@ -2284,6 +2284,7 @@
       const partes = viaje?.destino === DEPOSITO
         ? [viaje.destino, viaje.mensaje, distancia]
         : [viaje?.destino, distancia, viaje?.mensaje];
+      if (viaje?.pasos > 1) partes.unshift("Paso " + viaje.paso + " de " + viaje.pasos);
       elementos.estadoViaje.textContent = partes.filter(Boolean).join(" · ");
       llamarModuloOpcional({ seguirRobot }, "seguirRobot");
       pintarVelocidad();
@@ -2363,8 +2364,8 @@
       return iniciarSalida(RUTA_IR, { casilla, version_malla: versionMalla });
     }
 
-    function girarBase(grados) {
-      return iniciarSalida(RUTA_GIRAR, { grados });
+    function ejecutarPlan(pasos) {
+      return iniciarSalida(RUTA_PLAN, { pasos });
     }
 
     async function iniciarSalida(ruta, cuerpo) {
@@ -2382,7 +2383,7 @@
         llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
         const respuesta = await promesaSalida;
         if (!respuesta || sesion !== aplicacion.idSesionControl) return;
-        aplicacion.navegacion = { ...aplicacion.navegacion, activo: true, destino: cuerpo.casilla || "Giro", mensaje: "Salida aceptada." };
+        aplicacion.navegacion = { ...aplicacion.navegacion, activo: true, destino: cuerpo.casilla || "Orden", mensaje: "Salida aceptada." };
         // Parar puede haber llegado al servidor antes que la salida.
         if (salida.cancelada || document.hidden) pararViaje();
       } catch {
@@ -2397,7 +2398,7 @@
     }
 
     async function enviarOrdenYolo(ruta, cuerpo, sesionLocal) {
-      const esBase = [RUTA_IR, RUTA_GIRAR, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE].includes(ruta);
+      const esBase = [RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE].includes(ruta);
       const mostrarError = esBase ? mostrarErrorViaje : mostrarErrorYolo;
       const respuesta = await fetch(ruta, {
         method: "POST",
@@ -3215,8 +3216,7 @@
           aplicacion.panelVoz = window.montarVoz(elementos.contenedorVoz, {
             enviar: enviarPanelAuxiliar,
             motivoBloqueo: motivoBloqueoIr,
-            ir: (destino) => irACasilla(destino),
-            girar: (grados) => girarBase(grados),
+            plan: (pasos) => ejecutarPlan(pasos),
             parar: () => pararViaje(),
             estaVisible: () => aplicacion.pestanaActiva === PESTANA_ORDENES && !document.hidden,
           });

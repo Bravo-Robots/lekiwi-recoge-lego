@@ -45,13 +45,14 @@ from grabacion_servidor import (
     ContextoServidor,
     PuertoOcupadoError,
     SesionControl,
-    _accion_girar,
     _accion_ir,
+    _accion_plan,
     _enviar_geometria,
     _estado_navegacion,
     _mantener_sesion,
     _ruta_empezar,
     _ruta_salida,
+    _situacion_robot,
     arrancar_servidor,
     crear_aplicacion,
 )
@@ -65,7 +66,8 @@ from tripode import LecturaNavegacion, Tripode
 RUTA_GRABAR = "/api/yolo/grabar"
 RUTA_PARAR = "/api/yolo/parar"
 RUTA_IR = "/api/base/ir"
-RUTA_GIRAR = "/api/base/girar"
+RUTA_PLAN = "/api/base/plan"
+GIRO = {"accion": "girar", "grados": -90}
 RUTA_VELOCIDAD = "/api/base/velocidad"
 RUTA_PARAR_VIAJE = "/api/base/parar"
 CASILLA = {"casilla": "g11"}
@@ -330,10 +332,10 @@ class NavegacionTest(unittest.TestCase):
 
     def test_sin_token_y_cabeceras_invalidas(self):
         with _panel_yolo(self.tripode) as (cliente, _):
-            for ruta in (RUTA_IR, RUTA_GIRAR, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE):
+            for ruta in (RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE):
                 self._verificar_cabeceras(cliente, ruta)
             del cliente.headers[CABECERA_TOKEN]
-            for ruta in (RUTA_IR, RUTA_GIRAR, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE):
+            for ruta in (RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE):
                 self.assertEqual(
                     cliente.post(ruta, json=CASILLA).status_code, HTTP_PROHIBIDO
                 )
@@ -376,21 +378,27 @@ class NavegacionTest(unittest.TestCase):
                 self.assertEqual(respuesta.status_code, esperado)
             self.assertEqual(navegacion.estado()["velocidad_maxima_cm_s"], 12)
 
+    def test_la_ia_recibe_la_situacion_del_robot(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            contexto = cliente.app.state.contexto
+            self.assertEqual(
+                _situacion_robot(contexto),
+                {"casilla": "G7", "rumbo": 0, "ultimo_plan": None},
+            )
+            self.tripode.lectura_navegacion.side_effect = RuntimeError
+            self.assertIsNone(_situacion_robot(contexto)["casilla"])
+
     def test_girar_y_parar(self):
         with _panel_yolo(self.tripode) as (cliente, _):
-            for grados in (None, "90", 90.5, True):
-                respuesta = cliente.post(RUTA_GIRAR, json={"grados": grados})
+            for pasos in (None, [], [{"accion": "girar", "grados": 270}], [GIRO] * 11):
+                respuesta = cliente.post(RUTA_PLAN, json={"pasos": pasos})
                 self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
-            orden = {"grados": -90}
+            orden = {"pasos": [GIRO, {"accion": "volver"}]}
             self.assertEqual(
-                cliente.post(RUTA_GIRAR, json=orden).status_code, HTTP_CONFLICTO
+                cliente.post(RUTA_PLAN, json=orden).status_code, HTTP_CONFLICTO
             )
             self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
-            self.assertEqual(
-                cliente.post(RUTA_GIRAR, json={"grados": 270}).status_code,
-                HTTP_CONFLICTO,
-            )
-            self.assertEqual(cliente.post(RUTA_GIRAR, json=orden).status_code, HTTP_OK)
+            self.assertEqual(cliente.post(RUTA_PLAN, json=orden).status_code, HTTP_OK)
             contexto = cliente.app.state.contexto
             self.assertEqual(
                 contexto.navegacion.estado()["destino"], "Girar 90° a la derecha"
@@ -574,7 +582,10 @@ class NavegacionTest(unittest.TestCase):
             self.assertEqual(contexto.motor.movimientos[-1], PARADA)
 
     def test_parar_invalida_una_salida_aun_leyendo_el_cuerpo(self):
-        for preparar, orden in ((_accion_ir, CASILLA), (_accion_girar, {"grados": 90})):
+        for preparar, orden in (
+            (_accion_ir, CASILLA),
+            (_accion_plan, {"pasos": [GIRO]}),
+        ):
             with self.subTest(orden=orden):
                 self._verificar_parada_leyendo_cuerpo(preparar, orden)
 

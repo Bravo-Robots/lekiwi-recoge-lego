@@ -752,8 +752,8 @@ def test_autodeteccion_ignora_html_y_el_interprete_usa_ruta_encontrada(
         assert guardado.status_code == 200
         activa = conexion_activa(ruta)
         assert activa is not None
-        orden = interpretar_con_ia(activa, "ve a G once")
-        assert orden == {"accion": "ir", "casilla": "G11", "motivo": ""}
+        orden = interpretar_con_ia(activa, "ve a G once", None)
+        assert orden["pasos"] == [{"accion": "ir", "casilla": "G11"}]
         assert registro[-1]["metodo"] == "POST"
         assert registro[-1]["ruta"] == "/api/v1/chat/completions"
     finally:

@@ -1,38 +1,45 @@
-"""Pruebas del intérprete contra un servidor falso en este equipo."""
+"""Pruebas del intérprete de IA contra un servidor falso en este equipo."""
+
+from __future__ import annotations
 
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
 
 import pytest
 
 import interprete_ia
-from interprete_ia import ErrorInterprete, interpretar_con_ia
+from interprete_ia import INSTRUCCIONES, ErrorInterprete, interpretar_con_ia
 
 # --- Constantes ---
 
 CLAVE = "clave-de-prueba"
-IR_G11 = '{"accion": "ir", "casilla": "g11", "motivo": ""}'
+PLAN_G11 = '{"pasos": [{"accion": "ir", "casilla": "g11"}], "motivo": ""}'
 
 
 # --- Tipos ---
 
 
 class _Atencion(BaseHTTPRequestHandler):
-    def do_POST(self):
+    def do_POST(self) -> None:
         servidor = self.server
         cuerpo = self.rfile.read(int(self.headers["Content-Length"]))
-        servidor.recibido = self.path, dict(self.headers), json.loads(cuerpo)
-        self.send_response(servidor.codigo)
-        if servidor.codigo == 302:
+        recibido = (self.path, dict(self.headers), json.loads(cuerpo))
+        servidor.recibidos.append(recibido)
+        servidor.recibido = recibido
+        codigo = servidor.codigos.pop(0) if servidor.codigos else servidor.codigo
+        self.send_response(codigo)
+        if codigo == 302:
             self.send_header("Location", "/otra")
         self.end_headers()
-        for trozo in servidor.trozos or [servidor.cuerpo]:
-            self.wfile.write(trozo)
-            time.sleep(servidor.pausa)
+        if codigo == 200:
+            for trozo in servidor.trozos or [servidor.cuerpo]:
+                self.wfile.write(trozo)
+                time.sleep(servidor.pausa)
 
-    def log_message(self, *_):
+    def log_message(self, *_: Any) -> None:
         pass
 
 
@@ -42,8 +49,9 @@ class _Atencion(BaseHTTPRequestHandler):
 @pytest.fixture
 def servidor():
     falso = HTTPServer(("127.0.0.1", 0), _Atencion)
-    falso.codigo, falso.recibido = 200, None
-    falso.trozos, falso.pausa = None, 0
+    falso.codigo, falso.codigos = 200, []
+    falso.recibido, falso.recibidos = None, []
+    falso.trozos, falso.pausa, falso.cuerpo = None, 0, b""
     hilo = threading.Thread(target=falso.serve_forever, daemon=True)
     hilo.start()
     yield falso
@@ -52,12 +60,12 @@ def servidor():
     hilo.join()
 
 
-def _conexion(servidor):
+def _conexion(servidor: Any) -> dict[str, str]:
     direccion = f"http://127.0.0.1:{servidor.server_port}/v1"
     return {"direccion": direccion, "clave": CLAVE, "modelo": "modelo"}
 
 
-def _responder(servidor, contenido):
+def _responder(servidor: Any, contenido: Any) -> None:
     respuesta = {"choices": [{"message": {"content": contenido}}]}
     servidor.cuerpo = json.dumps(respuesta).encode()
 
@@ -65,148 +73,321 @@ def _responder(servidor, contenido):
 # --- Pruebas ---
 
 
-def test_envia_la_frase_y_devuelve_la_casilla(servidor):
-    _responder(servidor, IR_G11)
-    orden = interpretar_con_ia(_conexion(servidor), "llévalo a la ge once")
-    assert orden == {"accion": "ir", "casilla": "G11", "motivo": ""}
+def test_prompt_incluye_alfabeto_fonetico_y_criterio_deduccion() -> None:
+    assert "gato once" in INSTRUCCIONES
+    assert "10 cm" in INSTRUCCIONES
+    assert "15°" in INSTRUCCIONES
+    assert "ultimo_plan" in INSTRUCCIONES
+
+
+def test_envia_temperatura_cero_y_json_object(servidor) -> None:
+    _responder(servidor, PLAN_G11)
+    resultado = interpretar_con_ia(_conexion(servidor), "llévalo a la ge once")
+    assert resultado == {
+        "accion": "plan",
+        "pasos": [{"accion": "ir", "casilla": "G11"}],
+        "motivo": "",
+    }
     ruta, cabeceras, cuerpo = servidor.recibido
     assert ruta == "/v1/chat/completions"
     assert cabeceras["Authorization"] == f"Bearer {CLAVE}"
     assert cuerpo["model"] == "modelo"
+    assert cuerpo["temperature"] == 0
+    assert cuerpo["response_format"] == {"type": "json_object"}
     assert "llévalo a la ge once" in cuerpo["messages"][1]["content"]
 
 
-@pytest.mark.parametrize(
-    "contenido, accion, casilla",
-    [
-        ('{"accion": "deposito", "casilla": null}', "deposito", None),
-        (
-            '{"accion": "deposito", "casilla": "", "grados": 0, "sentido": ""}',
-            "deposito",
-            None,
-        ),
-        (
-            '{"accion": "deposito", "motivo": "El usuario pide ir al depósito"}',
-            "deposito",
-            None,
-        ),
-        (
-            '{"accion": "parar", "casilla": "", "grados": 0, "sentido": ""}',
-            "parar",
-            None,
-        ),
-        (
-            '{"accion": "ir", "casilla": "G11", "grados": 0, "sentido": "", "motivo": "Ir a G11"}',
-            "ir",
-            "G11",
-        ),
-        (f'<think>{{"accion": "parar"}}</think>```json\n{IR_G11}\n```', "ir", "G11"),
-        ('{"accion": "deposito", "casilla": "L7"}', "ninguna", None),
-        ('{"accion": "deposito", "casilla": "G11"}', "ninguna", None),
-        ('{"accion": "parar", "casilla": "G11"}', "ninguna", None),
-        ('{"accion": "ir", "casilla": null}', "ninguna", None),
-        ('{"accion": "ir", "casilla": "G0"}', "ninguna", None),
-        ('{"accion": "ir", "casilla": "G11 y H3"}', "ninguna", None),
-        ('{"accion": "ir", "casilla": 11}', "ninguna", None),
-        ('[{"accion": "ir", "casilla": "G11"}]', "ninguna", None),
-        (
-            '{"accion": "ninguna", "ejemplo": {"accion": "ir", "casilla": "G11"}',
-            "ninguna",
-            None,
-        ),
-        (
-            '{"accion": "ninguna", "accion": "girar", "grados": 90, "sentido": "derecha"}',
-            "ninguna",
-            None,
-        ),
-        (f'{IR_G11} {{"accion": "parar"}}', "ninguna", None),
-        ('{"accion": ["ir"], "casilla": "G11"}', "ninguna", None),
-        ('{"accion": "volar"}', "ninguna", None),
-        ("Claro, voy a G11", "ninguna", None),
-        (f"<think>{IR_G11}</think>No debo moverlo.", "ninguna", None),
-        (f"<think>Quizá {IR_G11}", "ninguna", None),
-        (None, "ninguna", None),
-    ],
-)
-def test_solo_acepta_ordenes_validas(servidor, contenido, accion, casilla):
-    _responder(servidor, contenido)
-    orden = interpretar_con_ia(_conexion(servidor), "frase")
-    assert (orden["accion"], orden["casilla"]) == (accion, casilla)
-    assert "grados" not in orden
-    assert bool(orden["motivo"]) == (accion == "ninguna")
+def test_envia_contexto_del_robot_cuando_se_proporciona(servidor) -> None:
+    _responder(servidor, PLAN_G11)
+    contexto = {
+        "casilla": "J8",
+        "rumbo": 90,
+        "ultimo_plan": [{"accion": "mover", "avance_cm": 20, "lateral_cm": 0}],
+    }
+    resultado = interpretar_con_ia(_conexion(servidor), "un poco más", contexto)
+    assert resultado["accion"] == "plan"
+    _, _, cuerpo = servidor.recibido
+    enviado = json.loads(cuerpo["messages"][1]["content"])
+    assert enviado == {"frase": "un poco más", "contexto": contexto}
 
 
-@pytest.mark.parametrize(
-    "contenido, grados",
-    [
-        ('{"accion": "girar", "sentido": "derecha", "grados": 90, "motivo": ""}', -90),
-        ('{"accion": "girar", "sentido": "izquierda", "grados": 45}', 45),
-        ('{"accion": "girar", "sentido": "Derecha", "grados": 5}', -5),
-        ('{"accion": "girar", "sentido": "Izquierda", "grados": 180}', 180),
-        (
-            '{"accion": "girar", "sentido": "derecha", "grados": 90, "casilla": "", "motivo": "Giro a la derecha"}',
-            -90,
-        ),
-        (
-            '{"accion": "girar", "sentido": "izquierda", "grados": 45, "casilla": 0}',
-            45,
-        ),
-        (
-            '<think>{"accion": "girar", "sentido": "izquierda", "grados": 10}</think>'
-            + '{"accion": "girar", "sentido": "derecha", "grados": 90, "motivo": ""}',
-            -90,
-        ),
-    ],
-)
-def test_acepta_giro_valido_y_asigna_signo(servidor, contenido, grados):
-    _responder(servidor, contenido)
-    orden = interpretar_con_ia(_conexion(servidor), "gira el robot")
-    assert orden == {
-        "accion": "girar",
-        "casilla": None,
-        "grados": grados,
+@pytest.mark.parametrize("codigo_rechazo", [400, 422])
+def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
+    servidor, codigo_rechazo: int
+) -> None:
+    servidor.codigos = [codigo_rechazo, 200]
+    _responder(servidor, PLAN_G11)
+    resultado = interpretar_con_ia(_conexion(servidor), "ve a G11")
+    assert resultado == {
+        "accion": "plan",
+        "pasos": [{"accion": "ir", "casilla": "G11"}],
         "motivo": "",
     }
+    assert len(servidor.recibidos) == 2
+    assert "response_format" in servidor.recibidos[0][2]
+    assert "response_format" not in servidor.recibidos[1][2]
+
+
+@pytest.mark.parametrize(
+    ("contenido", "esperado"),
+    [
+        (
+            '{"pasos": [{"accion": "orientar", "rumbo": 90}], "motivo": ""}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "orientar", "rumbo": 90}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "ir", "casilla": "h7", "giro": -90}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "ir", "casilla": "h7", "sentido": "derecha", "giro": "90°"}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"accion": "ir", "casilla": "h7"}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "H7"}],
+                "motivo": "",
+            },
+        ),
+        (
+            '[{"accion": "ir", "casilla": "G11"}, {"accion": "esperar", "segundos": "5"}, {"accion": "volver"}]',
+            {
+                "accion": "plan",
+                "pasos": [
+                    {"accion": "ir", "casilla": "G11"},
+                    {"accion": "esperar", "segundos": 5},
+                    {"accion": "volver"},
+                ],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"accion": "deposito", "casilla": null}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "Depósito"}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"accion": "girar", "sentido": "derecha", "grados": 90}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "girar", "grados": -90}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"accion": "girar", "sentido": "izquierda", "grados": "cuarenta y cinco"}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "girar", "grados": 45}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "mover", "avance_cm": "20"}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "mover", "avance_cm": 20, "lateral_cm": 0}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "orientar", "rumbo": "ciento ochenta"}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "orientar", "rumbo": 180}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "orientar", "rumbo": 360}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "orientar", "rumbo": 0}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "orientar", "rumbo": -90}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "orientar", "rumbo": 270}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "girar", "grados": 90.0}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "girar", "grados": 90}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "ir", "casilla": "G 11"}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "G11"}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "ir", "casilla": "g-11", "giro": 0}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "G11"}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "ir", "casilla": "H7", "giro": "", "rumbo": null}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "H7"}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "ir", "casilla": "H7"}, {"accion": "parar"}]}',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "H7"}],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "girar", "grados": 360}]}',
+            {
+                "accion": "plan",
+                "pasos": [
+                    {"accion": "girar", "grados": 180},
+                    {"accion": "girar", "grados": 180},
+                ],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "girar", "grados": -270}]}',
+            {
+                "accion": "plan",
+                "pasos": [
+                    {"accion": "girar", "grados": -180},
+                    {"accion": "girar", "grados": -90},
+                ],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"pasos": [{"accion": "girar", "grados": 182}]}',
+            {
+                "accion": "plan",
+                "pasos": [
+                    {"accion": "girar", "grados": 177},
+                    {"accion": "girar", "grados": 5},
+                ],
+                "motivo": "",
+            },
+        ),
+        (
+            '{"accion": "parar", "motivo": ""}',
+            {"accion": "parar", "pasos": [], "motivo": ""},
+        ),
+        (
+            '{"pasos": [{"accion": "parar"}]}',
+            {"accion": "parar", "pasos": [], "motivo": ""},
+        ),
+        (
+            f'<think>{{"accion": "parar"}}</think>```json\n{PLAN_G11}\n```',
+            {
+                "accion": "plan",
+                "pasos": [{"accion": "ir", "casilla": "G11"}],
+                "motivo": "",
+            },
+        ),
+    ],
+)
+def test_normaliza_variaciones_del_modelo(
+    servidor, contenido: str, esperado: dict[str, Any]
+) -> None:
+    _responder(servidor, contenido)
+    assert interpretar_con_ia(_conexion(servidor), "frase") == esperado
+
+
+def test_conserva_pregunta_o_motivo_de_la_ia_tal_cual(servidor) -> None:
+    _responder(
+        servidor,
+        '{"pasos": [], "motivo": "¿A la derecha o a la izquierda?"}',
+    )
+    resultado = interpretar_con_ia(_conexion(servidor), "gira 90 grados")
+    assert resultado == {
+        "accion": "ninguna",
+        "pasos": [],
+        "motivo": "¿A la derecha o a la izquierda?",
+    }
+
+
+def test_plan_invalido_muestra_motivo_de_validar_plan(servidor) -> None:
+    _responder(
+        servidor,
+        '{"pasos": [{"accion": "mover", "avance_cm": 300, "lateral_cm": 0}]}',
+    )
+    resultado = interpretar_con_ia(_conexion(servidor), "avanza 3 metros")
+    assert resultado["accion"] == "ninguna"
+    assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
+    assert "100 cm" in resultado["motivo"]
 
 
 @pytest.mark.parametrize(
     "contenido",
     [
-        '{"accion": "girar", "sentido": "derecha", "grados": true}',
-        '{"accion": "girar", "sentido": "izquierda", "grados": false}',
-        '{"accion": "girar", "sentido": "derecha", "grados": 4}',
-        '{"accion": "girar", "sentido": "derecha", "grados": 181}',
-        '{"accion": "girar", "sentido": "derecha", "grados": 0}',
-        '{"accion": "girar", "sentido": "derecha", "grados": -90}',
-        '{"accion": "girar", "sentido": "derecha", "grados": 90.0}',
-        '{"accion": "girar", "sentido": "derecha", "grados": "90"}',
-        '{"accion": "girar", "sentido": "derecha", "grados": null}',
-        '{"accion": "girar", "sentido": null, "grados": 90}',
-        '{"accion": "girar", "sentido": "", "grados": 90}',
-        '{"accion": "girar", "sentido": "arriba", "grados": 90}',
-        '{"accion": "girar", "grados": -90}',
-        '{"accion": "girar", "grados": 90}',
-        '{"accion": "girar", "sentido": "derecha", "grados": 90, "casilla": "G11"}',
-        '{"accion": "ir", "casilla": "G11", "grados": 60, "sentido": "derecha"}',
-        '{"accion": "deposito", "grados": 90, "sentido": "derecha"}',
-        '{"accion": "parar", "grados": 90}',
-        '{"accion": "ninguna", "ejemplo": {"accion": "girar", "sentido": "derecha", "grados": 90}}',
-        '{"accion": "girar", "sentido": "derecha", "grados": 90, "extra": {"a": 1}}',
-        '{"accion": "girar", "sentido": "derecha y para", "grados": 90}',
-        '{"accion": "girar", "sentido": "derecha", "grados": "90; para"}',
+        '{"pasos": [], "motivo": "Habla en pasado."}',
+        '{"accion": "ninguna", "motivo": "Es una pregunta."}',
+        '{"pasos": [{"accion": "ir", "casilla": "Depósito", "giro": -90}]}',
+        '{"pasos": [{"accion": "ir", "casilla": "G0"}]}',
+        '{"pasos": [{"accion": "ir", "casilla": "G11 y H3"}]}',
+        '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": -90}]}',
+        '{"pasos": [{"accion": "girar", "grados": true}]}',
+        '{"pasos": [{"accion": "girar", "grados": 90.5}]}',
+        '{"pasos": [{"accion": "girar", "grados": "90; para"}]}',
+        '{"pasos": [{"accion": "girar", "grados": 1900}]}',
+        '{"pasos": [{"accion": "mover", "avance_cm": 3, "lateral_cm": 0}]}',
+        '{"pasos": [{"accion": "parar"}, {"accion": "ir", "casilla": "G11"}]}',
+        '{"accion": "parar", "casilla": "G11"}',
+        '{"accion": "ninguna", "accion": "ir", "casilla": "G11"}',
+        f'{PLAN_G11} {{"accion": "parar"}}',
+        '{"pasos": [{"accion": "volar"}]}',
+        "Claro, voy a G11",
+        f"<think>{PLAN_G11}</think>No debo moverlo.",
+        f"<think>Quizá {PLAN_G11}",
+        None,
     ],
 )
-def test_rechaza_giros_invalidos_de_la_ia(servidor, contenido):
+def test_rechaza_respuestas_invalidas_o_vacias(servidor, contenido: Any) -> None:
     _responder(servidor, contenido)
-    orden = interpretar_con_ia(_conexion(servidor), "gira")
-    assert orden["accion"] == "ninguna"
-    assert orden["casilla"] is None
-    assert "grados" not in orden
-    assert orden["motivo"] != ""
+    resultado = interpretar_con_ia(_conexion(servidor), "frase")
+    assert resultado["accion"] == "ninguna"
+    assert resultado["pasos"] == []
+    assert resultado["motivo"] != ""
 
 
 @pytest.mark.parametrize(
-    "codigo, cuerpo, motivo",
+    ("codigo", "cuerpo", "motivo"),
     [
         (401, b"", "clave"),
         (429, b"", "cuota"),
@@ -216,21 +397,23 @@ def test_rechaza_giros_invalidos_de_la_ia(servidor, contenido):
         (200, b"[]", "compatible"),
     ],
 )
-def test_errores_claros_y_sin_la_clave(servidor, codigo, cuerpo, motivo):
+def test_errores_claros_y_sin_la_clave(
+    servidor, codigo: int, cuerpo: bytes, motivo: str
+) -> None:
     servidor.codigo, servidor.cuerpo = codigo, cuerpo
     with pytest.raises(ErrorInterprete, match=motivo) as fallo:
         interpretar_con_ia(_conexion(servidor), "frase")
     assert CLAVE not in str(fallo.value)
 
 
-def test_limita_el_tamano(servidor, monkeypatch):
-    _responder(servidor, IR_G11)
+def test_limita_el_tamano(servidor, monkeypatch) -> None:
+    _responder(servidor, PLAN_G11)
     monkeypatch.setattr(interprete_ia, "BYTES_MAXIMOS", 5)
     with pytest.raises(ErrorInterprete, match="grande"):
         interpretar_con_ia(_conexion(servidor), "frase")
 
 
-def test_limita_el_tiempo_aunque_siga_enviando(servidor, monkeypatch):
+def test_limita_el_tiempo_aunque_siga_enviando(servidor, monkeypatch) -> None:
     servidor.trozos, servidor.pausa = [b" " * 8192] * 8, 0.1
     monkeypatch.setattr(interprete_ia, "PLAZO_TOTAL_S", 0.3)
     inicio = time.monotonic()
@@ -239,8 +422,8 @@ def test_limita_el_tiempo_aunque_siga_enviando(servidor, monkeypatch):
     assert time.monotonic() - inicio < 0.7
 
 
-def test_barra_final_y_sin_clave(servidor):
-    _responder(servidor, IR_G11)
+def test_barra_final_y_sin_clave(servidor) -> None:
+    _responder(servidor, PLAN_G11)
     conexion = _conexion(servidor)
     interpretar_con_ia(
         {**conexion, "direccion": conexion["direccion"] + "/", "clave": ""}, "a"
@@ -250,7 +433,7 @@ def test_barra_final_y_sin_clave(servidor):
     assert "Authorization" not in cabeceras
 
 
-def test_clave_con_salto_de_linea_no_se_filtra(servidor):
+def test_clave_con_salto_de_linea_no_se_filtra(servidor) -> None:
     conexion = {**_conexion(servidor), "clave": CLAVE + "\n"}
     with pytest.raises(ErrorInterprete) as fallo:
         interpretar_con_ia(conexion, "frase")
@@ -258,7 +441,7 @@ def test_clave_con_salto_de_linea_no_se_filtra(servidor):
     assert fallo.value.__cause__ is None and fallo.value.__suppress_context__
 
 
-def test_no_llama_sin_frase_util_ni_modelo(servidor):
+def test_no_llama_sin_frase_util_ni_modelo(servidor) -> None:
     conexion = _conexion(servidor)
     assert interpretar_con_ia(conexion, "  ")["accion"] == "ninguna"
     larga = "a" * (interprete_ia.LONGITUD_MAXIMA_FRASE + 1)
@@ -270,7 +453,7 @@ def test_no_llama_sin_frase_util_ni_modelo(servidor):
     assert servidor.recibido is None
 
 
-def test_ia_apagada(servidor):
+def test_ia_apagada(servidor) -> None:
     conexion = {**_conexion(servidor), "direccion": "http://127.0.0.1:1/v1"}
     with pytest.raises(ErrorInterprete, match="No se ha podido"):
         interpretar_con_ia(conexion, "ve a G11")

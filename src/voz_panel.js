@@ -17,8 +17,6 @@ const PLAZO_MAXIMO_EJECUCION_MS = 10000;
 const ESCALA_INT16 = 32767;
 const MIN_MUESTRA = -1;
 const MAX_MUESTRA = 1;
-const GRADOS_GIRO_MINIMO = 5;
-const GRADOS_GIRO_MAXIMO = 180;
 
 const AVISO_SEGURIDAD_VOZ = "La voz no sustituye a Escape, Espacio ni Parar.";
 const AYUDA_CORTA_FONETICA =
@@ -107,23 +105,26 @@ function cerrarGloboAyuda(estado) {
   }
 }
 
-function esGradosGiroValido(grados) {
+function esPlanValido(orden) {
   return (
-    Number.isInteger(grados) &&
-    Math.abs(grados) >= GRADOS_GIRO_MINIMO &&
-    Math.abs(grados) <= GRADOS_GIRO_MAXIMO
+    orden.accion === "plan" &&
+    Array.isArray(orden.pasos) &&
+    orden.pasos.length > 0 &&
+    orden.pasos.every(
+      (paso) => paso && typeof paso === "object" && typeof paso.accion === "string"
+    )
   );
 }
 
-function formatearNombreGiro(grados) {
-  const sentido = grados > 0 ? "izquierda" : "derecha";
-  return `Girar ${Math.abs(grados)}° a la ${sentido}`;
+function formatearResumenDefecto(pasos) {
+  return pasos.map((paso) => paso.casilla || paso.accion).join(" → ");
 }
 
 function formatearMensajeEjecucion(objetivo, origen) {
   const prefijo = origen.esVoz && origen.texto ? `${origen.texto} ` : "";
   const sufijoIa = origen.desdeIa ? " (IA)" : "";
-  return `${prefijo}→ ${objetivo}${sufijoIa}`;
+  const aviso = !origen.desdeIa && origen.aviso ? ` — ${origen.aviso}` : "";
+  return `${prefijo}→ ${objetivo}${sufijoIa}${aviso}`;
 }
 
 function limpiarOpciones(estado) {
@@ -160,26 +161,26 @@ function ejecutarOrdenReconocida(estado, orden, origen) {
   if (orden.accion === "parar") {
     detenerGrabacion(estado, false);
     invalidarPeticionEnCurso(estado);
-    lanzarOrden(estado, formatearMensajeEjecucion("Parando", origen), () =>
-      estado.acciones.parar()
+    lanzarOrden(
+      estado,
+      formatearMensajeEjecucion("Parando", { ...origen, aviso: "" }),
+      () => estado.acciones.parar()
     );
     return true;
   }
-  const esGiro = orden.accion === "girar" && esGradosGiroValido(orden.grados);
-  const esIr = orden.accion === "ir" && Boolean(orden.destino);
-  if (!esGiro && !esIr) {
+  if (!esPlanValido(orden)) {
     return false;
   }
   if (!panelVozVisible(estado) || bloquearMovimientoSiProcede(estado)) {
     return true;
   }
-  const objetivo = esGiro
-    ? orden.destino || formatearNombreGiro(orden.grados)
-    : orden.destino;
-  const accion = esGiro
-    ? () => estado.acciones.girar(orden.grados)
-    : () => estado.acciones.ir(orden.destino);
-  lanzarOrden(estado, formatearMensajeEjecucion(objetivo, origen), accion);
+  const resumen =
+    typeof orden.resumen === "string" && orden.resumen.trim()
+      ? orden.resumen.trim()
+      : formatearResumenDefecto(orden.pasos);
+  lanzarOrden(estado, formatearMensajeEjecucion(resumen, origen), () =>
+    estado.acciones.plan(orden.pasos)
+  );
   return true;
 }
 
@@ -192,11 +193,19 @@ function mostrarOpcionesAlternativas(estado, opciones, origen) {
         return;
       }
       estado.idOpcionesActivas += 1;
-      ejecutarOrdenReconocida(estado, { accion: "ir", destino }, {
-        texto: origen.texto,
-        esVoz: origen.esVoz,
-        desdeIa: false,
-      });
+      ejecutarOrdenReconocida(
+        estado,
+        {
+          accion: "plan",
+          pasos: [{ accion: "ir", casilla: destino }],
+          resumen: destino,
+        },
+        {
+          texto: origen.texto,
+          esVoz: origen.esVoz,
+          desdeIa: false,
+        }
+      );
     });
     estado.nodos.bloqueOpciones.appendChild(boton);
   }
@@ -208,8 +217,9 @@ function aplicarResultadoReconocimiento(estado, respuesta, esVoz) {
   const texto = typeof respuesta.texto === "string" ? respuesta.texto.trim() : "";
   const orden = respuesta.orden || null;
   const desdeIa = respuesta.origen === ORIGEN_IA;
+  const aviso = typeof respuesta.motivo === "string" ? respuesta.motivo.trim() : "";
   const opciones = Array.isArray(respuesta.opciones) ? respuesta.opciones : [];
-  if (orden && ejecutarOrdenReconocida(estado, orden, { texto, esVoz, desdeIa })) {
+  if (orden && ejecutarOrdenReconocida(estado, orden, { texto, esVoz, desdeIa, aviso })) {
     return;
   }
   const detalle = respuesta.motivo ? respuesta.motivo : "";
@@ -707,8 +717,7 @@ function montarVoz(contenedor, opciones) {
   const estado = {
     acciones: {
       enviar: opciones.enviar,
-      ir: opciones.ir || (() => {}),
-      girar: typeof opciones.girar === "function" ? opciones.girar : () => {},
+      plan: typeof opciones.plan === "function" ? opciones.plan : () => {},
       parar: opciones.parar || (() => {}),
       estaVisible: opciones.estaVisible || null,
       motivoBloqueo:

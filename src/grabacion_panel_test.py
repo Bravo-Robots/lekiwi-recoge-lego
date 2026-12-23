@@ -944,14 +944,14 @@ console.log("JS_OK");
 ESCENARIO_GIRAR_JS = """
 (async () => {
   enviarSesion({ fase: "listo" });
-  girarBase(-90);
+  ejecutarPlan([{ accion: "girar", grados: -90 }]);
   assert.strictEqual(peticiones.length, 0);
   cambiarPestana("ordenes");
-  girarBase(-90);
-  girarBase(45);
+  ejecutarPlan([{ accion: "girar", grados: -90 }]);
+  ejecutarPlan([{ accion: "volver" }]);
   assert.strictEqual(peticiones.length, 1);
-  assert.strictEqual(peticiones[0].ruta, "/api/base/girar");
-  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { grados: -90 });
+  assert.strictEqual(peticiones[0].ruta, "/api/base/plan");
+  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { pasos: [{ accion: "girar", grados: -90 }] });
   pulsarTecla("Escape");
   assert.strictEqual(peticiones[1].ruta, "/api/base/parar");
   resolversFetch.shift().resolve({ ok: false, json: async () => ({ error: "Demasiado cerca de la caja." }) });
@@ -959,11 +959,11 @@ ESCENARIO_GIRAR_JS = """
   assert.ok(elementos.errorViaje.textContent.includes("Demasiado cerca"));
   peticiones.length = 0;
   resolversFetch.length = 0;
-  girarBase(45);
+  ejecutarPlan([{ accion: "volver" }]);
   pulsarTecla("Escape");
   resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
   await vaciarMicrotareas();
-  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/girar", "/api/base/parar", "/api/base/parar"]);
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/plan", "/api/base/parar", "/api/base/parar"]);
   console.log("JS_OK");
 })();
 """
