@@ -22,3 +22,12 @@ Del robot no sale ningún cable: va con batería y por wifi. Lo que tiene cable 
 - **Comparar:** varias políticas (pi0.5, GR00T y una tercera) con los mismos datos, y la navegación aprendida frente a la clásica.
 
 Plan completo en la [hoja de ruta](docs/hoja_de_ruta.md). Avances en la [bitácora](docs/bitacora.md).
+
+## Órdenes por voz
+
+Hace falta en el entorno de la app:
+
+- El paquete `vosk`: `python -m pip install vosk==0.3.45`
+- El modelo `vosk-model-small-es-0.42`, de la [web de Vosk](https://alphacephei.com/vosk/models), descomprimido en `~/.local/share/lekiwi/voz/`
+
+Sin ellos la app funciona igual y las órdenes se pueden escribir. La IA que ayuda a interpretarlas es opcional y se añade en la pestaña Configuración.

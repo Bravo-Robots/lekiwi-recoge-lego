@@ -9,7 +9,7 @@ import tempfile
 import threading
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -38,6 +38,11 @@ ESPERA_REINTENTO_CALIBRACION_S = 5.0
 NOMBRE_RESPALDO_MALLA = "malla.anterior.json"
 TOTAL_ARUCOS_SUELO = len(malla.IDS_SUELO)
 ESTADOS_MALLA_VIGENTE = ("vigente", "recolocada")
+MEMORIA_CAJA_S = 0.4
+LECTURAS_ALERTA_CAJA = 3
+DESPLAZAMIENTO_CAJA_MAXIMO_CM = 5
+# El brazo también oculta la hoja en la vista oblicua del trípode.
+ALCANCE_OCULTACION_CM = 45
 
 
 # --- Tipos ---
@@ -49,6 +54,17 @@ class TripodeNoDisponible(RuntimeError):
 
 class ConflictoVideo(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class LecturaNavegacion:
+    instante: float
+    calculada: malla.Malla
+    robot: malla.Postura | None
+    caja: malla.Postura | None = None
+    caja_dudosa: bool = False
+    caja_recordada: bool = False
+    version_malla: str | None = None
 
 
 @dataclass
@@ -84,6 +100,49 @@ class _Video:
 
 
 # --- Internas ---
+
+
+class _MemoriaCaja:
+    def __init__(self):
+        self._calculada = None
+        self._caja = None
+        self._instante = None
+        self._desplazadas = 0
+
+    def _recordar(self, lectura):
+        caja = lectura.caja
+        distancia = 0.0
+        if self._caja is not None:
+            distancia = math.hypot(caja.x - self._caja.x, caja.y - self._caja.y)
+        if distancia > DESPLAZAMIENTO_CAJA_MAXIMO_CM:
+            self._desplazadas += 1
+            if self._desplazadas < LECTURAS_ALERTA_CAJA:
+                return
+        self._desplazadas = 0
+        self._caja = caja
+        self._instante = lectura.instante
+
+    def actualizar(self, lectura):
+        if lectura is None:
+            return None
+        if lectura.calculada is not self._calculada:
+            self._calculada = lectura.calculada
+            self._caja = None
+        if lectura.caja is not None and not lectura.caja_dudosa:
+            self._recordar(lectura)
+            return lectura
+        self._desplazadas = 0
+        if self._caja is None or lectura.robot is None:
+            return lectura
+        robot = lectura.robot
+        distancia = math.hypot(robot.x - self._caja.x, robot.y - self._caja.y)
+        if distancia <= ALCANCE_OCULTACION_CM and not lectura.caja_dudosa:
+            self._instante = lectura.instante
+            return replace(lectura, caja=self._caja)
+        if 0 <= lectura.instante - self._instante <= MEMORIA_CAJA_S:
+            return replace(lectura, caja=self._caja, caja_recordada=True)
+        self._caja = None
+        return lectura
 
 
 def _leer_resumen(ruta):
@@ -468,6 +527,8 @@ class Tripode:
         self._video = None
         self._videos = []
         self._jpeg = None
+        self._lectura = None
+        self._memoria_caja = _MemoriaCaja()
         self._estado = self._resumen(_estado_malla("sin_malla"))
 
     def _resumen(self, estado_malla, error=None):
@@ -521,6 +582,7 @@ class Tripode:
 
     def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)
+        instante = monotonic()
         if gestor.parada.is_set():
             return
         vistos = malla.detectar(imagen)
@@ -528,15 +590,25 @@ class Tripode:
             return
         estado_malla = gestor.actualizar(vistos)
         piezas = self._detector.actualizar(imagen, gestor.escena)
-        jpeg, _ = malla_vista.vista_jpeg(
-            gestor.escena, imagen, vistos=vistos, piezas=piezas
+        jpeg, posturas = malla_vista.vista_con_posturas(
+            gestor.escena, imagen, (vistos, piezas)
         )
+        lectura = None
+        if posturas is not None and estado_malla["estado"] in ESTADOS_MALLA_VIGENTE:
+            lectura = LecturaNavegacion(
+                instante,
+                gestor.escena.calculada,
+                posturas.get(malla.ID_ROBOT),
+                posturas.get(malla.ID_CAJA),
+                version_malla=gestor.escena.version,
+                caja_dudosa=malla.ID_CAJA in vistos and malla.ID_CAJA not in posturas,
+            )
         with self._bloqueo_video:
             if not gestor.parada.is_set():
-                self._grabar_y_publicar(imagen, (jpeg, estado_malla))
+                self._grabar_y_publicar(imagen, (jpeg, estado_malla, lectura))
 
     def _grabar_y_publicar(self, imagen, vista):
-        jpeg, estado_malla = vista
+        jpeg, estado_malla, lectura = vista
         respuesta = self._atender_orden()
         try:
             self._grabar(imagen)
@@ -546,6 +618,7 @@ class Tripode:
             raise
         with self._bloqueo:
             self._jpeg = jpeg
+            self._lectura = self._memoria_caja.actualizar(lectura)
             self._estado = self._resumen(estado_malla)
         if respuesta:
             respuesta.set_result(self._estado)
@@ -583,6 +656,8 @@ class Tripode:
             print(mensaje, file=sys.stderr)
         with self._bloqueo:
             self._jpeg = None
+            self._lectura = None
+            self._memoria_caja = _MemoriaCaja()
             self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
             while self._ordenes:
                 _, respuesta = self._ordenes.popleft()
@@ -666,10 +741,24 @@ class Tripode:
             self._bloqueo_video.release()
 
     def fotograma(self):
+        return self.fotograma_con_lectura()[0]
+
+    def fotograma_con_lectura(self):
         with self._bloqueo:
             if self._detector is not None:
                 self._detector.mirar()
-            return self._jpeg
+            return self._jpeg, self._lectura
+
+    def lectura_navegacion(self) -> LecturaNavegacion | None:
+        """Malla vigente y robot actuales, con la última caja si la tapa la base."""
+        with self._bloqueo:
+            return None if self._parada.is_set() else self._lectura
+
+    def postura_robot(self) -> tuple[malla.Postura, float] | None:
+        lectura = self.lectura_navegacion()
+        if lectura is None or lectura.robot is None:
+            return None
+        return lectura.robot, lectura.instante
 
     def estado(self):
         with self._bloqueo:

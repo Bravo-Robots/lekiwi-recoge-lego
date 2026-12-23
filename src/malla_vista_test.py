@@ -3,6 +3,7 @@ import threading
 import time
 import unittest
 from contextlib import nullcontext, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from unittest import mock
 
@@ -17,6 +18,9 @@ from malla_test import _cuadro, _malla_real, _ver
 
 ALTURA_ROBOT_PRUEBA = 14.0
 CENTRO_ROBOT_PRUEBA = (60, 60)
+ALTURA_BATERIA_CM = 8
+DISTANCIA_PIEZA_CM = malla_vista.DIAMETRO_BASE_CM / 2 + 1
+SEMILADO_CAJA_PX = 8
 PUERTO_PRUEBA = 18791
 JPEG_FALSO = b"\xff\xd8jpeg-de-prueba\xff\xd9"
 LIMITE_CIERRE_S = 3.0
@@ -66,6 +70,17 @@ def _hay_color(vista, color):
 
 
 class MallaVistaTest(unittest.TestCase):
+    def test_postura_del_robot_compartida_con_la_vista(self):
+        escena, vistos = _escena_y_vistos()
+        postura = malla_vista._posturas(escena, vistos)[malla.ID_ROBOT]
+        # _cuadro gira el borde superior 30 grados desde el eje y.
+        self.assertAlmostEqual(postura.angulo, 120, places=2)
+        self.assertAlmostEqual(postura.x, CENTRO_ROBOT_PRUEBA[0] - 2.75, places=2)
+        self.assertAlmostEqual(postura.y, CENTRO_ROBOT_PRUEBA[1] + 4.763, places=2)
+        self.assertIsNone(malla_vista._posturas(escena, {}))
+        vistos[malla.ID_ROBOT] = np.zeros((4, 2))
+        self.assertEqual(malla_vista._posturas(escena, vistos), {})
+
     def test_pinta_el_robot_cuando_la_malla_vale(self):
         escena, vistos = _escena_y_vistos()
         imagen = np.full((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), 190, np.uint8)
@@ -241,7 +256,16 @@ class MarcadoresTest(unittest.TestCase):
         self.vistos[malla.ID_CAJA] = escena.calculada.a_pixel(
             _cuadro((85, 65), 15, (malla.LADO_SUELO_CM, 0))
         )
+        self.robot = malla_vista._posturas(self.escena, self.vistos)[malla.ID_ROBOT]
         self.imagen = np.zeros((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), np.uint8)
+
+    def _pieza(self, etiqueta, desplazamiento):
+        punto = np.add((self.robot.x, self.robot.y, 0), desplazamiento)
+        x, y = self.escena.calculada.a_pixel([punto])[0]
+        margen = SEMILADO_CAJA_PX
+        return Deteccion(
+            etiqueta, 0.9, (x - margen, y - margen, x + margen, y + margen)
+        )
 
     def _carteles(self, piezas=()):
         with (
@@ -271,21 +295,68 @@ class MarcadoresTest(unittest.TestCase):
             deposito.args[1][0], malla_vista._a_vista(self.vistos[malla.ID_CAJA])
         )
 
-    def test_prioridad_con_pieza_dentro_del_robot_y_sin_detector(self):
+    def test_prioridad_con_pieza_delante_del_robot_y_sin_detector(self):
         textos = ["ROBOT F7 120 grados", "DEPOSITO I7"]
         self.assertEqual([texto for texto, _ in self._carteles()], textos)
         aviso = "YOLO no disponible"
         self.assertEqual(
             [texto for texto, _ in self._carteles(aviso)], [aviso, *textos]
         )
-        x, y = self.escena.calculada.a_pixel([[57, 65, 0]])[0]
-        pieza = Deteccion("2x4 verde", 0.9, (x - 8, y - 8, x + 8, y + 8))
+        pieza = self._pieza("2x4 verde", (0, -DISTANCIA_PIEZA_CM, 0))
         carteles = self._carteles([pieza])
         self.assertEqual([texto for texto, _ in carteles[:2]], textos)
         self.assertTrue(carteles[2][0].startswith("2x4 verde "))
         for indice, (_, caja) in enumerate(carteles):
             for _, anterior in carteles[:indice]:
                 self.assertEqual(area(interseccion(caja, anterior)), 0)
+
+    def test_filtra_por_el_centro_en_la_imagen_original_sin_mutar_detecciones(self):
+        bateria = self._pieza("2x4 azul", (0, 0, ALTURA_BATERIA_CM))
+        base = self._pieza("2x2 blanco", (0, 0, 0))
+        radio = malla_vista.DIAMETRO_BASE_CM / 2
+        techo = self._pieza(
+            "2x4 azul", (0, radio - 1, malla_vista.ALTURA_FILTRO_ROBOT_CM)
+        )
+        delante = self._pieza("2x4 verde", (0, -DISTANCIA_PIEZA_CM, 0))
+        lateral = self._pieza("2x2 morado", (DISTANCIA_PIEZA_CM, 0, 0))
+        diagonal = DISTANCIA_PIEZA_CM / np.sqrt(2)
+        esquina = self._pieza("2x4 naranja", (diagonal, -diagonal, 0))
+        piezas = [bateria, delante, base, lateral, techo, esquina]
+        originales = piezas.copy()
+        with (
+            mock.patch.object(malla_vista, "ESCALA_VISTA", 0.5),
+            mock.patch.object(malla_vista, "_pintar_piezas", return_value=[]) as pintar,
+        ):
+            self._carteles(piezas)
+        self.assertEqual(pintar.call_args.args[1], [delante, lateral, esquina])
+        self.assertEqual(piezas, originales)
+
+    def test_sin_robot_o_sin_malla_vigente_conserva_la_pieza(self):
+        piezas = [self._pieza("2x4 azul", (0, 0, ALTURA_BATERIA_CM))]
+        marcador = self.vistos.pop(malla.ID_ROBOT)
+        self.assertTrue(self._carteles(piezas)[-1][0].startswith("2x4 azul "))
+        self.vistos[malla.ID_ROBOT] = marcador
+        self._carteles()
+        self.vistos.clear()
+        self.assertEqual(self._carteles(piezas)[-1][0], "2x4 azul")
+
+    def test_memoria_del_filtro_caduca_desde_la_ultima_postura(self):
+        piezas = [self._pieza("2x4 azul", (0, 0, ALTURA_BATERIA_CM))]
+        with mock.patch.object(malla_vista, "time") as reloj:
+            reloj.monotonic.side_effect = [0, 1.9, 2.1]
+            self._carteles()
+            del self.vistos[malla.ID_ROBOT]
+            self.assertEqual(
+                [texto for texto, _ in self._carteles(piezas)], ["DEPOSITO I7"]
+            )
+            self.assertTrue(self._carteles(piezas)[-1][0].startswith("2x4 azul "))
+
+    def test_cambiar_de_escena_olvida_el_robot_incluso_con_la_misma_malla(self):
+        piezas = [self._pieza("2x4 azul", (0, 0, ALTURA_BATERIA_CM))]
+        self._carteles()
+        del self.vistos[malla.ID_ROBOT]
+        self.escena = replace(self.escena)
+        self.assertTrue(self._carteles(piezas)[-1][0].startswith("2x4 azul "))
 
     def test_sin_posiciones_antiguas_ni_marcadores_increibles(self):
         self.assertEqual(len(self._carteles()), 2)
@@ -296,6 +367,37 @@ class MarcadoresTest(unittest.TestCase):
 
 
 class TableroTest(unittest.TestCase):
+    def test_casillas_proyectadas_comparten_lados_y_cubren_el_resto_del_suelo(self):
+        calculada = _malla_real()
+        contornos = malla_vista.casillas_proyectadas(calculada)
+        self.assertEqual(len(contornos), 13 * 13)
+        muestras = malla_vista.MUESTRAS_POR_LADO
+        ultimo = contornos["M13"]
+        esquinas = calculada.a_pixel(
+            [(120, 120, 0), (133, 120, 0), (133, 131, 0), (120, 131, 0)]
+        )
+        np.testing.assert_allclose(ultimo[::muestras], esquinas, atol=0.01)
+        lado = contornos["G11"][muestras : 2 * muestras + 1]
+        vecino = contornos["H11"]
+        self.assertEqual(lado, [vecino[0], *vecino[: 3 * muestras - 1 : -1]])
+
+    def test_fila_antes_de_columna(self):
+        calculada = _malla_real()
+        self.assertEqual(malla_vista.normalizar_casilla(" 7g "), "G7")
+        self.assertEqual(malla_vista.centro_casilla(calculada, "11g"), (65, 105))
+        for invalida in ("07G", "0G", "7GG", "7 G", "7G1"):
+            with self.assertRaises(ValueError):
+                malla_vista.centro_casilla(calculada, invalida)
+
+    def test_centros_y_limites_para_navegar(self):
+        calculada = _malla_real()
+        self.assertEqual(malla_vista.centro_casilla(calculada, "G11"), (65, 105))
+        self.assertEqual(malla_vista.centro_casilla(calculada, "M13"), (125, 125))
+        for invalida in ("", "A0", "B01", "AA3", "N1", "C14", "C-1", "B1.5"):
+            with self.assertRaises(ValueError):
+                malla_vista.centro_casilla(calculada, invalida)
+        self.assertFalse(malla_vista.dentro_malla(calculada, malla.Postura(-1, 50, 0)))
+
     def test_casillas_bordes_y_fuera(self):
         calculada = mock.Mock(centros={3: (0, 0), 1: (130.8, 123.8)})
         casos = {

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
 import unittest
 from pathlib import Path
+
+import malla_vista
+from malla_test import _malla_real
 
 # --- Constantes ---
 
@@ -60,6 +64,7 @@ function crearElemento(id) {
       }
       return (this._attrs && this._attrs[nombre]) || "";
     },
+    setAttribute(nombre, valor) { this._attrs = { ...this._attrs, [nombre]: String(valor) }; },
     getContext() { return { drawImage() {} }; },
     blur() {},
   };
@@ -78,10 +83,14 @@ for (const id of [
   "etiqueta-propuesta", "campo-lugar", "bloque-ultima-demo", "etiqueta-total-demos",
   "barra-progreso-relleno", "cabecera-tabla", "cuerpo-tabla", "capa-desconexion",
   "titulo-desconexion", "texto-desconexion", "boton-reintentar",
+  "resaltes-tripode", "rotulo-tripode", "casilla-cursor", "casilla-destino", "nombre-casilla",
   "pestana-agarre", "pestana-yolo", "vista-agarre", "vista-yolo", "lienzo-tripode",
-  "yolo-aviso", "yolo-estado-base", "yolo-contenedor-luz", "yolo-contenedor-uso",
+  "pestana-ordenes", "vista-ordenes", "vista-tripode", "ordenes-estado-base",
+  "pestana-configuracion", "vista-configuracion", "contenedor-voz",
+  "yolo-aviso", "yolo-contenedor-luz", "yolo-contenedor-uso",
   "yolo-boton-grabar", "yolo-cronometro", "yolo-imagenes", "yolo-error-accion",
   "yolo-recuento", "yolo-lista-videos",
+  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "estado-viaje", "error-viaje",
 ]) {
   crearElemento(id);
 }
@@ -763,6 +772,352 @@ for (const [mallaEstado, vigente, textoEsperado] of casosMalla) {
 console.log("JS_OK");
 """
 
+ESCENARIO_YOLO_ZOOM_JS = """
+const lienzo = elementosPorId["lienzo-tripode"];
+lienzo.parentElement = {
+  getBoundingClientRect: () => ({ left: 100, top: 50, width: 800, height: 450 }),
+};
+let frenados = 0;
+const rueda = (deltaY) => lienzo.listeners.wheel({
+  deltaY, clientX: 700, clientY: 140, preventDefault() { frenados += 1; },
+});
+const puntoBajoCursor = () => {
+  const { escala, x, y } = aplicacion.zoomTripode;
+  return [(0.75 - x) / escala, (0.2 - y) / escala];
+};
+rueda(100);
+assert.strictEqual(frenados, 0);
+for (let i = 0; i < 20; i += 1) {
+  rueda(-100);
+  const [x, y] = puntoBajoCursor();
+  assert.ok(Math.abs(x - 0.75) < 1e-9 && Math.abs(y - 0.2) < 1e-9);
+}
+assert.strictEqual(aplicacion.zoomTripode.escala, 5);
+assert.strictEqual(frenados, 20);
+const antes = aplicacion.zoomTripode.x;
+lienzo.listeners.pointermove({ buttons: 0, movementX: 80, movementY: 0 });
+assert.strictEqual(aplicacion.zoomTripode.x, antes);
+lienzo.listeners.pointermove({ buttons: 1, movementX: 80, movementY: 0 });
+assert.ok(Math.abs(aplicacion.zoomTripode.x - antes - 0.1) < 1e-9);
+lienzo.listeners.pointermove({ buttons: 1, movementX: 9999, movementY: -9999 });
+assert.strictEqual(aplicacion.zoomTripode.x, 0);
+assert.strictEqual(aplicacion.zoomTripode.y, -4);
+for (let i = 0; i < 20; i += 1) {
+  rueda(100);
+}
+assert.deepStrictEqual(Object.values(aplicacion.zoomTripode).map(Math.abs), [1, 0, 0]);
+rueda(-100);
+lienzo.listeners.dblclick();
+assert.strictEqual(lienzo.style.transform, "translate(0%, 0%) scale(1)");
+console.log("JS_OK");
+"""
+
+ESCENARIO_TRIPODE_COMPARTIDO_JS = """
+function abrirPestana(nombre) {
+  const boton = elementosPorId["pestana-" + nombre];
+  boton.listeners.click({ currentTarget: boton });
+  assert.ok(boton.classList.contains("activa"));
+  for (const vista of ["agarre", "yolo", "ordenes"]) {
+    assert.strictEqual(elementosPorId["vista-" + vista].classList.contains("oculta"), vista !== nombre);
+  }
+  assert.strictEqual(elementos.vistaTripode.classList.contains("oculta"), nombre === "agarre");
+}
+
+enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, videos: [] });
+abrirPestana("yolo");
+const conexiones = () => sockets.filter(socket => socket.url.includes("/ws/camara/tripode"));
+const tripode = conexiones()[0];
+const lienzo = elementos.lienzoTripode;
+aplicarZoomTripode(2, -0.5, 0);
+const zoom = lienzo.style.transform;
+abrirPestana("ordenes");
+assert.strictEqual(conexiones().length, 1);
+assert.strictEqual(tripode.readyState, WebSocket.OPEN);
+assert.strictEqual(elementos.lienzoTripode, lienzo);
+assert.strictEqual(lienzo.style.transform, zoom);
+assert.ok(elementos.yoloAviso.textContent.includes("Malla OK"));
+pulsarTecla("KeyW");
+assert.strictEqual(wsControl.enviados.at(-1).avance, 1);
+assert.ok(elementos.ordenesEstadoBase.textContent.includes("Suelta"));
+listeners["win:keyup"]({ code: "KeyW" });
+assert.strictEqual(wsControl.enviados.at(-1).avance, 0);
+aplicacion.navegacion = { activo: true };
+abrirPestana("ordenes");
+assert.strictEqual(peticiones.length, 0);
+abrirPestana("yolo");
+assert.strictEqual(peticiones[0].ruta, "/api/base/parar");
+assert.strictEqual(conexiones().length, 1);
+assert.strictEqual(tripode.readyState, WebSocket.OPEN);
+assert.strictEqual(lienzo.style.transform, zoom);
+pulsarTecla("Escape");
+pulsarTecla("Space");
+assert.strictEqual(peticiones.length, 1);
+abrirPestana("ordenes");
+abrirPestana("agarre");
+assert.strictEqual(peticiones[1].ruta, "/api/base/parar");
+assert.strictEqual(tripode.readyState, 3);
+console.log("JS_OK");
+"""
+
+ESCENARIO_NAVEGACION_JS = """
+const ir = elementos.botonIr;
+const parar = elementos.botonPararViaje;
+
+function comprobarCampoCasilla() {
+  const campo = elementosPorId["campo-casilla"];
+  enviarSesion({ fase: "pausado" });
+  cambiarPestana("ordenes");
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("Activa el seguimiento en Agarre"));
+  enviarEstado({ fase: "listo" });
+  assert.ok(ir.disabled && elementos.ordenesEstadoBase.textContent.includes("Escribe una casilla"));
+  enviarEstado({ fase: "grabando" });
+  campo.value = " g11 ";
+  campo.listeners.input();
+  assert.ok(ir.disabled);
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("GRABANDO"));
+  enviarEstado({ fase: "listo" });
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("Seguimiento activo"));
+  document.activeElement = campo;
+  campo.listeners.focus();
+  for (const tecla of ["KeyA", "KeyD", "KeyW", "KeyS", "KeyX", "KeyZ"]) {
+    pulsarTecla(tecla);
+    listeners["win:keyup"]({ code: tecla });
+  }
+  assert.deepStrictEqual(wsControl.enviados, []);
+  assert.ok(!ir.disabled);
+}
+
+(async () => {
+  comprobarCampoCasilla();
+  ir.listeners.click();
+  assert.ok(ir.disabled && !parar.disabled);
+  assert.strictEqual(peticiones[0].ruta, "/api/base/ir");
+  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { casilla: "G11" });
+  assert.strictEqual(peticiones[0].opciones.headers["X-Cliente-Id"], "c1");
+  resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
+  await vaciarMicrotareas();
+  const navegacion = { activo: true, destino: "G11", distancia_cm: 15.3, mensaje: "En marcha." };
+  const actualizar = () => wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado: estadoBase, navegacion }) });
+  actualizar();
+  assert.ok(elementosPorId["estado-viaje"].textContent.includes("G11 · 15.3 cm"));
+  listeners["win:blur"]();
+  assert.strictEqual(peticiones.length, 1);
+  pulsarTecla("Escape");
+  pulsarTecla("Space");
+  parar.listeners.click();
+  document.hidden = true;
+  listeners["doc:visibilitychange"]();
+  assert.deepStrictEqual(peticiones.slice(1).map(p => p.ruta), Array(4).fill("/api/base/parar"));
+  navegacion.activo = false;
+  navegacion.mensaje = "Destino alcanzado.";
+  actualizar();
+  assert.ok(!parar.disabled && !ir.disabled);
+  assert.ok(elementosPorId["estado-viaje"].textContent.includes(navegacion.mensaje));
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_VELOCIDAD_JS = """
+enviarSesion({ fase: "listo" });
+cambiarPestana("ordenes");
+const informar = (maxima, velocidad) => wsControl.onmessage({ data: JSON.stringify({
+  tipo: "estado", estado: estadoBase, navegacion: { activo: false, velocidad_maxima_cm_s: maxima, velocidad },
+}) });
+assert.ok(elementos.botonMasRapido.disabled);
+informar(10, { cm_s: 7.8, grados_s: 3 });
+assert.strictEqual(elementos.velocidadMaxima.textContent, "Normal · máx. 10 cm/s");
+assert.strictEqual(elementos.velocidadReal.textContent, "Ahora: 7,8 cm/s");
+elementos.botonMasRapido.listeners.click();
+elementos.botonMasLento.listeners.click();
+assert.deepStrictEqual(peticiones.map(p => [p.ruta, p.opciones.body]), [
+  ["/api/base/velocidad", '{"cm_s":15}'], ["/api/base/velocidad", '{"cm_s":5}'],
+]);
+informar(15, { cm_s: 0, grados_s: 12 });
+assert.ok(elementos.botonMasRapido.disabled && !elementos.botonMasLento.disabled);
+assert.strictEqual(elementos.velocidadReal.textContent, "Ahora: 12 °/s");
+informar(12, null);
+assert.ok(elementos.velocidadMaxima.textContent.startsWith("A medida"));
+assert.strictEqual(elementos.velocidadReal.textContent, "Ahora: —");
+console.log("JS_OK");
+"""
+
+ESCENARIO_GIRAR_JS = """
+(async () => {
+  enviarSesion({ fase: "listo" });
+  girarBase(-90);
+  assert.strictEqual(peticiones.length, 0);
+  cambiarPestana("ordenes");
+  girarBase(-90);
+  girarBase(45);
+  assert.strictEqual(peticiones.length, 1);
+  assert.strictEqual(peticiones[0].ruta, "/api/base/girar");
+  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { grados: -90 });
+  pulsarTecla("Escape");
+  assert.strictEqual(peticiones[1].ruta, "/api/base/parar");
+  resolversFetch.shift().resolve({ ok: false, json: async () => ({ error: "Demasiado cerca de la caja." }) });
+  await vaciarMicrotareas();
+  assert.ok(elementos.errorViaje.textContent.includes("Demasiado cerca"));
+  peticiones.length = 0;
+  resolversFetch.length = 0;
+  girarBase(45);
+  pulsarTecla("Escape");
+  resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
+  await vaciarMicrotareas();
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/girar", "/api/base/parar", "/api/base/parar"]);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_DEPOSITO_JS = """
+const deposito = elementos.botonDeposito;
+enviarSesion({ fase: "pausado" });
+cambiarPestana("ordenes");
+assert.ok(deposito.disabled);
+deposito.listeners.click();
+assert.strictEqual(peticiones.length, 0);
+enviarEstado({ fase: "listo" });
+assert.ok(!deposito.disabled && elementos.botonIr.disabled);
+deposito.listeners.click();
+assert.ok(deposito.disabled && elementos.botonIr.disabled);
+assert.strictEqual(peticiones[0].ruta, "/api/base/ir");
+assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { casilla: "Depósito" });
+const navegacion = { activo: true, destino: "Depósito", distancia_cm: 2, mensaje: "girando" };
+wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado: estadoBase, navegacion }) });
+assert.ok(elementos.estadoViaje.textContent.includes("Depósito · girando"));
+pulsarTecla("Escape");
+assert.strictEqual(peticiones[1].ruta, "/api/base/parar");
+console.log("JS_OK");
+"""
+
+ESCENARIO_PARADA_MANUAL_JS = """
+enviarSesion({ fase: "listo" });
+cambiarPestana("ordenes");
+const caso = "__CASO__";
+const fase = caso === "pausa" ? "pausado" : "listo";
+const estado = { ...estadoBase, fase };
+const navegacion = { activo: true, destino: "G11" };
+if (caso === "front" || caso === "wrist") aplicacion.camaraCongelada[caso] = true;
+wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado, navegacion }) });
+const modificador = { shiftKey: caso === "modificador" };
+pulsarTecla("KeyW", modificador);
+assert.strictEqual(peticiones.length, 1);
+assert.strictEqual(peticiones[0].ruta, "/api/base/parar");
+assert.ok(!botonesBase[0].disabled);
+botonesBase[0].listeners.pointerdown({
+  isPrimary: true, button: 0, ...modificador, preventDefault() {},
+});
+assert.strictEqual(peticiones.length, 2);
+assert.strictEqual(peticiones[1].ruta, "/api/base/parar");
+const avances = wsControl.enviados.map(mensaje => mensaje.avance);
+assert.deepStrictEqual(avances, caso === "normal" ? [1, 1] : []);
+console.log("JS_OK");
+"""
+
+ESCENARIO_PARADA_SIN_VIAJE_VISIBLE_JS = """
+(async () => {
+  enviarSesion({ fase: "pausado" });
+  cambiarPestana("ordenes");
+  assert.ok(!elementos.botonPararViaje.disabled);
+  elementos.botonPararViaje.listeners.click();
+  pulsarTecla("Escape");
+  pulsarTecla("Space");
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), Array(3).fill("/api/base/parar"));
+  for (const peticion of resolversFetch) {
+    peticion.resolve({ok: true, json: async () => ({aceptada: true})});
+  }
+  await vaciarMicrotareas();
+  assert.strictEqual(wsControl.readyState, WebSocket.OPEN);
+  wsControl.onclose({ code: 1000 });
+  assert.ok(elementos.botonPararViaje.disabled);
+  elementos.botonPararViaje.listeners.click();
+  assert.strictEqual(peticiones.length, 3);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_FALLO_PARADA_JS = """
+(async () => {
+  enviarSesion({ fase: "listo" });
+  cambiarPestana("ordenes");
+  aplicacion.navegacion = { activo: true };
+  elementos.botonPararViaje.listeners.click();
+  const peticion = resolversFetch.shift();
+  __RESPUESTA__
+  await vaciarMicrotareas();
+  assert.strictEqual(wsControl.readyState, 3);
+  assert.match(elementos.errorViaje.textContent, /parada/i);
+  assert.match(elementos.errorViaje.textContent, /conexión/i);
+  wsControl.onclose({ code: 1000 });
+  assert.match(elementos.textoDesconexion.textContent, /parada/i);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_PARADA_TARDIA_JS = """
+(async () => {
+  enviarSesion({ fase: "listo" });
+  cambiarPestana("ordenes");
+  aplicacion.navegacion = { activo: true };
+  elementos.botonPararViaje.listeners.click();
+  wsControl.onclose({ code: 1000 });
+  dispararTemporizadores();
+  const nuevo = aplicacion.conexionControl;
+  assert.notStrictEqual(nuevo, wsControl);
+  nuevo.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c2", estado: estadoBase }) });
+  resolversFetch.shift().reject(new Error("red"));
+  await vaciarMicrotareas();
+  assert.strictEqual(nuevo.readyState, WebSocket.OPEN);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_PAGEHIDE_JS = """
+enviarSesion({ fase: "listo" });
+cambiarPestana("ordenes");
+aplicacion.navegacion = { activo: true };
+listeners["win:pagehide"]();
+assert.strictEqual(peticiones.length, 1);
+assert.strictEqual(peticiones[0].ruta, "/api/base/parar");
+assert.strictEqual(peticiones[0].opciones.keepalive, true);
+console.log("JS_OK");
+"""
+
+ESCENARIO_ERROR_BASE_JS = """
+(async () => {
+  enviarSesion({ fase: "listo" });
+  cambiarPestana("ordenes");
+  elementos.campoCasilla.value = "G11";
+  elementos.campoCasilla.listeners.input();
+  elementos.botonIr.listeners.click();
+  resolversFetch.shift().resolve({ ok: false, json: async () => ({}) });
+  await vaciarMicrotareas();
+  assert.match(elementos.errorViaje.textContent, /base/i);
+  assert.doesNotMatch(elementos.errorViaje.textContent, /YOLO/);
+  assert.strictEqual(wsControl.readyState, WebSocket.OPEN);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_PARADA_PENDIENTE_JS = """
+(async () => {
+  enviarSesion({ fase: "listo" });
+  cambiarPestana("ordenes");
+  elementos.campoCasilla.value = "a1";
+  elementos.campoCasilla.listeners.input();
+  elementos.botonIr.listeners.click();
+  resolversFetch.shift().resolve({ ok: false, json: async () => ({ error: "ArUco 3" }) });
+  await vaciarMicrotareas();
+  assert.strictEqual(elementos.errorViaje.textContent, "ArUco 3");
+  elementos.botonIr.listeners.click();
+  pulsarTecla("Space");
+  assert.strictEqual(peticiones.at(-1).ruta, "/api/base/parar");
+  resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
+  await vaciarMicrotareas();
+  assert.deepStrictEqual(peticiones.slice(2).map(p => p.ruta), ["/api/base/parar", "/api/base/parar"]);
+  console.log("JS_OK");
+})();
+"""
+
 ESCENARIO_YOLO_TECLADO_ESPACIO_Y_WASD_JS = """
 enviarSesion({ fase: "listo" }, {
   disponible: true,
@@ -801,7 +1156,289 @@ console.log("JS_OK");
 """
 
 
+ESCENARIO_CASILLAS_JS = """
+const lienzo = elementos.lienzoTripode;
+const geometria = __GEOMETRIA__;
+const posiciones = __POSICIONES__;
+const estadoVista = { disponible: true, malla_vigente: true, videos: [] };
+let marco = { left: 34, top: 48, width: 800, height: 600 };
+lienzo.parentElement = { getBoundingClientRect: () => marco };
+lienzo.getBoundingClientRect = () => {
+  const { x, y, escala } = aplicacion.zoomTripode;
+  return {
+    left: marco.left + x * marco.width, top: marco.top + y * marco.height,
+    width: marco.width * escala, height: marco.height * escala,
+  };
+};
+global.createImageBitmap = async () => ({ width: 1920, height: 1080, close() {} });
+enviarSesion({ fase: "listo" }, estadoVista);
+cambiarPestana("ordenes");
+const camara = sockets.find(s => s.url.includes("/ws/camara/tripode"));
+assert.ok(camara.url.includes("casillas=1"));
+
+async function mostrarImagen(datos) {
+  camara.onmessage({ data: JSON.stringify(datos) });
+  camara.onmessage({ data: new Blob() });
+  await vaciarMicrotareas();
+}
+
+function puntero([x, y]) {
+  const proporcion = Math.min(marco.width / 1920, marco.height / 1080);
+  const u = (marco.width - 1920 * proporcion) / 2 + x * proporcion;
+  const v = (marco.height - 1080 * proporcion) / 2 + y * proporcion;
+  const zoom = aplicacion.zoomTripode;
+  return {
+    button: 0, pointerId: 7, buttons: 0,
+    clientX: marco.left + zoom.x * marco.width + u * zoom.escala,
+    clientY: marco.top + zoom.y * marco.height + v * zoom.escala,
+  };
+}
+
+function pulsarCasilla(evento) {
+  lienzo.listeners.pointerdown(evento);
+  lienzo.listeners.pointerup(evento);
+}
+
+async function comprobarPunto(nombre, pixel) {
+  const evento = puntero(pixel);
+  lienzo.listeners.pointermove(evento);
+  assert.strictEqual(elementos.nombreCasilla.textContent, nombre);
+  assert.strictEqual(elementos.casillaCursor.getAttribute("points"), geometria.casillas[nombre].join(" "));
+  assert.strictEqual(peticiones.length, 0);
+  pulsarCasilla(evento);
+  const enviada = peticiones.shift();
+  assert.strictEqual(enviada.ruta, "/api/base/ir");
+  assert.deepStrictEqual(JSON.parse(enviada.opciones.body), { casilla: nombre, version_malla: "inicial" });
+  assert.strictEqual(elementos.campoCasilla.value, nombre);
+  assert.strictEqual(elementos.casillaDestino.getAttribute("points"), geometria.casillas[nombre].join(" "));
+  resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
+  await vaciarMicrotareas();
+  enviarEstado({ fase: "listo" }, estadoVista);
+  assert.strictEqual(elementos.casillaDestino.getAttribute("points"), "");
+}
+
+async function probarVentana(tamano, escala) {
+  marco = { ...marco, ...tamano };
+  for (const [nombre, puntos] of Object.entries(posiciones)) {
+    aplicarZoomTripode(1, 0, 0);
+    const centro = puntero(puntos[0]);
+    const x = 0.5 - escala * (centro.clientX - marco.left) / marco.width;
+    const y = 0.5 - escala * (centro.clientY - marco.top) / marco.height;
+    aplicarZoomTripode(escala, x, y);
+    assert.strictEqual(lienzo.style.transform, elementos.resaltesTripode.style.transform);
+    for (const pixel of puntos) await comprobarPunto(nombre, pixel);
+  }
+}
+
+async function probarGeometria() {
+  await mostrarImagen(geometria);
+  for (const escala of [1, 3]) {
+    await probarVentana({ width: 800, height: 600 }, escala);
+    await probarVentana({ width: 1280, height: 530 }, escala);
+  }
+  assert.strictEqual(peticiones.length, 0);
+  console.log("JS_OK");
+}
+
+async function probarBloqueos() {
+  await mostrarImagen(geometria);
+  const evento = puntero(posiciones.G11[0]);
+  enviarEstado({ fase: "pausado" }, estadoVista);
+  pulsarCasilla(evento);
+  assert.ok(elementos.errorViaje.textContent.includes("pausa"));
+  const navegacion = { activo: true, destino: "Depósito", casilla: "L7" };
+  wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado: estadoBase, navegacion }) });
+  elementos.campoCasilla.value = "L7";
+  pulsarCasilla(evento);
+  assert.strictEqual(elementos.campoCasilla.value, "L7");
+  assert.ok(elementos.errorViaje.textContent.includes("Viaje en curso"));
+  assert.strictEqual(elementos.casillaDestino.getAttribute("points"), geometria.casillas.L7.join(" "));
+  enviarEstado({ fase: "listo" }, { ...estadoVista, malla_vigente: false });
+  pulsarCasilla(evento);
+  assert.strictEqual(elementos.casillaDestino.getAttribute("points"), "");
+  enviarEstado({ fase: "listo" }, estadoVista);
+  lienzo.listeners.pointerdown(evento);
+  await mostrarImagen({ version_malla: "nueva", casillas: { H8: geometria.casillas.G11 } });
+  lienzo.listeners.pointerup(evento);
+  lienzo.listeners.pointermove(evento);
+  assert.strictEqual(elementos.nombreCasilla.textContent, "H8");
+  await mostrarImagen({ version_malla: null, casillas: null });
+  assert.strictEqual(elementos.nombreCasilla.textContent, "");
+  pulsarCasilla(evento);
+  assert.strictEqual(peticiones.length, 0);
+  console.log("JS_OK");
+}
+
+async function probarInterrupciones() {
+  await mostrarImagen(geometria);
+  const evento = puntero(posiciones.G11[0]);
+  lienzo.listeners.pointerdown(evento);
+  pulsarTecla("Escape");
+  lienzo.listeners.pointerup(evento);
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/parar"]);
+  lienzo.listeners.pointerdown(evento);
+  listeners["win:blur"]();
+  lienzo.listeners.pointerup(evento);
+  tiempoActual += UMBRAL_CAMARA_CONGELADA_MS + 1;
+  pulsarCasilla(evento);
+  camara.onmessage({ data: JSON.stringify({ ...geometria, version_malla: "pendiente" }) });
+  camara.onmessage({ data: new Blob() });
+  camara.close();
+  camara.onclose();
+  await vaciarMicrotareas();
+  assert.strictEqual(aplicacion.geometriaTripode, null);
+  pulsarCasilla(evento);
+  assert.strictEqual(peticiones.length, 1);
+  console.log("JS_OK");
+}
+
+async function probarGestos() {
+  await mostrarImagen(geometria);
+  const evento = puntero(posiciones.G11[0]);
+  pulsarCasilla({ ...evento, button: 2 });
+  pulsarCasilla({ ...evento, clientY: marco.top + 5 });
+  pulsarCasilla(puntero([1, 1]));
+  lienzo.listeners.pointerdown(evento);
+  lienzo.listeners.pointerup({ ...evento, clientX: evento.clientX + 6 });
+  lienzo.listeners.pointerdown(evento);
+  lienzo.listeners.pointermove({ ...evento, buttons: 1, clientX: evento.clientX + 8, movementX: 8, movementY: 0 });
+  lienzo.listeners.pointerup(evento);
+  assert.strictEqual(peticiones.length, 0);
+  assert.ok(elementos.rotuloTripode.textContent.includes("Clic"));
+  aplicarZoomTripode(3, -1, -1);
+  lienzo.listeners.dblclick();
+  assert.strictEqual(aplicacion.zoomTripode.escala, 3);
+  cambiarPestana("yolo");
+  assert.ok(elementos.rotuloTripode.textContent.includes("Doble clic"));
+  lienzo.listeners.dblclick();
+  assert.strictEqual(aplicacion.zoomTripode.escala, 1);
+  pulsarCasilla(evento);
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/parar"]);
+  cambiarPestana("ordenes");
+  lienzo.listeners.pointerdown(evento);
+  lienzo.listeners.pointerup({ ...evento, clientX: evento.clientX + 5 });
+  assert.strictEqual(peticiones[1].ruta, "/api/base/ir");
+  console.log("JS_OK");
+}
+"""
+
+ESCENARIO_SEGUIR_ROBOT_JS = """
+const lienzo = elementos.lienzoTripode;
+Object.assign(lienzo, { width: 1920, height: 1080 });
+let marco = { left: 0, top: 0, width: 960, height: 540 };
+lienzo.parentElement = { getBoundingClientRect: () => marco };
+enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, videos: [] });
+cambiarPestana("ordenes");
+function enviarViaje(activo, robot_pixel = null) {
+  const navegacion = { activo, destino: "G11", casilla: "G11", robot_pixel };
+  wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado: { ...estadoBase, fase: "listo" }, navegacion }) });
+}
+const zoom = () => Object.values(aplicacion.zoomTripode).map(valor => Math.round(valor * 1000) / 1000 + 0);
+const rueda = (deltaY) => lienzo.listeners.wheel({ deltaY, clientX: 480, clientY: 270, preventDefault() {} });
+
+enviarViaje(false, [960, 540]);
+assert.deepStrictEqual(zoom(), [1, 0, 0]);
+enviarViaje(true);
+assert.deepStrictEqual(zoom(), [1, 0, 0]);
+enviarViaje(true, [960, 540]);
+assert.deepStrictEqual(zoom(), [2.5, -0.75, -0.75]);
+assert.ok(lienzo.classList.contains("zoom-suave") && elementos.resaltesTripode.classList.contains("zoom-suave"));
+enviarViaje(true, [1152, 540]);
+assert.deepStrictEqual(zoom(), [2.5, -1, -0.75]);
+enviarViaje(true);
+assert.deepStrictEqual(zoom(), [2.5, -1, -0.75]);
+enviarViaje(true, [0, 1080]);
+assert.deepStrictEqual(zoom(), [2.5, 0, -1.5]);
+marco = { ...marco, height: 1080 };
+enviarViaje(true, [960, 1080]);
+assert.deepStrictEqual(zoom(), [2.5, -0.75, -1.375]);
+
+enviarViaje(false, [960, 1080]);
+assert.deepStrictEqual(zoom(), [1, 0, 0]);
+casillaEnCursor = () => "D4";
+const clic = { button: 0, pointerId: 1, clientX: 5, clientY: 5 };
+lienzo.listeners.pointerdown(clic);
+assert.strictEqual(aplicacion.inicioClic, null);
+tiempoActual += ESPERA_CLIC_TRAS_ALEJAR_MS;
+lienzo.listeners.pointerdown(clic);
+assert.strictEqual(aplicacion.inicioClic.casilla, "D4");
+aplicacion.inicioClic = null;
+
+enviarViaje(true, [960, 540]);
+rueda(-100);
+const elegido = zoom();
+assert.ok(!lienzo.classList.contains("zoom-suave"));
+enviarViaje(true, [100, 100]);
+enviarViaje(false, [100, 100]);
+assert.deepStrictEqual(zoom(), elegido);
+enviarViaje(true, [960, 540]);
+assert.strictEqual(zoom()[0], 2.5);
+enviarViaje(false);
+
+enviarViaje(true);
+lienzo.listeners.pointermove({ buttons: 1, movementX: 0, movementY: 0, clientX: 480, clientY: 270 });
+enviarViaje(true, [960, 540]);
+assert.deepStrictEqual(zoom(), [1, 0, 0]);
+enviarViaje(false);
+
+aplicarZoomTripode(3, -1, -1);
+enviarViaje(false, [960, 540]);
+aplicacion.salidaPendiente = { cancelada: false, casilla: "L6" };
+actualizarViaje();
+assert.deepStrictEqual(zoom(), [3, -1, -1]);
+aplicacion.salidaPendiente = null;
+actualizarViaje();
+assert.deepStrictEqual(zoom(), [3, -1, -1]);
+
+aplicacion.pestanaActiva = "yolo";
+enviarViaje(true, [960, 540]);
+enviarViaje(false, [960, 540]);
+assert.deepStrictEqual(zoom(), [3, -1, -1]);
+aplicacion.pestanaActiva = "ordenes";
+
+const padre = lienzo.parentElement;
+lienzo.parentElement = null;
+enviarViaje(true, [960, 540]);
+assert.ok(elementos.estadoViaje.textContent.includes("G11"));
+lienzo.parentElement = padre;
+enviarViaje(true, [960, 540]);
+assert.strictEqual(zoom()[0], 2.5);
+wsControl.onclose({ code: 1006 });
+assert.deepStrictEqual(zoom(), [1, 0, 0]);
+assert.ok(elementos.capaDesconexion.classList.contains("visible"));
+console.log("JS_OK");
+"""
+
+
 # --- Internas ---
+
+
+def _escenario_casillas(prueba):
+    calculada = _malla_real()
+    geometria = {
+        "version_malla": "inicial",
+        "casillas": malla_vista.casillas_proyectadas(calculada),
+    }
+    posiciones = {}
+    for nombre, limites in {
+        "A1": (0, 0, 10, 10),
+        "G11": (60, 100, 70, 110),
+        "M7": (120, 60, 133, 70),
+        "M13": (120, 120, 133, 131),
+    }.items():
+        izquierda, cerca, derecha, lejos = limites
+        x, y = malla_vista.centro_casilla(calculada, nombre)
+        margen = 0.1
+        puntos = [
+            (x, y, 0),
+            (izquierda + margen, y, 0),
+            (derecha - margen, y, 0),
+            (x, cerca + margen, 0),
+            (x, lejos - margen, 0),
+        ]
+        posiciones[nombre] = calculada.a_pixel(puntos).tolist()
+    escenario = ESCENARIO_CASILLAS_JS.replace("__GEOMETRIA__", json.dumps(geometria))
+    return escenario.replace("__POSICIONES__", json.dumps(posiciones)) + prueba + "();"
 
 
 def _extraer_script_panel() -> str:
@@ -818,7 +1455,8 @@ def _ejecutar_prueba_js(caso_js: str) -> subprocess.CompletedProcess[str]:
     codigo_panel = _extraer_script_panel()
     guion = PREAMBULO_DOM_JS.replace("__CODIGO_PANEL__", codigo_panel) + "\n" + caso_js
     return subprocess.run(
-        ["node", "-e", guion],
+        ["node"],
+        input=guion,
         capture_output=True,
         text=True,
         timeout=TIMEOUT_NODE_SEGUNDOS,
@@ -864,7 +1502,7 @@ class GrabacionPanelFichasTest(unittest.TestCase):
     ) -> None:
         self._assert_js_ok(ESCENARIO_BARRA_Y_SUBTOTAL_PROGRESO_JS)
 
-    def test_cambio_pestana_y_websocket_tripode_solo_visible_en_yolo(self) -> None:
+    def test_cambio_entre_agarre_y_yolo_con_websocket_tripode(self) -> None:
         self._assert_js_ok(ESCENARIO_YOLO_PESTANAS_Y_WS_TRIPODE_JS)
 
     def test_yolo_reconexion_manual_cancela_temporizador_pendiente(self) -> None:
@@ -882,8 +1520,261 @@ class GrabacionPanelFichasTest(unittest.TestCase):
     def test_yolo_avisos_null_no_disponible_y_malla_no_vigente(self) -> None:
         self._assert_js_ok(ESCENARIO_YOLO_AVISOS_ESTADO_JS)
 
+    def test_yolo_zoom_fija_el_cursor_y_no_sale_de_la_imagen(self) -> None:
+        self._assert_js_ok(ESCENARIO_YOLO_ZOOM_JS)
+
+    def test_tripode_compartido_entre_yolo_y_ordenes(self):
+        html = RUTA_PANEL_HTML.read_text(encoding="utf-8")
+        self.assertEqual(html.count('id="lienzo-tripode"'), 1)
+        self._assert_js_ok(ESCENARIO_TRIPODE_COMPARTIDO_JS)
+
+    def test_clic_centro_y_bordes_con_zoom_y_bandas(self):
+        self._assert_js_ok(_escenario_casillas("probarGeometria"))
+
+    def test_clic_bloqueado_y_cambio_malla(self):
+        self._assert_js_ok(_escenario_casillas("probarBloqueos"))
+
+    def test_interrumpir_clic_y_descartar_imagen_de_socket_cerrado(self):
+        self._assert_js_ok(_escenario_casillas("probarInterrupciones"))
+
+    def test_yolo_reserva_sitio_para_los_botones_de_grabar(self):
+        html = RUTA_PANEL_HTML.read_text(encoding="utf-8")
+        self.assertIn(".vista-tripode > * { flex: none; }", html)
+
+    def test_zoom_sigue_al_robot_y_vuelve_al_llegar(self):
+        self._assert_js_ok(ESCENARIO_SEGUIR_ROBOT_JS)
+
+    def test_arrastre_doble_clic_y_yolo(self):
+        self._assert_js_ok(_escenario_casillas("probarGestos"))
+
+    def test_ordenes_ir_campo_y_paradas(self):
+        self._assert_js_ok(ESCENARIO_NAVEGACION_JS)
+
+    def test_ordenes_velocidad(self):
+        self._assert_js_ok(ESCENARIO_VELOCIDAD_JS)
+
+    def test_ordenes_girar(self):
+        self._assert_js_ok(ESCENARIO_GIRAR_JS)
+
+    def test_ordenes_casilla_invertida(self):
+        self._assert_js_ok(ESCENARIO_NAVEGACION_JS.replace(" g11 ", " 11g "))
+
+    def test_deposito_sin_casilla_y_estado_del_tramo(self):
+        self.assertIn(
+            'id="boton-deposito"', RUTA_PANEL_HTML.read_text(encoding="utf-8")
+        )
+        self._assert_js_ok(ESCENARIO_DEPOSITO_JS)
+
+    def test_tecla_y_boton_paran_incluso_si_no_se_permite_mover(self):
+        for caso in ("front", "wrist", "pausa", "modificador", "normal"):
+            with self.subTest(caso=caso):
+                self._assert_js_ok(ESCENARIO_PARADA_MANUAL_JS.replace("__CASO__", caso))
+
+    def test_parar_conectado_aunque_no_se_vea_un_viaje(self):
+        self._assert_js_ok(ESCENARIO_PARADA_SIN_VIAJE_VISIBLE_JS)
+
+    def test_parada_sin_confirmacion_cierra_el_control(self):
+        respuestas = (
+            'peticion.reject(new Error("red"));',
+            "peticion.resolve({ok: false, json: async () => ({})});",
+            "peticion.resolve({ok: true, json: async () => ({aceptada: false})});",
+            "peticion.resolve({ok: true, json: async () => ({})});",
+        )
+        for respuesta in respuestas:
+            with self.subTest(respuesta=respuesta):
+                self._assert_js_ok(
+                    ESCENARIO_FALLO_PARADA_JS.replace("__RESPUESTA__", respuesta)
+                )
+
+    def test_fallo_de_parada_tardio_no_cierra_la_sesion_nueva(self):
+        self._assert_js_ok(ESCENARIO_PARADA_TARDIA_JS)
+
+    def test_pagehide_envia_parada_persistente(self):
+        self._assert_js_ok(ESCENARIO_PAGEHIDE_JS)
+
+    def test_rechazo_sin_detalle_informa_de_la_base(self):
+        self._assert_js_ok(ESCENARIO_ERROR_BASE_JS)
+
+    def test_ordenes_rechazo_y_parada_con_salida_pendiente(self):
+        self._assert_js_ok(ESCENARIO_PARADA_PENDIENTE_JS)
+
     def test_yolo_ignora_espacio_y_mantiene_wasd_en_listo(self) -> None:
         self._assert_js_ok(ESCENARIO_YOLO_TECLADO_ESPACIO_Y_WASD_JS)
+
+    def test_configuracion_y_teclado_en_campo_voz_y_resalte(self) -> None:
+        escenario = """
+        enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, grabando: false, videos: [] });
+        cambiarPestana("configuracion");
+        assert.strictEqual(elementosPorId["vista-tripode"].classList.contains("oculta"), true);
+        const enviadosAntes = wsControl.enviados.length;
+        pulsarTecla("KeyW");
+        pulsarTecla("Space");
+        assert.strictEqual(wsControl.enviados.length, enviadosAntes);
+
+        cambiarPestana("ordenes");
+        const campoVoz = crearElemento("voz-orden-escrita");
+        campoVoz.tagName = "INPUT";
+        document.activeElement = campoVoz;
+
+        const peticionesAntes = peticiones.length;
+        pulsarTecla("KeyW");
+        assert.strictEqual(wsControl.enviados.length, enviadosAntes);
+
+        let prevenidoSinViaje = false;
+        listeners["win:keydown"]({
+          code: "Space", key: " ", repeat: false,
+          ctrlKey: false, altKey: false, metaKey: false, shiftKey: false,
+          preventDefault() { prevenidoSinViaje = true; },
+        });
+        assert.strictEqual(prevenidoSinViaje, false);
+        assert.strictEqual(peticiones.length, peticionesAntes);
+
+        aplicacion.navegacion = { activo: true, destino: "G11", mensaje: "En marcha." };
+        let prevenidoConViaje = false;
+        listeners["win:keydown"]({
+          code: "Space", key: " ", repeat: false,
+          ctrlKey: false, altKey: false, metaKey: false, shiftKey: false,
+          preventDefault() { prevenidoConViaje = true; },
+        });
+        assert.strictEqual(prevenidoConViaje, true);
+        assert.strictEqual(peticiones[peticiones.length - 1].ruta, "/api/base/parar");
+
+        pulsarTecla("Escape");
+        assert.strictEqual(peticiones[peticiones.length - 1].ruta, "/api/base/parar");
+
+        aplicacion.navegacion = null;
+        aplicacion.ultimoDibujoCamara.tripode = tiempoActual;
+        aplicacion.geometriaTripode = {
+          version_malla: 1,
+          casillas: { G11: [[1, 2], [3, 4], [5, 6]] },
+        };
+        aplicacion.salidaPendiente = { cancelada: false, casilla: "G11" };
+        pintarCasillas();
+        assert.strictEqual(elementosPorId["casilla-destino"].getAttribute("points"), "1,2 3,4 5,6");
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_css_oculta_hidden_y_campo_voz_no_mayusculas(self) -> None:
+        html = RUTA_PANEL_HTML.read_text(encoding="utf-8")
+        self.assertIn("[hidden]", html)
+        self.assertRegex(
+            html,
+            r"\.oculta[^{]*\[hidden\][^{]*\{[^}]*display:\s*none\s*!important;",
+        )
+        self.assertNotIn(".navegacion .campo-lugar", html)
+        self.assertIn(".voz-fila-principal .campo-lugar", html)
+        self.assertIn("text-transform: none;", html)
+        self.assertIn(".voz-panel-flotante", html)
+        self.assertIn('rel="icon"', html)
+
+    def test_viaje_quita_foco_y_limpia_propuesta_en_parar_viaje_y_desconexion(
+        self,
+    ) -> None:
+        escenario = """
+        enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, grabando: false, videos: [] });
+        cambiarPestana("ordenes");
+        let limpiadas = 0;
+        let detenidasVoz = 0;
+        let detenidasCamara = 0;
+        aplicacion.panelVoz = {
+          limpiarPropuesta() { limpiadas += 1; },
+          detener() { detenidasVoz += 1; },
+          recargarEstado() {},
+        };
+        aplicacion.panelConfiguracion = {
+          detenerCamara() { detenidasCamara += 1; },
+          recargar() {},
+        };
+
+        let blurCasilla = 0;
+        elementosPorId["campo-casilla"].blur = () => { blurCasilla += 1; };
+        document.activeElement = elementosPorId["campo-casilla"];
+        irACasilla("G11");
+        assert.strictEqual(blurCasilla, 1);
+        assert.strictEqual(limpiadas, 1);
+
+        pararViaje();
+        assert.strictEqual(limpiadas, 2);
+
+        wsControl.onclose({ code: 1006 });
+        assert.strictEqual(detenidasVoz, 1);
+        assert.strictEqual(detenidasCamara, 1);
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_fallo_o_rechazo_de_modulos_opcionales_no_bloquea_parar_ni_desconexion(
+        self,
+    ) -> None:
+        escenario = """
+        let rechazosNoCapturados = 0;
+        process.on("unhandledRejection", () => { rechazosNoCapturados += 1; });
+
+        const ordenEventos = [];
+        const fetchOriginal = global.fetch;
+        global.fetch = (ruta, opciones) => {
+          ordenEventos.push("fetch:" + ruta);
+          return fetchOriginal(ruta, opciones);
+        };
+
+        aplicacion.panelVoz = {
+          limpiarPropuesta() {
+            ordenEventos.push("limpiarPropuesta");
+            throw new Error("fallo voz");
+          },
+          detener() {
+            throw new Error("fallo detener voz");
+          },
+          recargarEstado() {
+            return Promise.reject(new Error("rechazo recargarEstado"));
+          },
+        };
+        aplicacion.panelConfiguracion = {
+          detenerCamara() {
+            throw new Error("fallo detenerCamara");
+          },
+          recargar() {
+            return Promise.reject(new Error("rechazo recargar"));
+          },
+        };
+
+        enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, grabando: false, videos: [] });
+        cambiarPestana("ordenes");
+        ordenEventos.length = 0;
+
+        pararViaje();
+        assert.strictEqual(ordenEventos[0], "fetch:/api/base/parar");
+        assert.strictEqual(ordenEventos[1], "limpiarPropuesta");
+
+        ordenEventos.length = 0;
+        irACasilla("G11");
+        assert.strictEqual(ordenEventos[0], "fetch:/api/base/ir");
+        assert.strictEqual(ordenEventos[1], "limpiarPropuesta");
+
+        cambiarPestana("configuracion");
+        assert.strictEqual(aplicacion.pestanaActiva, "configuracion");
+
+        aplicacion.teclasBaseActivas.add("KeyW");
+        wsControl.onclose({ code: 1006 });
+        assert.strictEqual(aplicacion.teclasBaseActivas.size, 0);
+        assert.notStrictEqual(aplicacion.temporizadorReconexionControl, null);
+
+        aplicacion.panelVoz = {};
+        aplicacion.panelConfiguracion = {};
+        enviarSesion({ fase: "listo" });
+        cambiarPestana("ordenes");
+        const peticionesAntes = peticiones.length;
+        pararViaje();
+        assert.strictEqual(peticiones[peticionesAntes].ruta, "/api/base/parar");
+
+        setTimeout(() => {
+          assert.strictEqual(rechazosNoCapturados, 0);
+          console.log("JS_OK");
+        }, 0);
+        dispararTemporizadores();
+        """
+        self._assert_js_ok(escenario)
 
 
 # --- Entrada ---

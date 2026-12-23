@@ -5,6 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -14,7 +15,7 @@ import malla
 import malla_vista
 import tripode
 from detector_piezas import Deteccion
-from malla_test import _malla_real, _ver
+from malla_test import _cuadro, _malla_real, _ver
 from tripode import ConflictoVideo, Tripode, TripodeNoDisponible
 
 # --- Constantes ---
@@ -166,7 +167,94 @@ def _verificar_archivos(carpeta, resumen):
         video.release()
 
 
+def _vistos_con_robot_y_caja(calculada):
+    vistos = _ver(calculada)
+    forma = malla.LADO_ROBOT_CM, malla_vista.ALTURA_ROBOT_CM
+    vistos[malla.ID_ROBOT] = calculada.a_pixel(_cuadro((65, 60), 0, forma))
+    vistos[malla.ID_CAJA] = calculada.a_pixel(
+        _cuadro((45, 50), 0, (malla.LADO_SUELO_CM, 0))
+    )
+    return vistos
+
+
 # --- Pruebas ---
+
+
+def test_memoria_de_caja_solo_bajo_la_base_y_con_la_misma_malla():
+    dispositivo = Tripode()
+    calculada = _malla_real()
+    caja = malla.Postura(119, 69, 88)
+    lejos = malla.Postura(60, 60, 0)
+    visible = tripode.LecturaNavegacion(1, calculada, lejos, caja)
+    tapada = replace(visible, instante=2, robot=malla.Postura(104, 69, 0), caja=None)
+
+    def publicar(lectura):
+        dispositivo._grabar_y_publicar(None, (b"vista", {"estado": "vigente"}, lectura))
+        return dispositivo.lectura_navegacion()
+
+    assert publicar(tapada).caja is None
+    assert publicar(visible).caja == caja
+    assert publicar(None) is None
+    assert publicar(replace(tapada, robot=None)).caja is None
+    assert publicar(tapada) == replace(tapada, caja=caja)
+    assert publicar(replace(tapada, calculada=replace(calculada))).caja is None
+    assert publicar(tapada).caja is None
+    publicar(visible)
+    assert publicar(replace(tapada, robot=lejos)).caja is None
+    assert publicar(tapada).caja is None
+    publicar(visible)
+    dudosa = replace(tapada, caja_dudosa=True)
+    assert publicar(dudosa) == dudosa
+    assert publicar(tapada).caja is None
+
+
+def test_postura_al_capturar_sin_mirar_el_video(camara, monkeypatch):
+    calculada = _malla_real()
+    escena = malla_vista.construir_escena(calculada)
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    dispositivo = Tripode(fuente=camara.abrir)
+    dispositivo._detector = Mock()
+    dispositivo._detector.actualizar.return_value = ()
+    vistos = _vistos_con_robot_y_caja(calculada)
+    reloj = Mock(return_value=1.0)
+    monkeypatch.setattr(tripode, "monotonic", reloj)
+
+    def detectar(_imagen):
+        reloj.return_value = 2.0
+        return vistos
+
+    monkeypatch.setattr(malla, "detectar", detectar)
+    dispositivo._capturar(camara, gestor)
+    robot, instante = dispositivo.postura_robot()
+    assert instante == 1.0
+    assert robot.y == pytest.approx(65.5)
+    assert dispositivo.lectura_navegacion().caja.x == pytest.approx(45)
+    del vistos[malla.ID_ROBOT]
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.postura_robot() is None
+    assert dispositivo.lectura_navegacion().instante == 2.0
+    vistos.clear()
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.lectura_navegacion() is None
+
+
+def test_robot_recordado_filtra_piezas_sin_pasarse_a_navegacion(camara, monkeypatch):
+    escena = malla_vista.construir_escena(_malla_real())
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    dispositivo = Tripode(fuente=camara.abrir)
+    dispositivo._detector = Mock()
+    vistos = _vistos_con_robot_y_caja(escena.calculada)
+    esquinas = vistos[malla.ID_ROBOT]
+    caja = (*esquinas.min(axis=0), *esquinas.max(axis=0))
+    dispositivo._detector.actualizar.return_value = [replace(PIEZA, caja=caja)]
+    monkeypatch.setattr(malla, "detectar", lambda imagen: vistos)
+    monkeypatch.setattr(malla_vista, "time", Mock(monotonic=Mock(return_value=1.0)))
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.lectura_navegacion().robot is not None
+    del vistos[malla.ID_ROBOT]
+    dispositivo._capturar(camara, gestor)
+    assert not escena.anclas_piezas
+    assert dispositivo.lectura_navegacion().robot is None
 
 
 def test_vista_pintada_y_video_crudo(captura, camara, tmp_path):
@@ -842,3 +930,47 @@ def test_rearranque_espera_al_detector_anterior(captura, monkeypatch, detector_l
     captura.arrancar()
     _esperar(lambda: captura.estado()["disponible"])
     assert captura._detector is not anterior
+
+
+@pytest.mark.parametrize("dudosa", [True, False])
+def test_memoria_lejos_caduca_desde_la_ultima_deteccion(dudosa):
+    memoria = tripode._MemoriaCaja()
+    caja = malla.Postura(119, 69, 88)
+    visible = tripode.LecturaNavegacion(
+        0, _malla_real(), malla.Postura(60, 60, 0), caja
+    )
+    memoria.actualizar(visible)
+    perdida = replace(
+        visible, instante=tripode.MEMORIA_CAJA_S, caja=None, caja_dudosa=dudosa
+    )
+    recordada = memoria.actualizar(perdida)
+    assert recordada.caja == caja and recordada.caja_recordada
+    assert (
+        memoria.actualizar(replace(perdida, instante=perdida.instante + 0.01)).caja
+        is None
+    )
+
+
+def test_desplazamiento_aislado_antes_de_tapar_no_sustituye_la_caja():
+    memoria = tripode._MemoriaCaja()
+    caja = malla.Postura(119, 69, 88)
+    visible = tripode.LecturaNavegacion(
+        0, _malla_real(), malla.Postura(104, 69, 0), caja
+    )
+    memoria.actualizar(visible)
+    desplazada = replace(visible, instante=0.1, caja=replace(caja, x=caja.x + 10))
+    assert memoria.actualizar(desplazada) == desplazada
+    assert memoria.actualizar(replace(visible, instante=0.2, caja=None)).caja == caja
+
+
+@pytest.mark.parametrize("distancia", [25, 40, 45, 45.1])
+def test_memoria_con_ocultacion_oblicua_se_limita_a_45_cm(distancia):
+    memoria = tripode._MemoriaCaja()
+    caja = malla.Postura(119, 69, 88)
+    visible = tripode.LecturaNavegacion(
+        0, _malla_real(), malla.Postura(60, 60, 0), caja
+    )
+    memoria.actualizar(visible)
+    robot = malla.Postura(caja.x - distancia, caja.y, 0)
+    tapada = replace(visible, instante=2, robot=robot, caja=None)
+    assert memoria.actualizar(tapada).caja == (caja if distancia <= 45 else None)

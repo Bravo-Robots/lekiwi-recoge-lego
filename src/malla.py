@@ -30,6 +30,8 @@ AMPLIACION = 2
 PRECISION_CONTORNO = 0.05
 MARGEN_CELDA = 0.25
 CORRECCION_BITS = 1.0
+# Con el paso de fábrica (10) no se lee el ArUco del robot si el brazo roza su margen blanco.
+PASO_VENTANA_UMBRAL = 4
 
 RUIDO_PIXEL = 1.0  # esquinas de ArUcos pequeños vistos de lado: medio píxel ya mueve la escala un 2 %
 RUIDO_CINTA_CM = 0.5
@@ -311,6 +313,7 @@ def detectar(imagen) -> dict:
     ajustes.polygonalApproxAccuracyRate = PRECISION_CONTORNO
     ajustes.perspectiveRemoveIgnoredMarginPerCell = MARGEN_CELDA
     ajustes.errorCorrectionRate = CORRECCION_BITS
+    ajustes.adaptiveThreshWinSizeStep = PASO_VENTANA_UMBRAL
     diccionario = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     ampliada = cv2.resize(
         imagen, None, fx=AMPLIACION, fy=AMPLIACION, interpolation=cv2.INTER_CUBIC

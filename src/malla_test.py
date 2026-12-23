@@ -13,6 +13,8 @@ from generar_arucos import DICCIONARIO_ARUCO
 
 # --- Constantes ---
 
+CARPETA_PRUEBAS = Path(__file__).with_name("datos_prueba")
+RUTA_ARUCO_ROZADO = CARPETA_PRUEBAS / "aruco_robot_rozado_por_brazo.png"
 CENTROS = {3: (0, 0), 2: (130, 0), 1: (133, 129), 0: (-1, 131)}
 ANGULOS = {3: 6.0, 2: 4.0, 1: 2.0, 0: 0.0}
 DESPLAZAMIENTO_ARUCO_CM = 20
@@ -186,6 +188,10 @@ class MallaTest(unittest.TestCase):
             vistos[malla.ID_ROBOT], real.a_pixel(cuadro), atol=1.5
         )
         self.assertEqual(malla.detectar(np.full((1080, 1920), 190, np.uint8)), {})
+
+    def test_lee_el_robot_aunque_el_brazo_roce_el_margen(self):
+        imagen = cv2.imread(str(RUTA_ARUCO_ROZADO))
+        self.assertIn(malla.ID_ROBOT, malla.detectar(imagen))
 
     def test_tripode_movido(self):
         real = _malla_real()

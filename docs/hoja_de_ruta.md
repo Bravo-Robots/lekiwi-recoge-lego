@@ -27,7 +27,10 @@
 - **Detección de piezas con YOLO:** modelo ligero en entorno separado, entrenado con ~40–60 fotos reales desde el trípode (incluidas piezas blancas sobre la tarima, con opción de clases por color).
 - **Hecho cuando:** en vivo salen en la malla virtual el robot `(x, y, θ)`, la caja y cada pieza con su posición en cm.
 
-## 3 · Ir hasta una pieza y llevarla a la caja ⬜
+## 3 · Ir hasta una pieza y llevarla a la caja 🔄
+- ✅ Ir solo a una casilla de la malla, en recta o en L (probado con el robot).
+- Pendiente de probar con el robot: clic en la casilla, orden de voz y colocarse en el depósito (encima del ArUco 4).
+- Pendiente: parar frente a la pieza a la distancia de las demos y soltarla en la caja.
 - Sin IA: navegar sobre la malla virtual (esquivando mesas/caja) hasta parar a ~15 cm frente a la pieza; tras el agarre, recoger el brazo en postura segura, volver hasta la caja fija y soltarla dentro.
 - **Hecho cuando:** llega a 9 de cada 10 piezas puestas al azar y deposita en la caja.
 

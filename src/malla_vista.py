@@ -5,17 +5,19 @@ python src/malla_vista.py ver
 """
 
 import argparse
+import re
 import string
 import sys
 import threading
 import time
 import webbrowser
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import combinations, islice, product
 from pathlib import Path
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -46,6 +48,7 @@ SEPARACION_EJE_CM = 5
 ESCALA_EJE = 0.55
 MARGEN_EJE = 3
 PUNTOS_POR_LINEA = 30
+MUESTRAS_POR_LADO = 5
 LARGO_FRENTE_CM = 20
 
 HOST_LOCAL = "127.0.0.1"
@@ -62,7 +65,13 @@ PAGINA = (
 GROSOR_MALLA = 1
 GROSOR_FLECHA = 2
 DIAMETRO_BASE_CM = 22
+ALTURA_FILTRO_ROBOT_CM = 15
+MEMORIA_ROBOT_S = 2.0
 PUNTOS_BASE = 72
+ANGULOS_BASE = np.linspace(0, 2 * np.pi, PUNTOS_BASE, endpoint=False)
+CIRCULO_BASE_CM = (DIAMETRO_BASE_CM / 2) * np.c_[
+    np.cos(ANGULOS_BASE), np.sin(ANGULOS_BASE), np.zeros(PUNTOS_BASE)
+]
 REJILLA_PX = 8
 TOLERANCIA_ANCLA_PX = 2
 MARGEN_CARTEL = 5
@@ -114,6 +123,9 @@ class Escena:
     marcadores: tuple
     anclas_piezas: tuple = ()
     ejes: tuple = ()
+    version: str = field(default_factory=lambda: uuid4().hex)
+    robot_para_filtro: malla.Postura | None = field(default=None, init=False)
+    filtrar_hasta: float = field(default=0.0, init=False)
 
 
 @dataclass(frozen=True)
@@ -257,25 +269,31 @@ def _a_vista(pixeles):
     return np.round(np.asarray(pixeles) * ESCALA_VISTA).astype(np.int32)
 
 
-def _base_robot(calculada, situado):
-    angulos = np.linspace(0, 2 * np.pi, PUNTOS_BASE, endpoint=False)
-    radio = DIAMETRO_BASE_CM / 2
-    suelo = np.c_[
-        situado.x + radio * np.cos(angulos),
-        situado.y + radio * np.sin(angulos),
-        np.zeros(PUNTOS_BASE),
-    ]
-    return _a_vista(calculada.a_pixel(suelo))
+def _base_robot(situado):
+    return CIRCULO_BASE_CM + (situado.x, situado.y, 0)
+
+
+def _posturas(escena, vistos):
+    if escena is None or not malla.vigente(escena.calculada, vistos):
+        return None
+    posturas = {}
+    for nombre, identificador, medidas, _ in escena.marcadores:
+        esquinas = vistos.get(identificador)
+        if esquinas is None or not malla.es_creible(
+            escena.calculada, esquinas, medidas
+        ):
+            continue
+        _, altura = medidas
+        centro = malla.postura(escena.calculada, esquinas, altura)
+        posturas[identificador] = _desplazar(centro, DESVIO_CENTRO_CM.get(nombre, 0.0))
+    return posturas
 
 
 def _pintar_marcador(vista, calculada, marcador):
-    nombre, esquinas, altura, color = marcador
-    situado = _desplazar(
-        malla.postura(calculada, esquinas, altura), DESVIO_CENTRO_CM.get(nombre, 0.0)
-    )
-    posicion = _casilla(calculada, situado.x, situado.y)
+    nombre, esquinas, altura, color, situado = marcador
+    posicion = casilla_de_postura(calculada, situado)
     if nombre == "robot":
-        contorno = _base_robot(calculada, situado)
+        contorno = _a_vista(calculada.a_pixel(_base_robot(situado)))
         frente = _a_vista(
             calculada.a_pixel(np.c_[_flecha(situado), np.full(2, altura)])
         )
@@ -298,29 +316,49 @@ def _pintar_vista(escena, imagen, vistos):
         imagen, None, fx=ESCALA_VISTA, fy=ESCALA_VISTA, interpolation=cv2.INTER_AREA
     )
     if escena is None:
-        return vista, False, []
+        return vista, None, []
     cv2.polylines(vista, escena.lineas, False, AMARILLO, GROSOR_MALLA, cv2.LINE_AA)
     _pintar_ejes(vista, escena.ejes)
-    if not malla.vigente(escena.calculada, vistos):
-        return vista, False, []
+    posturas = _posturas(escena, vistos)
+    if posturas is None:
+        return vista, None, []
     rotulos = []
-    for nombre, i, (lado, altura), color in escena.marcadores:
-        if i not in vistos or not malla.es_creible(
-            escena.calculada, vistos[i], (lado, altura)
-        ):
+    for nombre, i, (_, altura), color in escena.marcadores:
+        if i not in posturas:
             continue
-        marcador = (nombre, vistos[i], altura, color)
+        marcador = (nombre, vistos[i], altura, color, posturas[i])
         rotulos.append(_pintar_marcador(vista, escena.calculada, marcador))
-    return vista, True, rotulos
+    return vista, posturas, rotulos
+
+
+def _centro_caja(caja):
+    izquierda, arriba, derecha, abajo = caja
+    return (izquierda + derecha) / 2, (arriba + abajo) / 2
+
+
+def _filtrar_robot(escena, robot, piezas):
+    ahora = time.monotonic()
+    if robot is not None:
+        escena.robot_para_filtro = robot
+        escena.filtrar_hasta = ahora + MEMORIA_ROBOT_S
+    elif ahora > escena.filtrar_hasta:
+        escena.robot_para_filtro = None
+    if escena.robot_para_filtro is None or not piezas or isinstance(piezas, str):
+        return piezas
+    base = _base_robot(escena.robot_para_filtro)
+    cilindro = np.vstack((base, base + (0, 0, ALTURA_FILTRO_ROBOT_CM)))
+    zona = cv2.convexHull(escena.calculada.a_pixel(cilindro).astype(np.float32))
+    return [
+        pieza
+        for pieza in piezas
+        if cv2.pointPolygonTest(zona, _centro_caja(pieza.caja), False) < 0
+    ]
 
 
 def _textos_piezas(piezas, calculada):
     if calculada is None:
         return [pieza.etiqueta for pieza in piezas]
-    centros = [
-        ((x + derecha) / 2, (y + abajo) / 2)
-        for x, y, derecha, abajo in (pieza.caja for pieza in piezas)
-    ]
+    centros = [_centro_caja(pieza.caja) for pieza in piezas]
     posiciones = calculada.a_suelo(centros, ALTURA_PIEZA_CM / 2)
     return [
         f"{pieza.etiqueta} {_casilla(calculada, x, y)}"
@@ -630,6 +668,75 @@ def _codificar_jpeg(vista):
 # --- API pública ---
 
 
+def casillas_proyectadas(calculada):
+    """Contornos en píxeles de la vista, con la distorsión de la cámara."""
+    columnas, filas = _tablero(calculada)
+    ancho, fondo = _medidas_suelo(calculada)
+    bordes_x = [*range(0, columnas * PASO_CM, PASO_CM), ancho]
+    bordes_y = [*range(0, filas * PASO_CM, PASO_CM), fondo]
+    casillas = {}
+    for fila in range(filas):
+        cerca, lejos = bordes_y[fila : fila + 2]
+        for columna in range(columnas):
+            izquierda, derecha = bordes_x[columna : columna + 2]
+            casillas[f"{COLUMNAS[columna]}{fila + 1}"] = [
+                (izquierda, cerca, 0),
+                (derecha, cerca, 0),
+                (derecha, lejos, 0),
+                (izquierda, lejos, 0),
+            ]
+    esquinas = np.array(list(casillas.values()))
+    lados = np.linspace(
+        esquinas,
+        np.roll(esquinas, -1, axis=1),
+        MUESTRAS_POR_LADO,
+        endpoint=False,
+        axis=2,
+    )
+    pixeles = calculada.a_pixel(lados) * ESCALA_VISTA
+    contornos = pixeles.reshape(len(casillas), -1, 2).round(2).tolist()
+    return dict(zip(casillas, contornos, strict=True))
+
+
+def casilla_de_postura(calculada, postura):
+    return _casilla(calculada, postura.x, postura.y)
+
+
+def pixel_de_postura(calculada, postura):
+    """Punto del suelo bajo la postura, en píxeles de la vista."""
+    suelo = [[postura.x, postura.y, 0]]
+    return (calculada.a_pixel(suelo)[0] * ESCALA_VISTA).round(1).tolist()
+
+
+def normalizar_casilla(casilla):
+    texto = casilla.strip().upper()
+    if re.fullmatch(r"[1-9][0-9]*[A-Z]", texto):
+        return texto[-1] + texto[:-1]
+    return texto
+
+
+def centro_casilla(calculada, casilla):
+    casilla = normalizar_casilla(casilla)
+    columnas, filas = _tablero(calculada)
+    if (
+        not re.fullmatch(r"[A-Z][1-9][0-9]*", casilla)
+        or len(casilla) > len(str(filas)) + 1
+    ):
+        raise ValueError(
+            "Casilla inválida. Escribe una letra y una fila, por ejemplo G11."
+        )
+    columna, fila = COLUMNAS.index(casilla[0]), int(casilla[1:]) - 1
+    if columna >= columnas or fila >= filas:
+        raise ValueError(f"La casilla {casilla} no existe en esta malla.")
+    return (columna + 0.5) * PASO_CM, (fila + 0.5) * PASO_CM
+
+
+def dentro_malla(calculada, postura):
+    # La tolerancia del rótulo de la vista no amplía la zona de movimiento.
+    ancho, fondo = _medidas_suelo(calculada)
+    return 0 <= postura.x <= ancho and 0 <= postura.y <= fondo
+
+
 @contextmanager
 def abrir_camara():
     camara = cv2.VideoCapture(RUTA_CAMARA, cv2.CAP_V4L2)
@@ -689,7 +796,17 @@ def zona_piezas(escena, imagen):
 def vista_jpeg(escena, imagen, vistos=None, piezas=()):
     if escena is not None and vistos is None:
         vistos = malla.detectar(imagen)
-    vista, vigente, rotulos = _pintar_vista(escena, imagen, vistos)
+    jpeg, posturas = vista_con_posturas(escena, imagen, (vistos, piezas))
+    return jpeg, posturas is not None
+
+
+def vista_con_posturas(escena, imagen, detecciones):
+    """Devuelve el JPEG y sus posturas por ArUco, o None si la malla no es vigente."""
+    vistos, piezas = detecciones
+    vista, posturas, rotulos = _pintar_vista(escena, imagen, vistos)
+    vigente = posturas is not None
+    if vigente:
+        piezas = _filtrar_robot(escena, posturas.get(malla.ID_ROBOT), piezas)
     avisos = [AVISO_TRIPODE] if escena is not None and not vigente else []
     etiquetas = []
     if isinstance(piezas, str):
@@ -699,7 +816,7 @@ def vista_jpeg(escena, imagen, vistos=None, piezas=()):
     rotulos.extend(_anclar_rotulos(etiquetas, escena))
     ejes = escena.ejes if escena is not None else ()
     _pintar_carteles(vista, rotulos, Reservas(tuple(avisos), ejes))
-    return _codificar_jpeg(vista), vigente
+    return _codificar_jpeg(vista), posturas
 
 
 # --- Punto de entrada ---

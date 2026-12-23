@@ -1,0 +1,1613 @@
+"""Simulación determinista de la base y del trípode, sin dispositivos."""
+
+import math
+import random
+import threading
+from collections import deque
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+
+import malla_vista
+import navegacion
+from malla import Postura
+from malla_test import _malla_real
+from navegacion import PARADA, Navegacion, ViajeRechazado, calcular_orden
+from tripode import LecturaNavegacion, _MemoriaCaja
+
+# --- Constantes ---
+
+PASOS_POR_SEGUNDO = 140
+IMAGENES_POR_SEGUNDO = 14
+PASOS_POR_IMAGEN = PASOS_POR_SEGUNDO // IMAGENES_POR_SEGUNDO
+PASOS_POR_ORDEN = round(navegacion.PERIODO_CONTROL_S * PASOS_POR_SEGUNDO)
+RETRASO_S = 0.2
+PASOS_RETRASO = round(RETRASO_S * PASOS_POR_SEGUNDO)
+ESPERA_HILO_S = 2
+EDAD_CONGELADA_S = navegacion.EDAD_MAXIMA_S + navegacion.PERIODO_CONTROL_S
+CADUCIDAD_S = 0.2
+VELOCIDAD_CM_S = 10
+GIRO_GRADOS_S = 30
+VELOCIDAD_GIRO_GRADOS_S = GIRO_GRADOS_S * navegacion.GIRO_MAXIMO
+VELOCIDAD_MEDIDA_GRADOS_S = 12.7
+FRECUENCIA_MEDIDA_HZ = 15
+RETRASO_IMAGENES = round(RETRASO_S * FRECUENCIA_MEDIDA_HZ)
+DESVIACION_RUMBO_GRADOS = 0.45
+PROBABILIDAD_PICO_RUMBO = 0.09
+PICO_RUMBO_GRADOS = 5.75
+INTERVALO_GIRO_S = 0.5
+RUIDO_CM = 0.5
+RUIDO_GRADOS = 1
+PICO_BAJO_MARGEN_GRADOS = navegacion.MARGEN_RUMBO_GRADOS - RUIDO_GRADOS
+SEMILLA = 17
+LIMITE_SIMULACION_S = 45
+INICIO = Postura(60, 60, 0)
+DESTINO = "G11"
+CENTRO = (65, 105)
+MALLA = _malla_real()
+CAJA = Postura(119, 69, 88)
+CENTRO_CAJA = (CAJA.x, CAJA.y)
+RUMBO_CAJA = -2
+EJE_CAJA = (math.cos(math.radians(RUMBO_CAJA)), math.sin(math.radians(RUMBO_CAJA)))
+ESPERA = Postura(CAJA.x - 25 * EJE_CAJA[0], CAJA.y - 25 * EJE_CAJA[1], 90)
+OCULTACION_CM = 15
+CASILLAS_SALIDA = ("C3", "D9", "G11", "H4", "K10", "L4")
+RUMBOS_SALIDA = (0, 90, 180, -135)
+JUNTO_AL_ARUCO_SUELO = Postura(10, 10, 0)
+GIRO_DERECHA = -90
+GIRO_IZQUIERDA = 90
+MEDIA_VUELTA = 180
+SALTOS_RUMBO = (-MEDIA_VUELTA, GIRO_DERECHA, GIRO_IZQUIERDA, MEDIA_VUELTA)
+GIRO_COMPLETADO = "Giro completado."
+
+
+# --- Tipos ---
+
+
+class OrdenNoPermitida(Exception):
+    pass
+
+
+class Simulador:
+    def __init__(self, inicio=INICIO, error_rumbo=0, caja=None):
+        self.robot = inicio
+        self.error_rumbo = error_rumbo
+        self.azar = random.Random(SEMILLA)
+        self.paso = 0
+        self.visible = True
+        self.caja = caja
+        self.memoria = _MemoriaCaja()
+        self.ocultaciones = 0
+        self.alcance_ocultacion = OCULTACION_CM
+        self.malla = MALLA
+        self.fase = "listo"
+        self.traccion = 1.0
+        self.deriva = 0.0
+        self.deriva_angular_por_cm = 0.0
+        self.orden = PARADA
+        self.vence = 0
+        self.recorrido = 0.0
+        self.lectura = self.memoria.actualizar(self._captura(-RETRASO_S))
+        self.pendientes = deque(
+            self._captura(paso / PASOS_POR_SEGUNDO)
+            for paso in range(PASOS_POR_IMAGEN - PASOS_RETRASO, 1, PASOS_POR_IMAGEN)
+        )
+        self.control = Navegacion(self, self, self.reloj)
+        self.control._lanzar = Mock()
+
+    def _medir(self, postura, error_rumbo=0):
+        ruido = self.azar.uniform
+        return Postura(
+            postura.x + ruido(-RUIDO_CM, RUIDO_CM),
+            postura.y + ruido(-RUIDO_CM, RUIDO_CM),
+            postura.angulo + error_rumbo + ruido(-RUIDO_GRADOS, RUIDO_GRADOS),
+        )
+
+    def _captura(self, instante):
+        if self.malla is None:
+            return None
+        postura = self._medir(self.robot, self.error_rumbo)
+        caja = self.caja
+        if (
+            caja
+            and math.hypot(self.robot.x - caja.x, self.robot.y - caja.y)
+            < self.alcance_ocultacion
+        ):
+            caja = None
+            self.ocultaciones += 1
+        elif caja:
+            caja = self._medir(caja)
+        return LecturaNavegacion(
+            instante, self.malla, postura if self.visible else None, caja
+        )
+
+    def _rodar(self):
+        if self.reloj() >= self.vence:
+            self.orden = PARADA
+        avance, lateral, giro = self.orden
+        lateral += self.deriva * math.hypot(avance, lateral)
+        factor = self.traccion * VELOCIDAD_CM_S / PASOS_POR_SEGUNDO
+        angulo = math.radians(self.robot.angulo)
+        hacia_x = avance * math.cos(angulo) - lateral * math.sin(angulo)
+        hacia_y = avance * math.sin(angulo) + lateral * math.cos(angulo)
+        recorrido = factor * math.hypot(hacia_x, hacia_y)
+        self.recorrido += recorrido
+        self.robot = Postura(
+            self.robot.x + factor * hacia_x,
+            self.robot.y + factor * hacia_y,
+            self.robot.angulo
+            + giro * GIRO_GRADOS_S / PASOS_POR_SEGUNDO
+            + self.deriva_angular_por_cm * recorrido,
+        )
+
+    def reloj(self):
+        return self.paso / PASOS_POR_SEGUNDO
+
+    def lectura_navegacion(self):
+        return self.lectura
+
+    def estado(self):
+        return {"fase": self.fase}
+
+    def mover_base(self, avance, lateral, giro):
+        if self.fase != "listo":
+            raise OrdenNoPermitida("Motor en pausa.")
+        self.orden = avance, lateral, giro
+        self.vence = self.reloj() + CADUCIDAD_S
+
+    def avanzar(self, segundos):
+        for _ in range(round(segundos * PASOS_POR_SEGUNDO)):
+            self._rodar()
+            self.paso += 1
+            if (self.paso + PASOS_RETRASO) % PASOS_POR_IMAGEN == 0:
+                self.pendientes.append(self._captura(self.reloj()))
+            if self.paso % PASOS_POR_IMAGEN == 0:
+                self.lectura = self.memoria.actualizar(self.pendientes.popleft())
+            if self.paso % PASOS_POR_ORDEN == 0 and self.control._viaje is not None:
+                self.control._paso(self.control._viaje)
+
+    def terminar(self):
+        limite = self.reloj() + LIMITE_SIMULACION_S
+        while self.control.estado()["activo"]:
+            assert self.reloj() < limite
+            self.avanzar(navegacion.PERIODO_CONTROL_S)
+        return self.control.estado()["mensaje"]
+
+    def hasta_tramo(self, nombre):
+        limite = self.reloj() + LIMITE_SIMULACION_S
+        while self.control.estado()["mensaje"] != nombre:
+            assert self.control.estado()["activo"], self.control.estado()
+            assert self.reloj() < limite
+            self.avanzar(navegacion.PERIODO_CONTROL_S)
+
+
+# --- Internas ---
+
+
+def _control_manual(lectura):
+    motor = Mock()
+    motor.estado.return_value = {"fase": "listo"}
+    tripode = Mock()
+    tripode.lectura_navegacion.return_value = lectura
+    control = Navegacion(
+        motor,
+        tripode,
+        lambda: getattr(tripode.lectura_navegacion.return_value, "instante", 0),
+    )
+    control._lanzar = Mock()
+    return control, motor, tripode
+
+
+def _leer_rumbo(control, tripode, rumbo):
+    anterior = tripode.lectura_navegacion.return_value
+    tripode.lectura_navegacion.return_value = replace(
+        anterior,
+        instante=anterior.instante + 1 / IMAGENES_POR_SEGUNDO,
+        robot=replace(anterior.robot, angulo=rumbo),
+    )
+    return control._paso(control._viaje)
+
+
+def _confirmar_rumbo(control, tripode):
+    for _ in range(navegacion.LECTURAS_RUMBO - 1):
+        assert _leer_rumbo(control, tripode, INICIO.angulo)
+
+
+def _confirmar_llegada_giro(control, tripode, rumbo):
+    for _ in range(navegacion.LECTURAS_LLEGADA):
+        if not _leer_rumbo(control, tripode, rumbo):
+            break
+    assert control.estado()["mensaje"] == GIRO_COMPLETADO
+
+
+def _ruido_rumbo(azar):
+    # Variación entre imágenes como en el trípode (p95 ≈ 3,8°, p99 ≈ 5,4°).
+    ruido = azar.gauss(0, DESVIACION_RUMBO_GRADOS)
+    if azar.random() < PROBABILIDAD_PICO_RUMBO:
+        ruido += azar.uniform(0, PICO_RUMBO_GRADOS)
+    return ruido
+
+
+def _recorrer_giro(control, tripode, grados):
+    inicio = tripode.lectura_navegacion.return_value
+    duracion = abs(grados) / VELOCIDAD_GIRO_GRADOS_S
+    pasos = math.ceil(duracion / INTERVALO_GIRO_S)
+    for paso in range(1, pasos + 1):
+        fraccion = paso / pasos
+        rumbo = inicio.robot.angulo + grados * fraccion
+        robot = replace(
+            inicio.robot, angulo=math.remainder(rumbo, navegacion.VUELTA_GRADOS)
+        )
+        tripode.lectura_navegacion.return_value = replace(
+            inicio, instante=inicio.instante + duracion * fraccion, robot=robot
+        )
+        if not control._paso(control._viaje):
+            return False
+    return _leer_rumbo(
+        control, tripode, tripode.lectura_navegacion.return_value.robot.angulo
+    )
+
+
+def _distancia_real(simulador, centro):
+    return math.dist((simulador.robot.x, simulador.robot.y), centro)
+
+
+def _comprobar_recorrido(simulador):
+    limite = simulador.reloj() + LIMITE_SIMULACION_S
+    tramos = []
+    while simulador.control.estado()["activo"]:
+        assert simulador.reloj() < limite
+        tramo = simulador.control.estado()["mensaje"]
+        if not tramos or tramos[-1] != tramo:
+            tramos.append(tramo)
+        robot = simulador.robot
+        profundidad = (robot.x - CAJA.x) * EJE_CAJA[0] + (robot.y - CAJA.y) * EJE_CAJA[
+            1
+        ]
+        assert profundidad <= 4
+        if tramo not in (navegacion.ENTRADA, navegacion.SALIDA):
+            assert _distancia_real(simulador, CENTRO_CAJA) >= 18
+        if tramo == navegacion.GIRO:
+            assert simulador.orden[:2] == (0, 0)
+        if tramo == navegacion.SALIDA or _distancia_real(simulador, CENTRO_CAJA) < 18:
+            assert simulador.orden[2] == 0
+        if tramo == navegacion.SALIDA:
+            assert simulador.orden[0] <= 0
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+    assert simulador.orden == PARADA
+    return tramos
+
+
+# --- Pruebas ---
+
+
+@pytest.mark.parametrize(
+    "rumbo, casilla, centro",
+    [
+        (0, "g11", CENTRO),
+        (90, "C5", (25, 45)),
+        (180, "J3", (95, 25)),
+        (-135, "K9", (105, 85)),
+    ],
+)
+def test_llega_con_retardo_y_ruido(rumbo, casilla, centro):
+    simulador = Simulador(replace(INICIO, angulo=rumbo))
+    rumbo_medido = simulador.lectura.robot.angulo
+    simulador.control.ir(casilla)
+    assert simulador.terminar() == "Destino alcanzado."
+    assert simulador.control.estado()["destino"] == casilla.upper()
+    assert (
+        math.dist((simulador.robot.x, simulador.robot.y), centro)
+        <= navegacion.RADIO_LLEGADA_CM
+    )
+    assert abs(simulador.robot.angulo - rumbo_medido) < RUIDO_GRADOS
+    assert simulador.orden == PARADA
+
+
+def test_ruedas_lentas_y_deriva():
+    simulador = Simulador(Postura(20, 20, -135))
+    simulador.traccion = 0.7
+    simulador.deriva = 0.18
+    simulador.control.ir("L11")
+    assert simulador.terminar() == "Destino alcanzado."
+    assert (
+        math.dist((simulador.robot.x, simulador.robot.y), (115, 105))
+        <= navegacion.RADIO_LLEGADA_CM
+    )
+    assert simulador.orden == PARADA
+
+
+def test_rumbo_invertido_se_aleja_y_cancela():
+    simulador = Simulador(error_rumbo=180)
+    simulador.control.ir(DESTINO)
+    assert "se aleja" in simulador.terminar()
+    assert simulador.recorrido <= 12
+    assert simulador.orden == PARADA
+
+
+def test_control_proporcional_y_cruce_de_angulo():
+    avance, lateral, giro = calcular_orden(
+        Postura(0, 0, 90), navegacion._Tramo("", (50, 50), 0)
+    )
+    assert avance > 0 and lateral < 0
+    assert math.hypot(avance, lateral) == pytest.approx(navegacion.VELOCIDAD_MAXIMA)
+    assert giro == -navegacion.GIRO_MAXIMO
+    avance, lateral, giro = calcular_orden(
+        Postura(0, 0, 179), navegacion._Tramo("", (5, 0), -179)
+    )
+    assert math.hypot(avance, lateral) < navegacion.VELOCIDAD_MAXIMA
+    assert 0 < giro < navegacion.GIRO_MAXIMO
+
+
+def test_perdida_del_robot_con_malla_vigente():
+    simulador = Simulador()
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    simulador.visible = False
+    simulador.avanzar(0.5)
+    assert simulador.orden == PARADA and simulador.control.estado()["activo"]
+    assert "perdió el ArUco" in simulador.terminar()
+    assert simulador.reloj() < 3
+
+
+def test_una_imagen_sin_malla_frena_y_reanuda():
+    simulador = Simulador()
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    assert simulador.orden != PARADA
+    simulador.malla = None
+    simulador.avanzar(1 / IMAGENES_POR_SEGUNDO)
+    simulador.malla = MALLA
+    simulador.avanzar(RETRASO_S)
+    assert simulador.orden == PARADA and simulador.control.estado()["activo"]
+    simulador.avanzar(RETRASO_S)
+    assert simulador.orden != PARADA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+def test_malla_perdida_cancela_con_motivo_propio():
+    simulador = Simulador()
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    simulador.malla = None
+    simulador.avanzar(0.5)
+    assert simulador.orden == PARADA and simulador.control.estado()["activo"]
+    assert "Se perdió la malla" in simulador.terminar()
+    assert simulador.reloj() == pytest.approx(1 + navegacion.PERDIDA_MAXIMA_S, abs=0.1)
+
+
+def test_malla_sustituida_cancela_en_la_primera_lectura():
+    simulador = Simulador()
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    simulador.malla = replace(MALLA)
+    simulador.avanzar(
+        RETRASO_S + 1 / IMAGENES_POR_SEGUNDO + navegacion.PERIODO_CONTROL_S
+    )
+    assert not simulador.control.estado()["activo"]
+    assert "Cambió la malla" in simulador.control.estado()["mensaje"]
+    assert simulador.orden == PARADA
+
+
+@pytest.mark.parametrize("perdida", ["malla", "robot"])
+def test_reanudacion_con_posicion_cercana_descuenta_la_pausa(perdida):
+    simulador = Simulador()
+    simulador.traccion = 0
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(navegacion.PLAZO_PROGRESO_S - 1)
+    simulador.malla = None if perdida == "malla" else MALLA
+    simulador.visible = perdida != "robot"
+    simulador.avanzar(1)
+    assert simulador.orden == PARADA and simulador.control.estado()["activo"]
+    simulador.robot = Postura(65, 60, 0)
+    simulador.malla = MALLA
+    simulador.visible = True
+    simulador.traccion = 1
+    simulador.avanzar(
+        RETRASO_S + 1 / IMAGENES_POR_SEGUNDO + navegacion.PERIODO_CONTROL_S
+    )
+    assert simulador.orden != PARADA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+def test_reanudacion_filtra_el_primer_salto_y_conserva_la_racha_entre_perdidas():
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    viaje = control._viaje
+    salto = Postura(96, 72, 0)
+    posiciones = [None, salto] * navegacion.SALTOS_CONSECUTIVOS
+    for indice, robot in enumerate(posiciones, start=1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO, robot=robot
+        )
+        control._paso(viaje)
+        motor.mover_base.assert_called_with(*PARADA)
+        assert control.estado()["activo"] == (indice < len(posiciones))
+    assert "saltos" in control.estado()["mensaje"]
+
+
+def test_parpadeos_no_prolongan_el_atasco_mas_de_una_perdida():
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    viaje = control._viaje
+    intervalo = 0.25
+    limite = navegacion.PLAZO_PROGRESO_S + navegacion.PERDIDA_MAXIMA_S
+    for indice in range(1, round(limite / intervalo) + 1):
+        instante = indice * intervalo
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=instante, robot=INICIO if indice % 2 else None
+        )
+        assert control._paso(viaje) == (instante < limite)
+    assert "progreso" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_un_progreso_real_reinicia_el_descuento_de_pausas():
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    viaje = control._viaje
+    avance = replace(INICIO, y=INICIO.y + navegacion.PROGRESO_MINIMO_CM + 1)
+    instante_avance = 1.0
+    intervalo = 0.25
+    limite = instante_avance + navegacion.PLAZO_PROGRESO_S
+    for indice in range(1, round(limite / intervalo) + 1):
+        instante = indice * intervalo
+        robot = avance if instante >= instante_avance else None
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=instante, robot=robot
+        )
+        assert control._paso(viaje) == (instante < limite)
+    assert "progreso" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_atasco():
+    simulador = Simulador()
+    simulador.traccion = 0
+    simulador.control.ir(DESTINO)
+    assert "progreso" in simulador.terminar()
+    assert simulador.reloj() == pytest.approx(navegacion.PLAZO_PROGRESO_S, abs=0.1)
+    assert simulador.orden == PARADA
+
+
+def test_motor_deja_de_estar_listo_y_caduca():
+    simulador = Simulador()
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    assert simulador.orden != PARADA
+    simulador.fase = "pausado"
+    assert "Motor en pausa" in simulador.terminar()
+    simulador.avanzar(CADUCIDAD_S)
+    assert simulador.orden == PARADA
+
+
+def test_fallo_al_lanzar_detiene_y_libera_el_viaje():
+    control, motor, _ = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    control._lanzar.side_effect = RuntimeError("hilo no disponible")
+    with pytest.raises(ViajeRechazado, match="hilo no disponible"):
+        control.ir(DESTINO)
+    assert not control.estado()["activo"]
+    assert "hilo no disponible" in control.estado()["mensaje"]
+    assert [llamada.args for llamada in motor.mover_base.call_args_list] == [
+        PARADA,
+        PARADA,
+    ]
+    control._lanzar.side_effect = None
+    control.ir(DESTINO)
+    assert control.estado()["activo"]
+
+
+def test_cancelar_en_marcha_y_rechazar_ordenes_del_hilo_anterior():
+    simulador = Simulador()
+    control = simulador.control
+    control.ir(DESTINO)
+    anterior = control._viaje
+    simulador.avanzar(1)
+    assert simulador.orden != PARADA
+    with pytest.raises(ViajeRechazado, match="en curso"):
+        control.ir("F5")
+    control.cancelar()
+    assert simulador.orden == PARADA and not control.estado()["activo"]
+    control.ir("F5")
+    assert not control._paso(anterior)
+    assert simulador.orden == PARADA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+def test_cancelar_mientras_llega_la_lectura_no_pisa_la_orden_manual():
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    leyendo = threading.Event()
+    continuar = threading.Event()
+
+    def leer():
+        leyendo.set()
+        continuar.wait(ESPERA_HILO_S)
+        return lectura
+
+    tripode.lectura_navegacion.side_effect = leer
+    hilo = threading.Thread(target=control._paso, args=(control._viaje,))
+    hilo.start()
+    assert leyendo.wait(ESPERA_HILO_S)
+    manual = (1, 0, 0)
+    control.movimiento_manual(manual)
+    llamadas = motor.mover_base.call_count
+    continuar.set()
+    hilo.join(ESPERA_HILO_S)
+    assert not hilo.is_alive()
+    assert motor.mover_base.call_count == llamadas
+    motor.mover_base.assert_called_with(*manual)
+
+
+def test_salto_aislado_frena_y_tres_seguidos_cancelan():
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    viaje = control._viaje
+    salto = replace(INICIO, x=90)
+    for indice, robot in enumerate([salto, INICIO, salto, salto, salto], start=1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO, robot=robot
+        )
+        control._paso(viaje)
+        assert (motor.mover_base.call_args.args == PARADA) == (robot == salto)
+        if control.estado()["activo"]:
+            assert control._paso(viaje)
+    assert "saltos" in control.estado()["mensaje"]
+
+
+def test_llegada_exige_tres_lecturas_nuevas_y_seguidas():
+    lectura = LecturaNavegacion(0, MALLA, Postura(*CENTRO, 0))
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    viaje = control._viaje
+    for indice in range(5):
+        robot = None if indice == 1 else lectura.robot
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO, robot=robot
+        )
+        control._paso(viaje)
+        control._paso(viaje)
+        assert control.estado()["activo"] == (indice < 4)
+    assert all(llamada.args == PARADA for llamada in motor.mover_base.call_args_list)
+
+
+def test_llegada_no_cuenta_la_lectura_de_salida_ni_sus_repeticiones():
+    lectura = LecturaNavegacion(0, MALLA, Postura(*CENTRO, 0))
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    viaje = control._viaje
+    for indice in range(navegacion.LECTURAS_LLEGADA + 1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO
+        )
+        control._paso(viaje)
+        control._paso(viaje)
+        assert control.estado()["activo"] == (indice < navegacion.LECTURAS_LLEGADA)
+    assert control.estado()["mensaje"] == "Destino alcanzado."
+    assert all(llamada.args == PARADA for llamada in motor.mover_base.call_args_list)
+
+
+def test_se_congela_la_imagen():
+    simulador = Simulador()
+    control = simulador.control
+    control.ir(DESTINO)
+    viaje = control._viaje
+    simulador.avanzar(RETRASO_S)
+    assert simulador.orden != PARADA
+    simulador.paso += round(EDAD_CONGELADA_S * PASOS_POR_SEGUNDO)
+    assert control._paso(viaje)
+    assert simulador.orden == PARADA
+    assert "congelada" in control.estado()["mensaje"]
+    simulador.paso += round(navegacion.PERDIDA_MAXIMA_S * PASOS_POR_SEGUNDO)
+    assert not control._paso(viaje)
+    assert simulador.orden == PARADA
+    assert "congelada" in control.estado()["mensaje"]
+
+
+@pytest.mark.parametrize(
+    "fallo, motivo",
+    [
+        (Postura(-1, 60, 0), "salió"),
+        (RuntimeError("fallo de visión"), "fallo de visión"),
+    ],
+)
+def test_cancelacion_por_malla_o_excepcion(fallo, motivo):
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    assert control._paso(control._viaje)
+    if isinstance(fallo, Exception):
+        tripode.lectura_navegacion.side_effect = fallo
+    else:
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=0.1, robot=fallo
+        )
+    assert not control._paso(control._viaje)
+    motor.mover_base.assert_called_with(*PARADA)
+    assert motivo in control.estado()["mensaje"]
+
+
+@pytest.mark.parametrize(
+    "casilla, cambios, motivo",
+    [
+        ("N1", {}, "no existe"),
+        ("A1", {}, "ArUco 3"),
+        ("B1", {"robot": Postura(17, 5, 0)}, "ArUco 3"),
+        (DESTINO, {"robot": None}, "reciente"),
+        (DESTINO, {"robot": Postura(-1, 60, 90)}, "fuera"),
+        (DESTINO, {"caja": Postura(64, 80, 0)}, "ArUco 4"),
+        (DESTINO, {"caja_dudosa": True}, "ArUco 4"),
+        (DESTINO, {"caja": Postura(65, 68, 0)}, "ArUco 4"),
+    ],
+)
+def test_rechazar_antes_de_mover(casilla, cambios, motivo):
+    lectura = replace(LecturaNavegacion(0, MALLA, INICIO), **cambios)
+    control, motor, _ = _control_manual(lectura)
+    with pytest.raises(ViajeRechazado, match=motivo):
+        control.ir(casilla)
+    motor.mover_base.assert_not_called()
+
+
+def test_permite_alejarse_de_un_marcador_cercano():
+    control, _, _ = _control_manual(LecturaNavegacion(0, MALLA, Postura(10, 10, 0)))
+    control.ir(DESTINO)
+    assert control.estado()["activo"]
+
+
+def test_rechazar_postura_antigua():
+    simulador = Simulador()
+    simulador.paso = PASOS_POR_SEGUNDO
+    with pytest.raises(ViajeRechazado, match="reciente"):
+        simulador.control.ir(DESTINO)
+
+
+@pytest.mark.parametrize("casilla", CASILLAS_SALIDA)
+@pytest.mark.parametrize("rumbo", RUMBOS_SALIDA)
+def test_deposito_con_ruido_retardo_ocultacion_y_salida(casilla, rumbo):
+    inicio = Postura(*malla_vista.centro_casilla(MALLA, casilla), rumbo)
+    simulador = Simulador(inicio, caja=CAJA)
+    simulador.control.ir("Depósito")
+    tramos = _comprobar_recorrido(simulador)
+    assert tramos == [navegacion.APROXIMACION, navegacion.GIRO, navegacion.ENTRADA]
+    assert simulador.ocultaciones > 0
+    assert _distancia_real(simulador, CENTRO_CAJA) <= 3
+    assert abs(math.remainder(simulador.robot.angulo - RUMBO_CAJA, 360)) <= 5
+    simulador.control.ir("11g")
+    assert simulador.control.estado()["destino"] == "G11"
+    assert _comprobar_recorrido(simulador) == [navegacion.SALIDA, navegacion.MARCHA]
+    assert _distancia_real(simulador, CENTRO) <= 3
+
+
+@pytest.mark.parametrize("casilla", ["L7", " 7l "])
+def test_casilla_del_cartel_lleva_al_centro_medido(casilla):
+    simulador = Simulador(caja=CAJA)
+    simulador.control.ir(casilla)
+    assert simulador.control.estado()["destino"] == "Depósito"
+    assert simulador.terminar() == "Destino alcanzado."
+    assert _distancia_real(simulador, CENTRO_CAJA) <= 3
+    assert _distancia_real(simulador, malla_vista.centro_casilla(MALLA, "L7")) > 3
+
+
+def test_recalibrar_encima_olvida_la_caja():
+    simulador = Simulador(caja=CAJA)
+    simulador.control.ir("Depósito")
+    assert simulador.terminar() == "Destino alcanzado."
+    simulador.malla = replace(MALLA)
+    simulador.avanzar(2 * RETRASO_S)
+    with pytest.raises(ViajeRechazado, match="No se conoce.*ArUco 4"):
+        simulador.control.ir("Depósito")
+    assert simulador.orden == PARADA
+
+
+def test_ya_colocado_confirma_sin_mover():
+    robot = Postura(*CENTRO_CAJA, RUMBO_CAJA)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    for indice in range(1, navegacion.LECTURAS_LLEGADA + 1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO
+        )
+        control._paso(control._viaje)
+        assert control.estado()["activo"] == (indice < navegacion.LECTURAS_LLEGADA)
+    assert control.estado()["mensaje"] == "Destino alcanzado."
+    assert all(llamada.args == PARADA for llamada in motor.mover_base.call_args_list)
+
+
+def test_mal_orientado_encima_sale_antes_de_girar():
+    lectura = LecturaNavegacion(0, MALLA, Postura(*CENTRO_CAJA, 90), CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    assert control.estado()["mensaje"] == navegacion.SALIDA
+    tripode.lectura_navegacion.return_value = replace(lectura, instante=0.1)
+    assert control._paso(control._viaje)
+    avance, lateral, giro = motor.mover_base.call_args.args
+    assert giro == 0 and math.hypot(avance, lateral) > 0
+
+
+@pytest.mark.parametrize("destino", ["Depósito", DESTINO])
+def test_caja_movida_se_compara_con_la_salida(destino):
+    lectura = LecturaNavegacion(0, MALLA, INICIO, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(destino)
+    viaje = control._viaje
+    for indice, desplazamiento in enumerate((0, 5, 6, 6, 6), start=1):
+        caja = replace(CAJA, x=CAJA.x - desplazamiento)
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO, caja=caja
+        )
+        assert control._paso(viaje) == (indice < 5)
+        if desplazamiento > 5:
+            motor.mover_base.assert_called_with(*PARADA)
+            assert control._paso(viaje) == (indice < 5)
+    assert "posición de la caja" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_mover_la_caja_durante_una_perdida_del_robot_cancela():
+    simulador = Simulador(caja=CAJA)
+    simulador.control.ir("Depósito")
+    simulador.avanzar(1)
+    simulador.visible = False
+    simulador.caja = replace(CAJA, x=CAJA.x - 8)
+    simulador.avanzar(3 * RETRASO_S)
+    assert not simulador.control.estado()["activo"]
+    assert "posición de la caja" in simulador.control.estado()["mensaje"]
+    assert simulador.orden == PARADA
+
+
+@pytest.mark.parametrize("dudosa", [True, False])
+def test_perder_la_caja_lejos_cancela(dudosa):
+    lectura = LecturaNavegacion(0, MALLA, INICIO, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    limite = 3 if dudosa else round(navegacion.PERDIDA_MAXIMA_S * IMAGENES_POR_SEGUNDO)
+    for indice in range(1, limite + 1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura,
+            instante=indice / IMAGENES_POR_SEGUNDO,
+            caja=None,
+            caja_dudosa=dudosa,
+        )
+        assert control._paso(control._viaje) == (indice < limite)
+        motor.mover_base.assert_called_with(*PARADA)
+    assert "ArUco 4" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_en_l_rodea_el_aruco_4():
+    simulador = Simulador(Postura(119, 35, 0), caja=CAJA)
+    simulador.control.ir("J11")
+    assert _comprobar_recorrido(simulador) == [navegacion.CODO, navegacion.MARCHA]
+    assert _distancia_real(simulador, (95, 105)) <= 3
+
+
+@pytest.mark.parametrize(
+    "caja,codo",
+    [
+        (Postura(54, 75, 0), (105, 25)),
+        (Postura(75, 54, 0), (25, 105)),
+    ],
+)
+def test_dos_rutas_en_l_prefiere_la_de_mayor_margen(caja, codo):
+    lectura = LecturaNavegacion(0, MALLA, Postura(25, 25, 0), caja)
+    control, _, _ = _control_manual(lectura)
+    control.ir("K11")
+    assert control._viaje.tramo.centro == codo
+
+
+def test_aproximacion_al_deposito_en_l():
+    simulador = Simulador(Postura(100, 100, 0), caja=Postura(65, 65, 90))
+    simulador.control.ir("Depósito")
+    assert simulador.control.estado()["mensaje"] == navegacion.CODO
+    assert simulador.terminar() == "Destino alcanzado."
+    assert _distancia_real(simulador, (65, 65)) <= 3
+
+
+@pytest.mark.parametrize(
+    "caja, motivo",
+    [
+        (Postura(12, 72, 90), "malla"),
+        (Postura(125, 10, 90), "ArUco 2"),
+        (Postura(37, 9, 90), "ArUco 3"),
+    ],
+)
+def test_rechaza_deposito_sin_recorrido_seguro(caja, motivo):
+    control, motor, _ = _control_manual(LecturaNavegacion(0, MALLA, INICIO, caja))
+    with pytest.raises(ViajeRechazado, match=motivo):
+        control.ir("Depósito")
+    motor.mover_base.assert_not_called()
+
+
+def test_giro_atascado_no_alarga_plazo_por_mejorar_solo_cuatro_grados():
+    lectura = LecturaNavegacion(0, MALLA, ESPERA, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    intervalo = 0.25
+    pasos = round(navegacion.PLAZO_PROGRESO_S / intervalo)
+    for indice in range(1, pasos + navegacion.LECTURAS_LLEGADA + 1):
+        robot = (
+            ESPERA
+            if indice <= navegacion.LECTURAS_LLEGADA
+            else replace(ESPERA, angulo=86)
+        )
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice * intervalo, robot=robot
+        )
+        control._paso(control._viaje)
+        assert control.estado()["activo"] == (
+            indice < pasos + navegacion.LECTURAS_LLEGADA
+        )
+    assert "progreso" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize(
+    "desvio,motivo", [((0, 11), "deriva"), ((12, 0), "ArUco 4"), ((8, 0), "ArUco 4")]
+)
+def test_cancela_deriva_en_giro(desvio, motivo):
+    simulador = Simulador(ESPERA, caja=CAJA)
+    simulador.control.ir("Depósito")
+    simulador.hasta_tramo(navegacion.GIRO)
+    simulador.robot = replace(ESPERA, x=ESPERA.x + desvio[0], y=ESPERA.y + desvio[1])
+    assert motivo in simulador.terminar()
+    assert simulador.orden == PARADA
+
+
+def test_espera_y_giro_exigen_tres_lecturas_nuevas_cada_uno():
+    robot = replace(ESPERA, angulo=RUMBO_CAJA + 3)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    tramos = [navegacion.APROXIMACION, navegacion.GIRO, navegacion.ENTRADA]
+    for indice in range(2 * navegacion.LECTURAS_LLEGADA + 1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO
+        )
+        control._paso(control._viaje)
+        control._paso(control._viaje)
+        assert (
+            control.estado()["mensaje"] == tramos[indice // navegacion.LECTURAS_LLEGADA]
+        )
+    assert all(llamada.args == PARADA for llamada in motor.mover_base.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "tramo",
+    [
+        navegacion.APROXIMACION,
+        navegacion.GIRO,
+        navegacion.ENTRADA,
+        navegacion.SALIDA,
+        navegacion.CODO,
+        navegacion.MARCHA,
+    ],
+)
+def test_parar_en_cada_tramo(tramo):
+    inicio = (
+        Postura(119, 35, 90) if tramo == navegacion.CODO else replace(INICIO, angulo=90)
+    )
+    simulador = Simulador(inicio, caja=CAJA)
+    simulador.control.ir("J11" if tramo == navegacion.CODO else "Depósito")
+    if tramo in (navegacion.SALIDA, navegacion.MARCHA):
+        assert simulador.terminar() == "Destino alcanzado."
+        simulador.control.ir(DESTINO)
+    simulador.hasta_tramo(tramo)
+    simulador.avanzar(2 * RETRASO_S)
+    assert simulador.orden != PARADA
+    viaje = simulador.control._viaje
+    simulador.control.cancelar()
+    assert simulador.orden == PARADA and not simulador.control.estado()["activo"]
+    assert not simulador.control._paso(viaje)
+    assert simulador.orden == PARADA
+
+
+def test_entrada_promedia_el_centro_sin_perder_la_referencia_de_salida():
+    robot = replace(ESPERA, angulo=RUMBO_CAJA)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    viaje = control._viaje
+    for indice, desvio in enumerate([0, 0, 0, 0.1, 0.3, 0.5], start=1):
+        caja = replace(CAJA, x=CAJA.x + desvio)
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO, caja=caja
+        )
+        assert control._paso(viaje)
+    assert control.estado()["mensaje"] == navegacion.ENTRADA
+    assert viaje.tramo.centro == pytest.approx((CAJA.x + 0.3, CAJA.y))
+    for indice in range(7, 10):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura,
+            instante=indice / IMAGENES_POR_SEGUNDO,
+            caja=replace(CAJA, x=CAJA.x + 5.1),
+        )
+        assert control._paso(viaje) == (indice < 9)
+    assert "posición de la caja" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_sobrepasar_deposito_hacia_la_caja_cancela():
+    robot = Postura(*CENTRO_CAJA, RUMBO_CAJA)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    tripode.lectura_navegacion.return_value = replace(
+        lectura, instante=0.1, robot=replace(robot, x=CAJA.x + 4.1)
+    )
+    assert not control._paso(control._viaje)
+    assert "sobrepasó" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_codo_de_la_l_exige_tres_lecturas_nuevas():
+    robot = Postura(25, 25, 0)
+    lectura = LecturaNavegacion(0, MALLA, robot, Postura(54, 75, 0))
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("K11")
+    posiciones = [*range(35, 105, 10), 105, 105, 105]
+    for indice, posicion in enumerate(posiciones, start=1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura,
+            instante=indice / IMAGENES_POR_SEGUNDO,
+            robot=replace(robot, x=posicion),
+        )
+        assert control._paso(control._viaje)
+        assert control._paso(control._viaje)
+        esperado = navegacion.CODO if indice < len(posiciones) else navegacion.MARCHA
+        assert control.estado()["mensaje"] == esperado
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize("destino", ["Depósito", DESTINO])
+@pytest.mark.parametrize("fallo", ["ausente", "dudosa", "desplazada"])
+def test_parpadeos_cada_25_imagenes(destino, fallo):
+    simulador = Simulador(caja=CAJA)
+    capturar = simulador._captura
+    fallos = []
+
+    def parpadear(instante):
+        lectura = capturar(instante)
+        if lectura.caja is None or round(instante * IMAGENES_POR_SEGUNDO) % 25:
+            return lectura
+        fallos.append(lectura.instante)
+        if fallo == "desplazada":
+            return replace(lectura, caja=replace(CAJA, y=CAJA.y + 8))
+        return replace(lectura, caja=None, caja_dudosa=fallo == "dudosa")
+
+    simulador._captura = parpadear
+    simulador.control.ir(destino)
+    assert simulador.terminar() == "Destino alcanzado."
+    assert len(fallos) >= 3
+
+
+def test_sin_caja_en_casilla_conserva_obstaculo_y_no_frena():
+    simulador = Simulador(caja=CAJA)
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    simulador.caja = None
+    simulador.avanzar(2 * RETRASO_S)
+    obstaculos = simulador.control._viaje.ruta.obstaculos
+    ultima = obstaculos[4]
+    simulador.avanzar(navegacion.PERDIDA_MAXIMA_S)
+    assert obstaculos[4] == ultima
+    assert simulador.orden != PARADA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+def test_margen_de_18_1_cm_tolera_ruido():
+    caja = Postura(83.1, 80, 90)
+    simulador = Simulador(Postura(65, 45, 0), caja=caja)
+    simulador.lectura = replace(simulador.lectura, caja=caja, robot=simulador.robot)
+    simulador.control.ir(DESTINO)
+    assert simulador.control.estado()["mensaje"] == navegacion.MARCHA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+@pytest.mark.parametrize("destino", ["Depósito", "L7"])
+@pytest.mark.parametrize("dudosa", [True, False])
+def test_orden_durante_parpadeo_usa_ultima_caja(destino, dudosa):
+    simulador = Simulador(caja=CAJA)
+    simulador.lectura = simulador.memoria.actualizar(
+        replace(simulador.lectura, instante=-0.1, caja=None, caja_dudosa=dudosa)
+    )
+    simulador.control.ir(destino)
+    assert simulador.control.estado()["destino"] == "Depósito"
+    assert simulador.orden == PARADA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+@pytest.mark.parametrize("destino", ["Depósito", DESTINO])
+@pytest.mark.parametrize("fallo", ["ausente", "dudosa", "desplazada"])
+def test_frena_segun_el_tipo_de_parpadeo_y_reanuda(destino, fallo):
+    lectura = LecturaNavegacion(0, MALLA, INICIO, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(destino)
+    caja = replace(CAJA, x=CAJA.x - 6) if fallo == "desplazada" else None
+    parpadeo = replace(lectura, caja=caja, caja_dudosa=fallo == "dudosa")
+    debe_frenar = destino == "Depósito" or fallo != "ausente"
+    for indice, actual in enumerate(
+        [lectura, parpadeo, parpadeo, lectura, parpadeo, lectura], start=1
+    ):
+        tripode.lectura_navegacion.return_value = replace(
+            actual, instante=indice / IMAGENES_POR_SEGUNDO
+        )
+        for _ in range(3):
+            assert control._paso(control._viaje)
+            frenado = motor.mover_base.call_args.args == PARADA
+            assert frenado == (actual is parpadeo and debe_frenar)
+
+
+@pytest.mark.parametrize("margen", [15.1, 14.9])
+def test_vigilancia_del_recorrido_a_15_cm(margen):
+    robot = Postura(65, 45, 0)
+    caja = Postura(83.1, 80, 90)
+    lectura = LecturaNavegacion(0, MALLA, robot, caja)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    desplazada = replace(caja, x=robot.x + margen)
+    tripode.lectura_navegacion.return_value = replace(
+        lectura, instante=0.1, caja=desplazada
+    )
+    assert control._paso(control._viaje) == (margen >= 15)
+    assert (motor.mover_base.call_args.args == PARADA) == (margen < 15)
+
+
+def test_giro_no_termina_con_cuatro_grados_y_medio():
+    robot = replace(ESPERA, angulo=RUMBO_CAJA + 4.5)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    for indice in range(1, 2 * navegacion.LECTURAS_LLEGADA + 1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=indice / IMAGENES_POR_SEGUNDO
+        )
+        assert control._paso(control._viaje)
+    assert control.estado()["mensaje"] == navegacion.GIRO
+    avance, lateral, giro = motor.mover_base.call_args.args
+    assert avance == lateral == 0 and giro < 0
+
+
+@pytest.mark.parametrize("deriva", [0.07, 0.3])
+def test_entrada_con_deriva_angular_solo_corrige_lejos_de_la_hoja(deriva):
+    inicio = replace(ESPERA, angulo=RUMBO_CAJA + 4.5)
+    simulador = Simulador(inicio, caja=CAJA)
+    simulador.control.ir("Depósito")
+    simulador.hasta_tramo(navegacion.ENTRADA)
+    simulador.deriva_angular_por_cm = deriva
+    correcciones = []
+    while simulador.control.estado()["activo"]:
+        assert simulador.reloj() < LIMITE_SIMULACION_S
+        if simulador.orden[2]:
+            correcciones.append(_distancia_real(simulador, CENTRO_CAJA))
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+    assert correcciones and min(correcciones) >= 18
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+    assert _distancia_real(simulador, CENTRO_CAJA) <= 3
+    error = abs(simulador.robot.angulo - RUMBO_CAJA)
+    assert error <= 10
+    if deriva == 0.3:
+        assert error > 5
+
+
+@pytest.mark.parametrize("lateral", [-8, 8])
+def test_retrocede_con_desvio_lateral_en_el_pasillo(lateral):
+    caja = Postura(90, 70, 90)
+    robot = Postura(90, 70 + lateral, 0)
+    lectura = LecturaNavegacion(0, MALLA, robot, caja)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir(DESTINO)
+    assert control.estado()["mensaje"] == navegacion.SALIDA
+    tripode.lectura_navegacion.return_value = replace(lectura, instante=0.1)
+    assert control._paso(control._viaje)
+    avance, _, giro = motor.mover_base.call_args.args
+    assert avance < 0 and giro == 0
+
+
+def test_salida_a_17_cm_de_lado_se_aleja_hasta_g11():
+    simulador = Simulador(Postura(90, 87, 0), caja=Postura(90, 70, 90))
+    simulador.control.ir(DESTINO)
+    assert simulador.control.estado()["mensaje"] == navegacion.MARCHA
+    simulador.avanzar(1)
+    assert simulador.robot.x < 90 and simulador.robot.y > 87
+    assert simulador.terminar() == "Destino alcanzado."
+    assert _distancia_real(simulador, CENTRO) <= 3
+
+
+@pytest.mark.parametrize("destino", ["L9", "J6"])
+def test_salida_lateral_rechaza_avanzar_hacia_caja_o_cruzar_hoja(destino):
+    caja = Postura(90, 70, 90)
+    robot = Postura(90, 80, 0)
+    control, motor, _ = _control_manual(LecturaNavegacion(0, MALLA, robot, caja))
+    with pytest.raises(ViajeRechazado, match="ArUco 4"):
+        control.ir(destino)
+    motor.mover_base.assert_not_called()
+
+
+@pytest.mark.parametrize("alcance", [25, 40])
+def test_ocultacion_oblicua_al_aproximarse_y_girar(alcance):
+    simulador = Simulador(replace(INICIO, angulo=90), caja=CAJA)
+    simulador.alcance_ocultacion = alcance
+    simulador.control.ir("Depósito")
+    simulador.hasta_tramo(navegacion.GIRO)
+    if alcance > navegacion.ESPERA_CM:
+        assert simulador.ocultaciones > 0
+    simulador.hasta_tramo(navegacion.ENTRADA)
+    simulador.avanzar(1)
+    assert simulador.ocultaciones > 0
+    assert simulador.terminar() == "Destino alcanzado."
+    assert _distancia_real(simulador, CENTRO_CAJA) <= 3
+    simulador.control.ir(DESTINO)
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+@pytest.mark.parametrize("distancia", [45, 45.1])
+def test_sin_otra_deteccion_usa_solo_la_caja_confirmada_a_45_cm(distancia):
+    robot = Postura(CAJA.x - distancia, CAJA.y, 0)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    tripode.lectura_navegacion.return_value = replace(lectura, caja=None, instante=0.1)
+    assert control._paso(control._viaje)
+    assert (motor.mover_base.call_args.args == PARADA) == (distancia > 45)
+
+
+def test_aparece_caja_fuera_de_la_ruta_y_llega_sin_frenar():
+    simulador = Simulador()
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(1)
+    simulador.caja = CAJA
+    simulador.avanzar(2 * RETRASO_S)
+    assert simulador.orden != PARADA
+    assert 4 in simulador.control._viaje.ruta.obstaculos
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+def test_aparece_caja_en_el_segundo_tramo_de_la_l_cancela_al_instante():
+    calculada = replace(MALLA, centros={**MALLA.centros, 3: (65, 65)})
+    lectura = LecturaNavegacion(0, calculada, Postura(25, 25, 0))
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("K11")
+    assert control.estado()["mensaje"] == navegacion.CODO
+    x, y = control._viaje.tramo.centro
+    caja = Postura((x + 105) / 2, (y + 105) / 2, 90)
+    tripode.lectura_navegacion.return_value = replace(lectura, instante=0.1, caja=caja)
+    assert not control._paso(control._viaje)
+    assert "ArUco 4" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize(
+    "posiciones,cancela",
+    [
+        ((97, 97, 101.2), True),
+        ((103, 103, 104.9), False),
+        ((100, 96, 101.2), True),
+    ],
+)
+def test_sobrepaso_respecto_al_objetivo_promediado_y_al_ultimo_centro(
+    posiciones, cancela
+):
+    centro, medido, final = posiciones
+    robot = Postura(75, 70, 0)
+    lectura = LecturaNavegacion(0, MALLA, robot, Postura(100, 70, 90))
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    viaje = control._viaje
+    for indice, posicion in enumerate([75] * 6 + [88, 98, final], start=1):
+        caja = replace(lectura.caja, x=centro if indice <= 6 else medido)
+        tripode.lectura_navegacion.return_value = replace(
+            lectura,
+            instante=indice / IMAGENES_POR_SEGUNDO,
+            caja=caja,
+            robot=replace(robot, x=posicion),
+        )
+        assert control._paso(viaje) == (indice < 9 or not cancela)
+    assert ("sobrepasó" in control.estado()["mensaje"]) == cancela
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+def test_abandonar_zona_exige_haber_iniciado_ese_tramo_dentro():
+    cerca = Postura(10, 10, 0)
+    tramo = navegacion._Tramo(navegacion.MARCHA, CENTRO, 0)
+    ruta = navegacion._Ruta(LecturaNavegacion(0, MALLA, cerca))
+    with pytest.raises(ViajeRechazado, match="ArUco 3"):
+        ruta.validar_tramo((10, 10), tramo, inicio_tramo=(30, 30))
+    otra = navegacion._Ruta(LecturaNavegacion(0, MALLA, INICIO))
+    otra.validar_tramo((10, 10), tramo, inicio_tramo=(10, 10))
+
+
+def test_no_avanza_si_el_objetivo_supera_el_margen_de_la_ultima_medida():
+    lectura = LecturaNavegacion(0, MALLA, Postura(75, 70, 0), Postura(100, 70, 90))
+    control, motor, tripode = _control_manual(lectura)
+    control.ir("Depósito")
+    viaje = control._viaje
+    for indice, centro in enumerate([103] * 6 + [97], start=1):
+        tripode.lectura_navegacion.return_value = replace(
+            lectura,
+            instante=indice / IMAGENES_POR_SEGUNDO,
+            caja=replace(lectura.caja, x=centro),
+        )
+        assert control._paso(viaje) == (indice < 7)
+    assert "objetivo" in control.estado()["mensaje"]
+    assert all(llamada.args == PARADA for llamada in motor.mover_base.call_args_list)
+
+
+@pytest.mark.parametrize("caja_x", [118.5, 119.9, 120.2, 121.5])
+def test_casillas_a_ambos_lados_de_la_raya_son_deposito(caja_x):
+    lectura = LecturaNavegacion(0, MALLA, INICIO, Postura(caja_x, 69.6, 88))
+    for casilla, destino in (("L7", "Depósito"), ("M7", "Depósito"), ("J7", "J7")):
+        control, _, _ = _control_manual(lectura)
+        control.ir(casilla)
+        assert control.estado()["destino"] == destino
+
+
+def test_deposito_centrado_en_su_casilla_no_incluye_las_vecinas():
+    lectura = LecturaNavegacion(0, MALLA, INICIO, Postura(115, 65, 88))
+    control, _, _ = _control_manual(lectura)
+    control.ir("L7")
+    assert control.estado()["destino"] == "Depósito"
+    for vecina in ("K7", "M7", "L6", "L8"):
+        control, _, _ = _control_manual(lectura)
+        with pytest.raises(ViajeRechazado):
+            control.ir(vecina)
+
+
+@pytest.mark.parametrize("grados", [-180, -90, -5, 5, 90, 180])
+def test_giro_sin_caja_junto_al_aruco_del_suelo_con_ruido_y_retardo(grados):
+    simulador = Simulador(JUNTO_AL_ARUCO_SUELO)
+    control = simulador.control
+    sentido = "derecha" if grados < 0 else "izquierda"
+    destino = f"Girar {abs(grados)}° a la {sentido}"
+    assert navegacion.nombre_giro(grados) == destino
+    control.girar(grados)
+    estado = {
+        "activo": True,
+        "destino": destino,
+        "casilla": None,
+        "distancia_cm": None,
+        "mensaje": navegacion.GIRO,
+        "velocidad_maxima_cm_s": navegacion.VELOCIDAD_BASE_CM_S,
+    }
+    assert control.estado() == estado
+    while control.estado()["activo"]:
+        assert simulador.reloj() < LIMITE_SIMULACION_S
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+        avance, lateral, giro = simulador.orden
+        assert avance == lateral == 0
+        assert giro * grados >= 0
+    assert control.estado() == dict(estado, activo=False, mensaje=GIRO_COMPLETADO)
+    assert simulador.orden == PARADA
+    assert abs(simulador.robot.angulo - grados) <= navegacion.TOLERANCIA_GIRO_GRADOS
+
+
+@pytest.mark.parametrize("sentido", [-1, 1])
+def test_media_vuelta_con_ruido_inicial_cruce_y_sobrepaso(sentido):
+    rumbo = sentido * (MEDIA_VUELTA - RUIDO_GRADOS)
+    robot = replace(INICIO, angulo=-rumbo)
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, robot, CAJA))
+    control.girar(sentido * MEDIA_VUELTA)
+    assert _leer_rumbo(control, tripode, rumbo)
+    motor.mover_base.assert_called_with(*PARADA)
+    assert _leer_rumbo(control, tripode, sentido * MEDIA_VUELTA)
+    assert motor.mover_base.call_args.args[2] * sentido > 0
+    assert _recorrer_giro(control, tripode, sentido * MEDIA_VUELTA)
+    for llamada in motor.mover_base.call_args_list:
+        avance, lateral, giro = llamada.args
+        assert avance == lateral == 0 and giro * sentido >= 0
+    motor.mover_base.assert_called_with(*PARADA)
+    exceso = navegacion.TOLERANCIA_GIRO_GRADOS + 1
+    assert _recorrer_giro(control, tripode, sentido * exceso)
+    avance, lateral, giro = motor.mover_base.call_args.args
+    assert avance == lateral == 0 and giro * sentido < 0
+    limite = sentido * navegacion.TOLERANCIA_GIRO_GRADOS
+    assert _leer_rumbo(control, tripode, limite)
+    for indice in range(navegacion.LECTURAS_LLEGADA):
+        motor.mover_base.reset_mock()
+        sigue = _leer_rumbo(control, tripode, limite)
+        assert sigue == (indice + 1 < navegacion.LECTURAS_LLEGADA)
+        motor.mover_base.assert_called_once_with(*PARADA)
+    assert control.estado()["mensaje"] == GIRO_COMPLETADO
+
+
+@pytest.mark.parametrize("grados", [-180, -90, -5, 5, 90, 180])
+def test_giro_con_ruido_y_velocidad_del_tripode(grados):
+    azar = random.Random(SEMILLA)
+    inicio = replace(INICIO, angulo=_ruido_rumbo(azar))
+    lectura = LecturaNavegacion(0, MALLA, inicio)
+    control, motor, tripode = _control_manual(lectura)
+    control.girar(grados)
+    viaje = control._viaje
+    angulo = 0.0
+    capturas = deque([angulo] * RETRASO_IMAGENES)
+    for paso in range(1, LIMITE_SIMULACION_S * FRECUENCIA_MEDIDA_HZ):
+        capturas.append(angulo)
+        medida = capturas.popleft() + _ruido_rumbo(azar)
+        robot = replace(INICIO, angulo=math.remainder(medida, navegacion.VUELTA_GRADOS))
+        tripode.lectura_navegacion.return_value = replace(
+            lectura, instante=paso / FRECUENCIA_MEDIDA_HZ, robot=robot
+        )
+        if not control._paso(viaje):
+            break
+        assert viaje.saltos == 0
+        giro = motor.mover_base.call_args.args[2] / navegacion.GIRO_MAXIMO
+        angulo += giro * VELOCIDAD_MEDIDA_GRADOS_S / FRECUENCIA_MEDIDA_HZ
+    assert control.estado()["mensaje"] == GIRO_COMPLETADO
+    assert abs(angulo - grados) <= navegacion.TOLERANCIA_GIRO_GRADOS
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize("sentido", [-1, 1])
+@pytest.mark.parametrize("error", [-PICO_BAJO_MARGEN_GRADOS, PICO_BAJO_MARGEN_GRADOS])
+def test_error_aislado_bajo_el_margen_no_desvia_el_giro_minimo(sentido, error):
+    inicio = replace(INICIO, angulo=error)
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, inicio))
+    grados = sentido * navegacion.GIRO_MINIMO_GRADOS
+    control.girar(grados)
+    _confirmar_rumbo(control, tripode)
+    assert control._viaje.giro.pendiente == grados
+    assert motor.mover_base.call_args.args[2] * sentido > 0
+    ruido_opuesto = -math.copysign(navegacion.TOLERANCIA_GIRO_GRADOS, error)
+    for rumbo in (error, ruido_opuesto, INICIO.angulo, INICIO.angulo):
+        assert _leer_rumbo(control, tripode, rumbo)
+        assert control._viaje.saltos == 0
+        assert control._viaje.giro.pendiente == grados
+        assert motor.mover_base.call_args.args[2] * sentido > 0
+    assert _recorrer_giro(control, tripode, grados)
+    _confirmar_llegada_giro(control, tripode, grados)
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize("sentido", [-1, 1])
+@pytest.mark.parametrize("avance", [0, 45])
+def test_giro_en_sentido_contrario_cancela(sentido, avance):
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    control.girar(sentido * MEDIA_VUELTA)
+    _confirmar_rumbo(control, tripode)
+    assert _recorrer_giro(control, tripode, sentido * avance)
+    assert motor.mover_base.call_args.args[2] * sentido > 0
+    retroceso = navegacion.RETROCESO_GIRO_MAXIMO_GRADOS + 1
+    assert not _recorrer_giro(control, tripode, -sentido * retroceso)
+    assert "sentido contrario" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize("salto", SALTOS_RUMBO)
+@pytest.mark.parametrize("grados", SALTOS_RUMBO)
+def test_giro_no_arranca_si_el_rumbo_inicial_no_se_confirma(salto, grados):
+    inicio = replace(INICIO, angulo=salto)
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, inicio))
+    control.girar(grados)
+    viaje = control._viaje
+    for indice in range(navegacion.SALTOS_CONSECUTIVOS):
+        sigue = _leer_rumbo(control, tripode, INICIO.angulo)
+        assert sigue == (indice + 1 < navegacion.SALTOS_CONSECUTIVOS)
+        assert viaje.giro.pendiente == grados
+    assert "saltos de rumbo" in control.estado()["mensaje"]
+    assert all(llamada.args == PARADA for llamada in motor.mover_base.call_args_list)
+
+
+@pytest.mark.parametrize("sentido", [-1, 1])
+def test_giro_minimo_no_confunde_ruido_de_salida_con_movimiento(sentido):
+    inicio = replace(INICIO, angulo=-sentido * 2 * RUIDO_GRADOS)
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, inicio))
+    control.girar(sentido * navegacion.GIRO_MINIMO_GRADOS)
+    assert _leer_rumbo(control, tripode, MEDIA_VUELTA)
+    motor.mover_base.assert_called_with(*PARADA)
+    _confirmar_rumbo(control, tripode)
+    for _ in range(navegacion.LECTURAS_LLEGADA):
+        assert _leer_rumbo(control, tripode, INICIO.angulo)
+        assert motor.mover_base.call_args.args[2] * sentido > 0
+
+
+@pytest.mark.parametrize("salto", SALTOS_RUMBO)
+@pytest.mark.parametrize("grados", [GIRO_DERECHA, GIRO_IZQUIERDA])
+def test_salto_de_rumbo_aislado_frena_y_recupera_el_giro(salto, grados):
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    control.girar(grados)
+    viaje = control._viaje
+    _confirmar_rumbo(control, tripode)
+    assert _recorrer_giro(control, tripode, grados / 2)
+    anterior, instante = viaje.anterior, viaje.ultima_valida
+    assert _leer_rumbo(control, tripode, anterior.angulo + salto)
+    motor.mover_base.assert_called_with(*PARADA)
+    assert viaje.anterior == anterior and viaje.ultima_valida == instante
+    assert viaje.giro.pendiente == grados / 2
+    assert _leer_rumbo(control, tripode, anterior.angulo)
+    assert motor.mover_base.call_args.args[2] * grados > 0
+    assert _recorrer_giro(control, tripode, grados / 2)
+    _confirmar_llegada_giro(control, tripode, grados)
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize(
+    "grados, salto",
+    [
+        (GIRO_DERECHA, GIRO_DERECHA),
+        (navegacion.GIRO_MINIMO_GRADOS, MEDIA_VUELTA),
+    ],
+)
+def test_giro_cancela_saltos_de_rumbo_seguidos_tras_arrancar(grados, salto):
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    control.girar(grados)
+    _confirmar_rumbo(control, tripode)
+    assert motor.mover_base.call_args.args[2] * grados > 0
+    for indice in range(navegacion.SALTOS_CONSECUTIVOS):
+        motor.mover_base.reset_mock()
+        sigue = _leer_rumbo(control, tripode, salto)
+        assert sigue == (indice + 1 < navegacion.SALTOS_CONSECUTIVOS)
+        motor.mover_base.assert_called_once_with(*PARADA)
+    assert "saltos de rumbo" in control.estado()["mensaje"]
+
+
+@pytest.mark.parametrize("sentido", [-1, 1])
+@pytest.mark.parametrize("ruido", [2 * RUIDO_GRADOS, PICO_BAJO_MARGEN_GRADOS])
+def test_giro_tras_perdida_breve_admite_el_avance_desde_la_ultima_imagen_valida(
+    sentido, ruido
+):
+    lectura = LecturaNavegacion(0, MALLA, INICIO)
+    control, motor, tripode = _control_manual(lectura)
+    control.girar(sentido * MEDIA_VUELTA)
+    _confirmar_rumbo(control, tripode)
+    instante = control._viaje.ultima_valida
+    intervalo = navegacion.PERDIDA_MAXIMA_S - navegacion.PERIODO_CONTROL_S
+    tripode.lectura_navegacion.return_value = replace(
+        lectura, instante=instante + intervalo / 2, robot=None
+    )
+    assert control._paso(control._viaje)
+    motor.mover_base.assert_called_with(*PARADA)
+    cambio = sentido * VELOCIDAD_MEDIDA_GRADOS_S * intervalo
+    medida = cambio + sentido * ruido
+    tripode.lectura_navegacion.return_value = replace(
+        lectura, instante=instante + intervalo, robot=replace(INICIO, angulo=medida)
+    )
+    assert control._paso(control._viaje)
+    assert motor.mover_base.call_args.args[2] * sentido > 0
+    assert _leer_rumbo(control, tripode, cambio)
+    assert control._viaje.giro.pendiente == pytest.approx(
+        sentido * MEDIA_VUELTA - cambio
+    )
+
+
+@pytest.mark.parametrize("recordada", [False, True])
+def test_rechaza_giro_junto_a_la_caja(recordada):
+    caja = replace(CAJA, x=INICIO.x + navegacion.SEPARACION_MINIMA_CM - 1, y=INICIO.y)
+    lectura = LecturaNavegacion(0, MALLA, INICIO, caja, caja_recordada=recordada)
+    control, motor, _ = _control_manual(lectura)
+    with pytest.raises(ViajeRechazado, match="ArUco 4.*golpear la caja"):
+        control.girar(GIRO_DERECHA)
+    motor.mover_base.assert_not_called()
+    control._lanzar.assert_not_called()
+
+
+@pytest.mark.parametrize("conocida", [False, True])
+def test_giro_frena_si_la_caja_entra_en_el_margen(conocida):
+    caja = replace(CAJA, x=INICIO.x + navegacion.SEPARACION_MINIMA_CM, y=INICIO.y)
+    lectura = LecturaNavegacion(0, MALLA, INICIO, caja if conocida else None)
+    control, motor, tripode = _control_manual(lectura)
+    control.girar(GIRO_DERECHA)
+    _confirmar_rumbo(control, tripode)
+    assert motor.mover_base.call_args.args[2] < 0
+    tripode.lectura_navegacion.return_value = replace(
+        lectura, instante=RETRASO_S, caja=replace(caja, x=caja.x - 1)
+    )
+    assert not control._paso(control._viaje)
+    assert "ArUco 4" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize("grados", [True, False, None, "90", 90.0, 0, 4, -4, 181, -181])
+def test_giro_rechaza_grados_invalidos(grados):
+    control, motor, _ = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    with pytest.raises(ViajeRechazado, match="grados"):
+        control.girar(grados)
+    motor.mover_base.assert_not_called()
+    control._lanzar.assert_not_called()
+
+
+def test_giro_exige_fase_lista_y_ningun_viaje_en_curso():
+    control, motor, _ = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    motor.estado.return_value = {"fase": "pausado"}
+    with pytest.raises(ViajeRechazado, match="fase listo"):
+        control.girar(GIRO_DERECHA)
+    motor.mover_base.assert_not_called()
+    motor.estado.return_value = {"fase": "listo"}
+    control.ir(DESTINO)
+    with pytest.raises(ViajeRechazado, match="en curso"):
+        control.girar(GIRO_IZQUIERDA)
+    assert control.estado()["destino"] == DESTINO
+    control._lanzar.assert_called_once()
+
+
+def test_cancelar_giro_a_mitad_impide_ordenes_del_hilo_anterior():
+    control, motor, tripode = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
+    control.girar(GIRO_IZQUIERDA)
+    viaje = control._viaje
+    control._lanzar.assert_called_once_with(viaje)
+    _confirmar_rumbo(control, tripode)
+    assert _recorrer_giro(control, tripode, GIRO_IZQUIERDA / 2)
+    assert motor.mover_base.call_args.args[2] > 0
+    with pytest.raises(ViajeRechazado, match="en curso"):
+        control.ir(DESTINO)
+    control.cancelar()
+    assert not control.estado()["activo"]
+    assert "operador" in control.estado()["mensaje"]
+    motor.mover_base.assert_called_with(*PARADA)
+    control.ir(DESTINO)
+    motor.mover_base.reset_mock()
+    assert not control._paso(viaje)
+    motor.mover_base.assert_not_called()
+
+
+@pytest.mark.parametrize("recupera", [False, True])
+def test_giro_pausa_por_perdida_del_robot_y_reanuda_o_cancela(recupera):
+    simulador = Simulador()
+    simulador.control.girar(GIRO_DERECHA)
+    simulador.avanzar(1)
+    assert simulador.orden[2] < 0
+    simulador.visible = False
+    simulador.avanzar(2 * RETRASO_S)
+    assert simulador.orden == PARADA
+    assert simulador.control.estado()["activo"]
+    assert navegacion.PERDIDA_ROBOT in simulador.control.estado()["mensaje"]
+    simulador.visible = recupera
+    if recupera:
+        assert simulador.terminar() == GIRO_COMPLETADO
+        error = abs(simulador.robot.angulo - GIRO_DERECHA)
+        assert error <= navegacion.TOLERANCIA_GIRO_GRADOS
+    else:
+        assert navegacion.PERDIDA_ROBOT in simulador.terminar()
+    assert simulador.orden == PARADA
+
+
+@pytest.mark.parametrize("velocidad", [5, 10, 15])
+def test_velocidad_acota_el_viaje_y_llega_igual(velocidad):
+    simulador = Simulador(INICIO)
+    control = simulador.control
+    control.fijar_velocidad(velocidad)
+    control.ir("G5")
+    maxima = 0
+    while control.estado()["activo"]:
+        assert simulador.reloj() < LIMITE_SIMULACION_S
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+        maxima = max(maxima, math.hypot(*simulador.orden[:2]))
+    assert control.estado()["mensaje"] == "Destino alcanzado."
+    esperada = navegacion.VELOCIDAD_MAXIMA * velocidad / navegacion.VELOCIDAD_BASE_CM_S
+    assert maxima == pytest.approx(esperada)
+
+
+@pytest.mark.parametrize("velocidad", [5, 15])
+def test_junto_a_la_caja_nunca_supera_la_velocidad_normal(velocidad):
+    viaje = Mock(destino=navegacion.DEPOSITO, marcha=velocidad / 10)
+    assert navegacion._Viaje._marcha_tramo(viaje) == min(1, velocidad / 10)
+
+
+@pytest.mark.parametrize("distancia, limitada", [(17, True), (29, True), (31, False)])
+def test_rapida_baja_a_normal_al_pasar_junto_a_la_caja(distancia, limitada):
+    lectura = LecturaNavegacion(
+        0, MALLA, Postura(90, 70 + distancia, 0), Postura(90, 70, 90)
+    )
+    viaje = navegacion._Viaje(lectura, "G11", 0)
+    viaje.marcha = 1.5
+    assert viaje.tramo.nombre != navegacion.SALIDA
+    assert viaje._marcha_tramo() == (1 if limitada else 1.5)
+
+
+def test_velocidad_manual_y_fuera_de_rango():
+    control, motor, _ = _control_manual(LecturaNavegacion(0, None, None))
+    control.fijar_velocidad(15)
+    control.movimiento_manual((1, 1, -1))
+    avance, lateral, giro = motor.mover_base.call_args.args
+    assert math.hypot(avance, lateral) == pytest.approx(1.5)
+    assert giro == -1.5
+    for velocidad in (0, 4, 16):
+        with pytest.raises(ViajeRechazado):
+            control.fijar_velocidad(velocidad)
+    assert control.estado()["velocidad_maxima_cm_s"] == 15

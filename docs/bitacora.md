@@ -37,3 +37,21 @@
 - La malla se lee como un tablero de ajedrez: casillas de 10 cm, letras hacia la derecha y números hacia el fondo, con A1 en el ArUco 3. Por dentro se siguen calculando centímetros.
 - El detector solo trabaja con la pestaña YOLO a la vista, en un hilo aparte: el mismo proceso controla el brazo. El vídeo grabado sigue sin recuadros.
 - Pendiente: probarlo con la cámara en vivo, ArUco del robot sobre una placa rígida (la hoja está curvada: parado y a la vista, 0 lecturas en 11 imágenes), medir la caja respecto a su ArUco y entrenar el agarre.
+
+## 23-dic-2026 · Pestaña Órdenes, voz y configuración de la IA
+- ArUco 10 del robot pegado del derecho y zoom en la imagen del trípode.
+- **Ir a casilla:** desde la pestaña Órdenes el robot va solo a la casilla escrita. Primero prueba en línea recta y, si no puede, en L; todo calculado con la malla, sin IA. Probado con el robot: llega a C11 a 2,6 cm del centro. «7G» vale igual que «G7».
+- Se para con Parar, Escape, Espacio, las teclas de la base, al cambiar de pestaña, al cerrar la página o si se deja de ver el ArUco del robot. Un parpadeo de la lectura solo lo detiene un momento.
+- **Depósito:** se coloca encima del ArUco 4 mirando a la caja, con entrada recta y despacio. La caja debe quedar a 20 cm o más del centro del ArUco. Como el ArUco cae en la raya entre L7 y M7, las dos casillas valen como depósito.
+- **Clic en una casilla** de la imagen para mandar el robot. Arrastrar la imagen no lo mueve.
+- **Pestaña Configuración:** conexiones con cualquier IA compatible con la API de OpenAI (local o de empresa), con selector de modelo y lectura de los datos por QR. La clave se guarda fuera del repo, con permisos solo para el usuario, y no vuelve al navegador.
+- **Voz:** Vosk sin conexión pasa la orden a texto y unas reglas la interpretan; si no la entienden y hay una IA activa, se le pregunta a ella. «Para» tarda más de un segundo en actuar: para frenar rápido, Escape, Espacio o Parar.
+- Problema: con voz sintética las letras sueltas («ge», «eme») casi nunca se reconocen. Ninguna orden salió con la casilla equivocada, pero acierta poco a la primera. Se pasa a decir una palabra por la letra («gato once» = G11): de 208 pruebas sintéticas, 94 directas, 69 a elegir y ninguna equivocada. Falta medirlo con una persona.
+- Zoom dinámico en Órdenes: la cámara sigue al robot durante el viaje y vuelve a la vista entera al llegar o parar. Si el operador usa la rueda o arrastra, deja de seguirlo.
+- El ArUco del robot dejaba de leerse cuando el brazo rozaba su margen blanco, y los viajes se paraban. Con más tamaños de ventana en el umbral pasa de 51 a 106 lecturas en 106 imágenes del mismo vídeo (+7 ms por imagen).
+- El detector confundía la batería del robot con una pieza «2x6 azul»: se entrenó casi sin ver el robot. Ahora se descarta lo que cae sobre la base. En 191 imágenes desaparece la batería y se conservan todas las piezas.
+- Pendiente: la pinza se confunde con una pieza naranja. No se filtra por zona, porque ocultaría la pieza que se va a agarrar: hay que reentrenar con vídeos del brazo en movimiento.
+- **Girar** por texto o voz: «gira 90 a la derecha», «media vuelta», de 5 a 180 grados. El ángulo del ArUco tiembla hasta 6,8° entre imágenes y a veces salta 90° o 180°: se usa la mediana de tres lecturas y se descartan los saltos.
+- **Órdenes sin confirmar:** lo escrito o dicho se ejecuta al momento. A cambio, ante la duda no se mueve y dice el motivo: negaciones, condiciones, dos lecturas distintas de la voz. La IA solo puede proponer una casilla o un giro que aparezcan en la frase.
+- **Velocidad:** marchas de 5, 10 y 15 cm/s, que se pueden cambiar en marcha, y velocidad real medida con la cámara. Cerca de la caja nunca pasa de la normal.
+- Todo menos «ir a casilla» está probado solo con el robot simulado. Pendiente: probar con el robot el clic, el depósito, la voz, el giro y la velocidad rápida, soltar la pieza en la caja, entrenar el agarre y unirlo todo en la orden «recoger».

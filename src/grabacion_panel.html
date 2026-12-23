@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="token-sesion" content="__TOKEN_SESION__">
+  <link rel="icon" href="data:,">
   <title>Grabación de demos — LeKiwi</title>
   <style>
     :root {
@@ -73,16 +74,15 @@
       border-color: #38bdf8;
     }
 
-    .vista-agarre,
-    .vista-yolo {
+    .vista-agarre {
       display: grid;
       grid-template-rows: auto minmax(0, 1fr) auto;
       gap: var(--espacio);
       min-height: 0;
     }
 
-    .oculta {
-      display: none;
+    .oculta, .vista-tripode > .oculta, [hidden] {
+      display: none !important;
     }
 
     .barra-fase {
@@ -612,20 +612,81 @@
       border-color: var(--azul);
     }
 
-    .zona-camara-yolo {
+    .vista-tripode > .zona-camara-tripode {
       display: flex;
+      flex: 1 1 0;
       min-height: 0;
     }
 
-    .vista-yolo {
-      grid-template-rows: auto auto auto;
-      overflow-y: auto;
+    .vista-tripode {
+      display: flex;
+      flex-direction: column;
+      gap: var(--espacio);
+      min-height: 0;
+      overflow: hidden;
     }
 
-    .zona-camara-yolo .tarjeta-camara {
+    .vista-tripode > * { flex: none; }
+
+    .navegacion {
+      position: relative;
+      z-index: 4;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      padding: 8px 12px;
+      font-weight: 700;
+    }
+
+    #campo-casilla {
+      flex: 0 0 5.5em;
+      text-transform: uppercase;
+    }
+
+    .estado-ordenes { flex: 1 1 18em; }
+    #ordenes-estado-base { font-size: 13px; color: var(--texto-tenue); }
+    #boton-ir { min-width: 3.5em; padding: 6px 10px; }
+    #boton-deposito { padding: 6px 10px; }
+    #boton-parar-viaje { min-width: 6.5em; min-height: 40px; font-size: 16px; padding: 6px 12px; }
+    #estado-viaje { font-variant-numeric: tabular-nums; font-size: 13px; }
+    #error-viaje { color: #fca5a5; font-size: 13px; }
+    .control-velocidad { display: flex; align-items: center; gap: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .control-velocidad .boton-accion { min-width: 2.4em; padding: 6px 8px; }
+    #velocidad-maxima { min-width: 11.5em; text-align: center; }
+    #velocidad-real { min-width: 8.5em; font-weight: 700; }
+    .aviso-viaje { color: #fcd34d; font-size: 12px; }
+
+    .zona-camara-tripode .tarjeta-camara {
       width: 100%;
-      aspect-ratio: 16 / 9;
-      max-height: 62vh;
+      height: 100%;
+      max-height: 100%;
+    }
+
+    #lienzo-tripode, #resaltes-tripode { transform-origin: 0 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      .zoom-suave { transition: transform 0.5s ease-out; }
+    }
+    #rotulo-tripode, #resaltes-tripode { pointer-events: none; }
+    #resaltes-tripode {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      stroke-width: 3;
+      fill-opacity: 0.35;
+    }
+    #casilla-cursor { stroke: #fff; fill: #38bdf8; }
+    #casilla-destino { stroke: #4ade80; fill: #22c55e; }
+    #nombre-casilla {
+      fill: white;
+      fill-opacity: 1;
+      font-size: 19px;
+      font-weight: bold;
+      stroke: #05080d;
+      paint-order: stroke;
+      text-anchor: middle;
+      dominant-baseline: central;
     }
 
     .panel-inferior-yolo {
@@ -706,19 +767,129 @@
       font-weight: 800;
     }
 
+    .vista-configuracion {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: var(--espacio);
+      align-content: start;
+      overflow-y: auto;
+    }
+
+    .vista-configuracion button:focus-visible,
+    .vista-configuracion select:focus-visible,
+    .vista-configuracion input:focus-visible,
+    .bloque-voz button:focus-visible,
+    .bloque-voz input:focus-visible {
+      outline: 3px solid #38bdf8;
+      outline-offset: 2px;
+    }
+
+    .ia-estado-clave,
+    .ia-estado-mensaje,
+    .voz-transcripcion {
+      font-size: clamp(12px, 0.95vw, 14px);
+      color: var(--texto-tenue);
+    }
+
+    .bloque-voz {
+      position: relative;
+      flex: 1 1 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--borde);
+    }
+
+    .voz-fila-principal {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .voz-fila-principal .boton-accion {
+      padding: 6px 12px;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+
+    .voz-fila-principal .campo-lugar {
+      flex: 1 1 260px;
+      min-width: 180px;
+      text-transform: none;
+    }
+
+    .voz-aviso-corto {
+      font-size: 12px;
+      color: var(--texto-tenue);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .voz-ayuda-corta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .voz-boton-ayuda {
+      background: var(--panel-suave);
+      color: var(--texto);
+      border: 2px solid var(--borde);
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .voz-panel-flotante {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      z-index: 6;
+      background: rgba(20, 28, 41, 0.96);
+      border: 2px solid var(--azul);
+      border-radius: var(--radio);
+      padding: 8px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    .voz-panel-flotante .boton-accion {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
+
+    .voz-opciones {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
     @media (max-width: 1100px), (max-height: 640px) {
       html, body { overflow: auto; }
       .disposicion { height: auto; min-height: 100vh; }
-      .zona-camaras, .zona-camara-yolo { min-height: 300px; }
+      .zona-camaras, .vista-tripode > .zona-camara-tripode { min-height: 300px; }
       .panel-inferior, .panel-inferior-yolo { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <div class="disposicion">
-    <nav class="barra-pestanas" aria-label="Modos de grabación">
+    <nav class="barra-pestanas" aria-label="Modos del panel">
       <button id="pestana-agarre" class="boton-pestana activa" type="button">Agarre</button>
       <button id="pestana-yolo" class="boton-pestana" type="button">YOLO</button>
+      <button id="pestana-ordenes" class="boton-pestana" type="button">Órdenes</button>
+      <button id="pestana-configuracion" class="boton-pestana" type="button">Configuración</button>
     </nav>
 
     <div id="vista-agarre" class="vista-agarre">
@@ -822,21 +993,47 @@
     </section>
     </div>
 
-    <section id="vista-yolo" class="vista-yolo oculta" aria-label="Grabación YOLO">
+    <section id="vista-tripode" class="vista-tripode oculta" aria-label="Trípode">
+      <section id="vista-ordenes" class="tarjeta navegacion oculta" aria-label="Órdenes de la base">
+        <label for="campo-casilla">Ir a casilla</label>
+        <input id="campo-casilla" class="campo-lugar" type="text" placeholder="G11" autocomplete="off" spellcheck="false">
+        <button id="boton-ir" class="boton-accion accion-primaria" type="button" disabled>Ir</button>
+        <button id="boton-deposito" class="boton-accion accion-primaria" type="button" disabled>Depósito</button>
+        <button id="boton-parar-viaje" class="boton-accion accion-detener" type="button" disabled>
+          Parar <span class="tecla-pista">Esc / Espacio</span>
+        </button>
+        <div class="control-velocidad" role="group" aria-label="Velocidad de la base">
+          <button id="boton-mas-lento" class="boton-accion accion-pausa" type="button" aria-label="Más despacio" disabled>−</button>
+          <span id="velocidad-maxima" role="status"></span>
+          <button id="boton-mas-rapido" class="boton-accion accion-pausa" type="button" aria-label="Más rápido" disabled>+</button>
+          <span id="velocidad-real"></span>
+        </div>
+        <div class="estado-ordenes">
+          <div id="ordenes-estado-base"></div>
+          <div id="estado-viaje" role="status"></div>
+          <div id="error-viaje" role="alert"></div>
+          <div class="aviso-viaje">Despeja el suelo. La base puede ir en L y no esquiva piezas.</div>
+        </div>
+        <div id="contenedor-voz" class="bloque-voz"></div>
+      </section>
       <div id="yolo-aviso" class="aviso-yolo" role="status"></div>
 
-      <main class="zona-camara-yolo">
+      <main class="zona-camara-tripode">
         <section class="tarjeta-camara">
           <canvas id="lienzo-tripode" width="1920" height="1080"></canvas>
-          <div class="etiqueta-camara">Cámara trípode</div>
+          <svg id="resaltes-tripode" viewBox="0 0 1920 1080" aria-hidden="true">
+            <polygon id="casilla-cursor"></polygon>
+            <polygon id="casilla-destino"></polygon>
+            <text id="nombre-casilla"></text>
+          </svg>
+          <div id="rotulo-tripode" class="etiqueta-camara"></div>
         </section>
       </main>
 
-      <section class="panel-inferior-yolo">
+      <section id="vista-yolo" class="panel-inferior-yolo oculta" aria-label="Grabación YOLO">
         <div class="tarjeta">
           <div class="titulo-seccion">
             <span>Grabación YOLO</span>
-            <span id="yolo-estado-base">Base: solo en listo</span>
           </div>
           <div id="yolo-contenedor-luz" class="fila-luz-yolo" aria-label="Luz"></div>
           <div id="yolo-contenedor-uso" class="fila-uso-yolo" aria-label="Uso"></div>
@@ -873,6 +1070,8 @@
         </div>
       </section>
     </section>
+
+    <section id="vista-configuracion" class="vista-configuracion oculta" aria-label="Configuración de IA"></section>
   </div>
 
   <div id="capa-desconexion" class="capa-desconexion" role="alertdialog" aria-modal="true">
@@ -885,6 +1084,8 @@
     </button>
   </div>
 
+  <script src="/configuracion_panel.js"></script>
+  <script src="/voz_panel.js"></script>
   <script>
     "use strict";
 
@@ -950,11 +1151,28 @@
     const TECLAS_BASE = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyZ", "KeyX"]);
     const PESTANA_AGARRE = "agarre";
     const PESTANA_YOLO = "yolo";
+    const PESTANA_ORDENES = "ordenes";
+    const PESTANA_CONFIGURACION = "configuracion";
     const LUCES_YOLO = ["encendida", "apagada", "mezcla"];
     const USOS_YOLO = ["entrenar", "validar"];
     const RUTA_YOLO_GRABAR = "/api/yolo/grabar";
     const RUTA_YOLO_PARAR = "/api/yolo/parar";
+    const RUTA_IR = "/api/base/ir";
+    const RUTA_GIRAR = "/api/base/girar";
+    const RUTA_VELOCIDAD = "/api/base/velocidad";
+    const MARCHAS_CM_S = [[5, "Lenta"], [10, "Normal"], [15, "Rápida"]];
+    const DEPOSITO = "Depósito";
+    const RUTA_PARAR_VIAJE = "/api/base/parar";
+    const AVISO_FALLO_PARADA = "No se pudo confirmar la parada de la base. Se cierra la conexión de control para cancelar el viaje.";
     const NOMBRE_CAMARA_TRIPODE = "tripode";
+    const ZOOM_MAXIMO = 5;
+    const ZOOM_POR_PASO = 1.2;
+    const ZOOM_SEGUIMIENTO = 2.5;
+    const ESPERA_CLIC_TRAS_ALEJAR_MS = 1000;
+    const SEGUIMIENTO_ACTIVO = "activo";
+    const SEGUIMIENTO_MANUAL = "manual";
+    const BOTON_IZQUIERDO = 1;
+    const DESPLAZAMIENTO_CLIC_PX = 5;
     const SEGUNDOS_POR_MINUTO = 60;
     const DIGITOS_TIEMPO = 2;
     const COLUMNAS_TABLA_YOLO = 4;
@@ -978,6 +1196,12 @@
     const TOKEN_SESION = tokenMeta ? tokenMeta.getAttribute("content") : "";
 
     const aplicacion = {
+      zoomTripode: { escala: 1, x: 0, y: 0 },
+      seguimientoRobot: null,
+      clicBloqueadoHasta: 0,
+      geometriaTripode: null,
+      inicioClic: null,
+      casillaCursor: null,
       clienteId: null,
       conectado: false,
       idSesionControl: 0,
@@ -1007,6 +1231,11 @@
       conexionesCamaras: {},
       pestanaActiva: PESTANA_AGARRE,
       estadoYolo: null,
+      navegacion: null,
+      salidaPendiente: null,
+      panelConfiguracion: null,
+      panelVoz: null,
+      falloParada: false,
       luzYolo: LUCES_YOLO[0],
       usoYolo: USOS_YOLO[0],
       accionYoloEnCurso: false,
@@ -1052,11 +1281,32 @@
       botonReintentar: document.getElementById("boton-reintentar"),
       pestanaAgarre: document.getElementById("pestana-agarre"),
       pestanaYolo: document.getElementById("pestana-yolo"),
+      pestanaOrdenes: document.getElementById("pestana-ordenes"),
+      pestanaConfiguracion: document.getElementById("pestana-configuracion"),
       vistaAgarre: document.getElementById("vista-agarre"),
+      vistaTripode: document.getElementById("vista-tripode"),
       vistaYolo: document.getElementById("vista-yolo"),
+      vistaOrdenes: document.getElementById("vista-ordenes"),
+      vistaConfiguracion: document.getElementById("vista-configuracion"),
+      contenedorVoz: document.getElementById("contenedor-voz"),
       lienzoTripode: document.getElementById("lienzo-tripode"),
+      resaltesTripode: document.getElementById("resaltes-tripode"),
+      rotuloTripode: document.getElementById("rotulo-tripode"),
+      casillaCursor: document.getElementById("casilla-cursor"),
+      casillaDestino: document.getElementById("casilla-destino"),
+      nombreCasilla: document.getElementById("nombre-casilla"),
       yoloAviso: document.getElementById("yolo-aviso"),
-      yoloEstadoBase: document.getElementById("yolo-estado-base"),
+      ordenesEstadoBase: document.getElementById("ordenes-estado-base"),
+      campoCasilla: document.getElementById("campo-casilla"),
+      botonIr: document.getElementById("boton-ir"),
+      botonMasLento: document.getElementById("boton-mas-lento"),
+      botonMasRapido: document.getElementById("boton-mas-rapido"),
+      velocidadMaxima: document.getElementById("velocidad-maxima"),
+      velocidadReal: document.getElementById("velocidad-real"),
+      botonDeposito: document.getElementById("boton-deposito"),
+      botonPararViaje: document.getElementById("boton-parar-viaje"),
+      estadoViaje: document.getElementById("estado-viaje"),
+      errorViaje: document.getElementById("error-viaje"),
       yoloContenedorLuz: document.getElementById("yolo-contenedor-luz"),
       yoloContenedorUso: document.getElementById("yolo-contenedor-uso"),
       yoloBotonGrabar: document.getElementById("yolo-boton-grabar"),
@@ -1066,6 +1316,13 @@
       yoloRecuento: document.getElementById("yolo-recuento"),
       yoloListaVideos: document.getElementById("yolo-lista-videos"),
     };
+
+    const pestanas = [
+      [PESTANA_AGARRE, elementos.pestanaAgarre, elementos.vistaAgarre],
+      [PESTANA_YOLO, elementos.pestanaYolo, elementos.vistaYolo],
+      [PESTANA_ORDENES, elementos.pestanaOrdenes, elementos.vistaOrdenes],
+      [PESTANA_CONFIGURACION, elementos.pestanaConfiguracion, elementos.vistaConfiguracion],
+    ];
 
     // --- Audio ---
 
@@ -1332,9 +1589,10 @@
     }
 
     function actualizarBotonesBaseVisuales() {
+      actualizarDisponibilidadIr();
       const botones = document.querySelectorAll(".boton-base");
       const faseLista = Boolean(aplicacion.estado && aplicacion.estado.fase === "listo");
-      const habilitada = faseLista && !algunaCamaraCongelada();
+      const habilitada = viajeEnCurso() || (faseLista && !algunaCamaraCongelada());
       for (const boton of botones) {
         const codigo = boton.getAttribute("data-tecla");
         boton.disabled = !habilitada;
@@ -1645,9 +1903,6 @@
         ? "Base: activa (WASD / ZX)"
         : "Base: solo en listo";
       elementos.etiquetaEstadoBase.textContent = textoBase;
-      if (elementos.yoloEstadoBase) {
-        elementos.yoloEstadoBase.textContent = textoBase;
-      }
     }
 
     function actualizarUltimaDemo(estado) {
@@ -1979,6 +2234,8 @@
     function aplicarEstadoYolo(estadoYolo) {
       const disponibleAntes = tripodeDisponible(aplicacion.estadoYolo);
       aplicacion.estadoYolo = estadoYolo || null;
+      if (!estadoYolo?.malla_vigente) limpiarCursor();
+      pintarCasillas();
       const disponibleAhora = tripodeDisponible(aplicacion.estadoYolo);
       sincronizarSeleccionYoloActiva(aplicacion.estadoYolo);
       actualizarAvisoYolo(aplicacion.estadoYolo);
@@ -1990,9 +2247,161 @@
       }
     }
 
+    // --- Navegación ---
+
+    function viajeEnCurso() {
+      return Boolean(aplicacion.salidaPendiente || aplicacion.navegacion?.activo);
+    }
+
+    function motivoBloqueoIr() {
+      if (!aplicacion.conectado) return "Sin conexión con la base.";
+      const fase = aplicacion.estado?.fase;
+      if (fase === "pausado") return "Base en pausa. Activa el seguimiento en Agarre.";
+      if (fase !== "listo") {
+        const detalle = aplicacion.estado?.mensaje || "Espera a que la base esté lista.";
+        return "Base bloqueada · " + (FASES_VISUALES[fase] || FASES_VISUALES.error).titulo + " · " + detalle;
+      }
+      if (viajeEnCurso()) return "Viaje en curso.";
+      if (aplicacion.teclasBaseActivas.size) return "Suelta las teclas de movimiento.";
+      return "";
+    }
+
+    function actualizarDisponibilidadIr() {
+      const bloqueo = motivoBloqueoIr();
+      const motivo = bloqueo || (elementos.campoCasilla.value.trim() ? "" : "Escribe una casilla o pulsa Depósito.");
+      const lista = aplicacion.conectado && aplicacion.estado?.fase === "listo";
+      const base = lista ? "Base lista · Seguimiento activo · WASD / ZX" : "";
+      elementos.ordenesEstadoBase.textContent = [base, motivo].filter(Boolean).join(" · ");
+      elementos.botonIr.disabled = Boolean(motivo);
+      elementos.botonDeposito.disabled = Boolean(bloqueo);
+    }
+
+    function actualizarViaje() {
+      actualizarBotonesBaseVisuales();
+      const viaje = aplicacion.navegacion;
+      elementos.botonPararViaje.disabled = !aplicacion.conectado;
+      const distancia = Number.isFinite(viaje?.distancia_cm) ? viaje.distancia_cm.toFixed(1) + " cm" : "";
+      const partes = viaje?.destino === DEPOSITO
+        ? [viaje.destino, viaje.mensaje, distancia]
+        : [viaje?.destino, distancia, viaje?.mensaje];
+      elementos.estadoViaje.textContent = partes.filter(Boolean).join(" · ");
+      llamarModuloOpcional({ seguirRobot }, "seguirRobot");
+      pintarVelocidad();
+      pintarCasillas();
+    }
+
+    function marchaVecina(sentido) {
+      const actual = aplicacion.navegacion?.velocidad_maxima_cm_s;
+      if (!aplicacion.conectado || !Number.isFinite(actual)) return null;
+      const valores = MARCHAS_CM_S.map(([valor]) => valor).filter((valor) => (valor - actual) * sentido > 0);
+      return valores.length ? (sentido > 0 ? Math.min(...valores) : Math.max(...valores)) : null;
+    }
+
+    function cambiarVelocidad(centimetros) {
+      if (centimetros === null) return;
+      enviarOrdenYolo(RUTA_VELOCIDAD, { cm_s: centimetros }, aplicacion.idSesionControl)
+        .catch(() => mostrarErrorViaje("No se pudo cambiar la velocidad."));
+    }
+
+    function pintarVelocidad() {
+      const maxima = aplicacion.navegacion?.velocidad_maxima_cm_s;
+      const nombre = MARCHAS_CM_S.find(([valor]) => valor === maxima)?.[1] || "A medida";
+      elementos.velocidadMaxima.textContent = Number.isFinite(maxima) ? nombre + " · máx. " + maxima + " cm/s" : "";
+      elementos.botonMasLento.disabled = marchaVecina(-1) === null;
+      elementos.botonMasRapido.disabled = marchaVecina(1) === null;
+      const medida = aplicacion.navegacion?.velocidad;
+      const gira = medida && medida.cm_s < 1 && medida.grados_s > 0;
+      const valor = gira ? medida.grados_s + " °/s" : medida?.cm_s.toFixed(1).replace(".", ",") + " cm/s";
+      elementos.velocidadReal.textContent = "Ahora: " + (medida ? valor : "—");
+    }
+
+    function mostrarErrorViaje(texto) {
+      elementos.errorViaje.textContent = texto;
+    }
+
+    function llamarModuloOpcional(modulo, metodo) {
+      if (!modulo || typeof modulo[metodo] !== "function") {
+        return;
+      }
+      try {
+        const resultado = modulo[metodo]();
+        if (resultado && typeof resultado.catch === "function") {
+          resultado.catch(() => {});
+        }
+      } catch (_error) {
+        // Los módulos opcionales nunca deben interrumpir el control de la base.
+      }
+    }
+
+    async function pararViaje() {
+      aplicacion.inicioClic = null;
+      if (!aplicacion.conectado) {
+        llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
+        return;
+      }
+      if (aplicacion.salidaPendiente) aplicacion.salidaPendiente.cancelada = true;
+      const sesion = aplicacion.idSesionControl;
+      const socket = aplicacion.conexionControl;
+      const promesaParada = enviarOrdenYolo(RUTA_PARAR_VIAJE, {}, sesion).catch(() => null);
+      llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
+      const respuesta = await promesaParada;
+      if (sesion !== aplicacion.idSesionControl || socket !== aplicacion.conexionControl) return;
+      if (respuesta?.aceptada === true) return;
+      aplicacion.falloParada = true;
+      aplicacion.conectado = false;
+      socket.close();
+      mostrarErrorViaje(AVISO_FALLO_PARADA);
+      actualizarViaje();
+    }
+
+    function casillaEscrita() {
+      return elementos.campoCasilla.value.trim().toUpperCase().replace(/^([1-9][0-9]*)([A-Z])$/, "$2$1");
+    }
+
+    function irACasilla(casilla, versionMalla) {
+      if (!casilla) return Promise.resolve();
+      return iniciarSalida(RUTA_IR, { casilla, version_malla: versionMalla });
+    }
+
+    function girarBase(grados) {
+      return iniciarSalida(RUTA_GIRAR, { grados });
+    }
+
+    async function iniciarSalida(ruta, cuerpo) {
+      if (aplicacion.pestanaActiva !== PESTANA_ORDENES || document.hidden || motivoBloqueoIr()) return;
+      const activo = document.activeElement;
+      if (activo === elementos.campoCasilla || activo?.id === "voz-orden-escrita") {
+        activo.blur();
+      }
+      const sesion = aplicacion.idSesionControl;
+      const salida = { cancelada: false, casilla: cuerpo.casilla };
+      aplicacion.salidaPendiente = salida;
+      actualizarViaje();
+      try {
+        const promesaSalida = enviarOrdenYolo(ruta, cuerpo, sesion);
+        llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
+        const respuesta = await promesaSalida;
+        if (!respuesta || sesion !== aplicacion.idSesionControl) return;
+        aplicacion.navegacion = { ...aplicacion.navegacion, activo: true, destino: cuerpo.casilla || "Giro", mensaje: "Salida aceptada." };
+        // Parar puede haber llegado al servidor antes que la salida.
+        if (salida.cancelada || document.hidden) pararViaje();
+      } catch {
+        if (sesion === aplicacion.idSesionControl) {
+          mostrarErrorViaje("No se pudo confirmar la salida.");
+          pararViaje();
+        }
+      } finally {
+        if (aplicacion.salidaPendiente === salida) aplicacion.salidaPendiente = null;
+        actualizarViaje();
+      }
+    }
+
     async function enviarOrdenYolo(ruta, cuerpo, sesionLocal) {
+      const esBase = [RUTA_IR, RUTA_GIRAR, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE].includes(ruta);
+      const mostrarError = esBase ? mostrarErrorViaje : mostrarErrorYolo;
       const respuesta = await fetch(ruta, {
         method: "POST",
+        keepalive: ruta === RUTA_PARAR_VIAJE,
         headers: {
           "Content-Type": "application/json",
           "X-Token-Sesion": TOKEN_SESION,
@@ -2004,12 +2413,14 @@
         return null;
       }
       const datos = await respuesta.json().catch(() => ({}));
+      if (aplicacion.idSesionControl !== sesionLocal) return null;
       if (!respuesta.ok) {
-        mostrarErrorYolo(datos.error || "Orden YOLO rechazada por el servidor");
+        const orden = esBase ? "Orden de base" : "Orden YOLO";
+        mostrarError(datos?.error || orden + " rechazada por el servidor");
         reproducirSonido("error");
         return null;
       }
-      mostrarErrorYolo("");
+      mostrarError("");
       return datos;
     }
 
@@ -2051,8 +2462,11 @@
     }
 
     function tripodeDebeEstarConectado() {
+      const usaTripode =
+        aplicacion.pestanaActiva === PESTANA_YOLO ||
+        aplicacion.pestanaActiva === PESTANA_ORDENES;
       return Boolean(
-        aplicacion.pestanaActiva === PESTANA_YOLO &&
+        usaTripode &&
         !document.hidden &&
         !aplicacion.bloqueadoPorOtraPestana &&
         aplicacion.estadoYolo &&
@@ -2070,6 +2484,7 @@
     }
 
     function desconectarCamaraTripode() {
+      aplicarGeometria(null);
       cancelarReconexionCamara(NOMBRE_CAMARA_TRIPODE);
       const socket = aplicacion.conexionesCamaras[NOMBRE_CAMARA_TRIPODE];
       aplicacion.conexionesCamaras[NOMBRE_CAMARA_TRIPODE] = null;
@@ -2091,22 +2506,35 @@
     }
 
     function cambiarPestana(pestana) {
-      const destino = pestana === PESTANA_YOLO ? PESTANA_YOLO : PESTANA_AGARRE;
-      aplicacion.pestanaActiva = destino;
-      const esYolo = destino === PESTANA_YOLO;
-      if (elementos.pestanaAgarre) {
-        elementos.pestanaAgarre.classList.toggle("activa", !esYolo);
+      const anterior = aplicacion.pestanaActiva;
+      if (anterior === PESTANA_ORDENES && pestana !== PESTANA_ORDENES) {
+        pararViaje();
       }
-      if (elementos.pestanaYolo) {
-        elementos.pestanaYolo.classList.toggle("activa", esYolo);
+      aplicacion.pestanaActiva = pestana;
+      const gesto = pestana === PESTANA_ORDENES ? "Clic en casilla para ir" : "Doble clic para ver entera";
+      elementos.rotuloTripode.textContent = "Cámara trípode · Rueda para zoom · Arrastrar para mover · " + gesto;
+      limpiarCursor();
+      pintarCasillas();
+      for (const [nombre, boton, vista] of pestanas) {
+        if (!boton || !vista) continue;
+        boton.classList.toggle("activa", nombre === pestana);
+        vista.classList.toggle("oculta", nombre !== pestana);
       }
-      if (elementos.vistaAgarre) {
-        elementos.vistaAgarre.classList.toggle("oculta", esYolo);
-      }
-      if (elementos.vistaYolo) {
-        elementos.vistaYolo.classList.toggle("oculta", !esYolo);
-      }
+      const ocultarTripode = pestana === PESTANA_AGARRE || pestana === PESTANA_CONFIGURACION;
+      elementos.vistaTripode.classList.toggle("oculta", ocultarTripode);
       sincronizarCamaraTripode();
+      if (anterior === PESTANA_ORDENES && pestana !== PESTANA_ORDENES) {
+        llamarModuloOpcional(aplicacion.panelVoz, "detener");
+      }
+      if (anterior === PESTANA_CONFIGURACION && pestana !== PESTANA_CONFIGURACION) {
+        llamarModuloOpcional(aplicacion.panelConfiguracion, "detenerCamara");
+      }
+      if (pestana === PESTANA_CONFIGURACION && aplicacion.conectado) {
+        llamarModuloOpcional(aplicacion.panelConfiguracion, "recargar");
+      }
+      if (pestana === PESTANA_ORDENES && aplicacion.conectado) {
+        llamarModuloOpcional(aplicacion.panelVoz, "recargarEstado");
+      }
     }
 
     // --- Cámaras por WebSocket (siempre último fotograma) ---
@@ -2131,60 +2559,84 @@
       }, ESPERA_RECONEXION_MS);
     }
 
-    function conectarCamara(nombre, lienzo) {
-      cancelarReconexionCamara(nombre);
-      const contexto2d = lienzo.getContext("2d");
-      let decodificando = false;
-      let pendiente = null;
+    function mostrarFotograma(nombre, lienzo, mapa) {
+      if (lienzo.width !== mapa.width || lienzo.height !== mapa.height) {
+        lienzo.width = mapa.width;
+        lienzo.height = mapa.height;
+      }
+      lienzo.getContext("2d").drawImage(mapa, 0, 0);
+      aplicacion.ultimoDibujoCamara[nombre] = Date.now();
+      if (aplicacion.camaraCongelada[nombre]) {
+        aplicacion.camaraCongelada[nombre] = false;
+        actualizarAvisoImagen(aplicacion.estado);
+        actualizarBotonesBaseVisuales();
+      }
+    }
 
-      async function dibujarUltimo(blob) {
+    function decodificadorCamara(mostrar) {
+      let pendiente = null;
+      let decodificando = false;
+      return async (imagen) => {
         if (decodificando) {
-          pendiente = blob;
+          pendiente = imagen;
           return;
         }
         decodificando = true;
-        try {
-          const mapa = await createImageBitmap(blob);
-          if (lienzo.width !== mapa.width || lienzo.height !== mapa.height) {
-            lienzo.width = mapa.width;
-            lienzo.height = mapa.height;
-          }
-          contexto2d.drawImage(mapa, 0, 0);
-          mapa.close();
-          aplicacion.ultimoDibujoCamara[nombre] = Date.now();
-          if (aplicacion.camaraCongelada[nombre]) {
-            aplicacion.camaraCongelada[nombre] = false;
-            actualizarAvisoImagen(aplicacion.estado);
-            actualizarBotonesBaseVisuales();
-          }
-        } catch (_error) {
-          // Fotograma incompleto descartado
-        } finally {
-          decodificando = false;
-          if (pendiente !== null) {
-            const siguiente = pendiente;
-            pendiente = null;
-            dibujarUltimo(siguiente);
-          }
+        while (imagen) {
+          await decodificarImagen(imagen, mostrar);
+          imagen = pendiente;
+          pendiente = null;
         }
-      }
+        decodificando = false;
+      };
+    }
 
-      const anterior = aplicacion.conexionesCamaras[nombre];
-      if (anterior && anterior.readyState <= WebSocket.OPEN) {
-        anterior.close();
+    async function decodificarImagen(imagen, mostrar) {
+      let mapa;
+      try {
+        mapa = await createImageBitmap(imagen.blob);
+        mostrar(mapa, imagen.geometria);
+      } catch (_error) {
+        // Fotograma incompleto descartado.
+      } finally {
+        mapa?.close();
       }
+    }
+
+    function receptorImagenes(nombre, lienzo, socket) {
+      let geometria = null;
+      const vigente = () => aplicacion.conexionesCamaras[nombre] === socket && socket.readyState === WebSocket.OPEN;
+      const dibujarUltimo = decodificadorCamara((mapa, referencia) => {
+        if (!vigente() || geometria !== referencia) return;
+        mostrarFotograma(nombre, lienzo, mapa);
+        if (nombre === NOMBRE_CAMARA_TRIPODE) aplicarGeometria(geometria);
+      });
+      return ({ data }) => {
+        if (!vigente()) return;
+        if (data instanceof Blob) {
+          dibujarUltimo({ blob: data, geometria });
+        } else if (nombre === NOMBRE_CAMARA_TRIPODE) {
+          aplicarGeometria(null);
+          geometria = null;
+          geometria = JSON.parse(data);
+        }
+      };
+    }
+
+    function conectarCamara(nombre, lienzo) {
+      cancelarReconexionCamara(nombre);
+      const anterior = aplicacion.conexionesCamaras[nombre];
+      if (anterior && anterior.readyState <= WebSocket.OPEN) anterior.close();
       aplicacion.inicioConexionCamaras[nombre] = Date.now();
-      const url = `ws://${window.location.host}/ws/camara/${nombre}?token=${encodeURIComponent(TOKEN_SESION)}`;
+      const casillas = nombre === NOMBRE_CAMARA_TRIPODE ? "&casillas=1" : "";
+      const url = `ws://${window.location.host}/ws/camara/${nombre}?token=${encodeURIComponent(TOKEN_SESION)}${casillas}`;
       const socket = new WebSocket(url);
       socket.binaryType = "blob";
       aplicacion.conexionesCamaras[nombre] = socket;
-      socket.onmessage = (evento) => {
-        if (aplicacion.conexionesCamaras[nombre] === socket && evento.data instanceof Blob) {
-          dibujarUltimo(evento.data);
-        }
-      };
+      socket.onmessage = receptorImagenes(nombre, lienzo, socket);
       socket.onclose = () => {
         if (aplicacion.conexionesCamaras[nombre] === socket) {
+          if (nombre === NOMBRE_CAMARA_TRIPODE) aplicarGeometria(null);
           programarReconexionCamara(nombre, lienzo);
         }
       };
@@ -2228,8 +2680,9 @@
         return;
       }
       elementos.tituloDesconexion.textContent = "Sin conexión con el servidor";
-      elementos.textoDesconexion.textContent =
-        "Se ha perdido la conexión. Ninguna acción pendiente se reenviará al reconectar.";
+      elementos.textoDesconexion.textContent = aplicacion.falloParada
+        ? AVISO_FALLO_PARADA
+        : "Se ha perdido la conexión. Ninguna acción pendiente se reenviará al reconectar.";
       elementos.botonReintentar.style.display = "none";
     }
 
@@ -2255,6 +2708,7 @@
           aplicacion.idSesionControl += 1;
           aplicacion.clienteId = paquete.cliente_id;
           aplicacion.conectado = true;
+          aplicacion.falloParada = false;
           aplicacion.accionEnCurso = false;
           aplicacion.accionYoloEnCurso = false;
           aplicacion.inicioPendiente = false;
@@ -2263,9 +2717,13 @@
           elementos.capaDesconexion.classList.remove("visible");
           iniciarLatido(socket);
           sincronizarCamaraTripode();
+          llamarModuloOpcional(aplicacion.panelConfiguracion, "recargar");
+          llamarModuloOpcional(aplicacion.panelVoz, "recargarEstado");
         }
         if (paquete.estado) {
           aplicarEstado(paquete.estado);
+          aplicacion.navegacion = paquete.navegacion || null;
+          actualizarViaje();
         }
         if (Object.prototype.hasOwnProperty.call(paquete, "yolo")) {
           aplicarEstadoYolo(paquete.yolo);
@@ -2281,6 +2739,9 @@
         detenerLatido();
         aplicacion.idSesionControl += 1;
         aplicacion.conectado = false;
+        aplicacion.salidaPendiente = null;
+        aplicacion.navegacion = null;
+        actualizarViaje();
         aplicacion.clienteId = null;
         aplicacion.accionEnCurso = false;
         aplicacion.accionYoloEnCurso = false;
@@ -2298,13 +2759,18 @@
         if (!esOtraPestana) {
           programarReconexionControl();
         }
+        llamarModuloOpcional(aplicacion.panelVoz, "detener");
+        llamarModuloOpcional(aplicacion.panelConfiguracion, "detenerCamara");
       };
     }
 
     // --- Eventos de teclado y botones ---
 
     function enCampoTexto() {
-      return document.activeElement === elementos.campoLugar;
+      const activo = document.activeElement;
+      if (!activo) return false;
+      if (activo === elementos.campoLugar || activo === elementos.campoCasilla) return true;
+      return ["INPUT", "TEXTAREA", "SELECT"].includes(activo.tagName);
     }
 
     function tieneModificador(evento) {
@@ -2329,13 +2795,37 @@
       }
     }
 
-    function alPulsarTecla(evento) {
-      if (enCampoTexto()) {
-        if (evento.code === "Escape") {
-          elementos.campoLugar.blur();
-        }
-        return;
+    function procesarParadaOCampo(evento) {
+      if (aplicacion.pestanaActiva === PESTANA_CONFIGURACION) {
+        if (evento.code === "Escape" && enCampoTexto()) document.activeElement.blur();
+        return true;
       }
+      if (aplicacion.pestanaActiva === PESTANA_ORDENES) {
+        const esEscape = evento.code === "Escape";
+        const esEspacio = evento.code === "Space";
+        const escribiendoOrden = document.activeElement?.id === "voz-orden-escrita";
+        if (esEscape || (esEspacio && (viajeEnCurso() || !escribiendoOrden))) {
+          evento.preventDefault();
+          if (!evento.repeat) pararViaje();
+          return true;
+        }
+      }
+      if (!enCampoTexto()) return false;
+      if (evento.code === "Escape") document.activeElement.blur();
+      return true;
+    }
+
+    function alPulsarTecla(evento) {
+      if (
+        aplicacion.pestanaActiva !== PESTANA_CONFIGURACION &&
+        !enCampoTexto() &&
+        TECLAS_BASE.has(evento.code) &&
+        !evento.repeat &&
+        viajeEnCurso()
+      ) {
+        pararViaje();
+      }
+      if (procesarParadaOCampo(evento)) return;
       if (tieneModificador(evento)) {
         detenerMovimientoBase(true);
         return;
@@ -2371,6 +2861,7 @@
       for (const boton of botones) {
         const codigo = boton.getAttribute("data-tecla");
         boton.addEventListener("pointerdown", (evento) => {
+          if (viajeEnCurso()) pararViaje();
           if (!evento.isPrimary || evento.button !== 0 || tieneModificador(evento)) {
             return;
           }
@@ -2383,17 +2874,238 @@
       }
     }
 
-    function vincularEventosPestanasYolo() {
-      if (elementos.pestanaAgarre) {
-        elementos.pestanaAgarre.addEventListener("click", (evento) => {
-          evento.currentTarget.blur();
-          cambiarPestana(PESTANA_AGARRE);
-        });
+    // --- Casillas de Órdenes ---
+
+    function limpiarCursor() {
+      aplicacion.inicioClic = null;
+      aplicacion.casillaCursor = null;
+    }
+
+    function aplicarGeometria(geometria) {
+      if (aplicacion.geometriaTripode === geometria) return;
+      aplicacion.geometriaTripode = geometria;
+      limpiarCursor();
+      const lienzo = elementos.lienzoTripode;
+      elementos.resaltesTripode.setAttribute("viewBox", `0 0 ${lienzo.width} ${lienzo.height}`);
+      pintarCasillas();
+    }
+
+    function casillasVisibles() {
+      if (aplicacion.pestanaActiva !== PESTANA_ORDENES || document.hidden) return null;
+      if (!aplicacion.estadoYolo?.malla_vigente || !aplicacion.geometriaTripode?.version_malla) return null;
+      const instante = aplicacion.ultimoDibujoCamara.tripode;
+      if (!instante || Date.now() - instante > UMBRAL_CAMARA_CONGELADA_MS) return null;
+      return aplicacion.geometriaTripode.casillas;
+    }
+
+    function pintarCasillas() {
+      const casillas = casillasVisibles();
+      const cursor = casillas?.[aplicacion.casillaCursor];
+      const viaje = aplicacion.navegacion;
+      const destino = viaje?.activo
+        ? viaje.casilla || viaje.destino
+        : aplicacion.salidaPendiente?.casilla;
+      elementos.casillaDestino.setAttribute("points", casillas?.[destino]?.join(" ") || "");
+      elementos.casillaCursor.setAttribute("points", cursor?.join(" ") || "");
+      elementos.nombreCasilla.textContent = cursor ? aplicacion.casillaCursor : "";
+      if (!cursor) return;
+      const centro = (eje) => cursor.reduce((suma, punto) => suma + punto[eje], 0) / cursor.length;
+      elementos.nombreCasilla.setAttribute("x", centro(0));
+      elementos.nombreCasilla.setAttribute("y", centro(1));
+    }
+
+    function pixelTripode(evento) {
+      // El rectángulo transformado incluye el zoom y el arrastre. object-fit: contain deja bandas.
+      const lienzo = elementos.lienzoTripode;
+      const marco = lienzo.getBoundingClientRect();
+      const escala = Math.min(marco.width / lienzo.width, marco.height / lienzo.height);
+      const x = (evento.clientX - marco.left - marco.width / 2) / escala + lienzo.width / 2;
+      const y = (evento.clientY - marco.top - marco.height / 2) / escala + lienzo.height / 2;
+      return { x, y };
+    }
+
+    function contienePixel(contorno, pixel) {
+      let dentro = false;
+      let [anteriorX, anteriorY] = contorno[contorno.length - 1];
+      for (const [x, y] of contorno) {
+        if ((y > pixel.y) !== (anteriorY > pixel.y)) {
+          const corte = x + (anteriorX - x) * (pixel.y - y) / (anteriorY - y);
+          if (pixel.x < corte) dentro = !dentro;
+        }
+        anteriorX = x;
+        anteriorY = y;
       }
-      if (elementos.pestanaYolo) {
-        elementos.pestanaYolo.addEventListener("click", (evento) => {
+      return dentro;
+    }
+
+    function casillaEnCursor(evento) {
+      const casillas = casillasVisibles();
+      if (!casillas) return null;
+      const pixel = pixelTripode(evento);
+      const lienzo = elementos.lienzoTripode;
+      if (!(pixel.x >= 0 && pixel.y >= 0 && pixel.x < lienzo.width && pixel.y < lienzo.height)) return null;
+      for (const [nombre, contorno] of Object.entries(casillas)) {
+        if (contienePixel(contorno, pixel)) return nombre;
+      }
+      return null;
+    }
+
+    function iniciarClic(evento) {
+      aplicacion.inicioClic = null;
+      if (evento.button !== 0 || evento.isPrimary === false) return;
+      // Al alejarse la vista, bajo el cursor queda otra casilla que nadie ha elegido.
+      if (Date.now() < aplicacion.clicBloqueadoHasta) return;
+      const casilla = casillaEnCursor(evento);
+      if (!casilla) return;
+      aplicacion.inicioClic = {
+        x: evento.clientX, y: evento.clientY, puntero: evento.pointerId,
+        casilla, bloqueo: motivoBloqueoIr(),
+      };
+    }
+
+    function esClic(inicio, evento) {
+      return inicio && inicio.puntero === evento.pointerId &&
+        Math.hypot(evento.clientX - inicio.x, evento.clientY - inicio.y) <= DESPLAZAMIENTO_CLIC_PX;
+    }
+
+    function terminarClic(evento) {
+      const inicio = aplicacion.inicioClic;
+      aplicacion.inicioClic = null;
+      if (evento.button !== 0 || !esClic(inicio, evento)) return;
+      const casilla = casillaEnCursor(evento);
+      if (!casilla || casilla !== inicio.casilla) return;
+      const motivo = motivoBloqueoIr() || inicio.bloqueo;
+      if (motivo) {
+        mostrarErrorViaje(motivo);
+        return;
+      }
+      elementos.campoCasilla.value = casilla;
+      irACasilla(casilla, aplicacion.geometriaTripode.version_malla);
+    }
+
+    function moverCursor(evento) {
+      if (aplicacion.inicioClic && !esClic(aplicacion.inicioClic, evento)) aplicacion.inicioClic = null;
+      if (!aplicacion.inicioClic) arrastrarTripode(evento);
+      const casilla = casillaEnCursor(evento);
+      if (casilla !== aplicacion.casillaCursor) {
+        aplicacion.casillaCursor = casilla;
+        pintarCasillas();
+      }
+    }
+
+    function abandonarLienzo() {
+      limpiarCursor();
+      pintarCasillas();
+    }
+
+    // x e y son fracciones del tamaño de la vista: siguen valiendo si cambia la ventana.
+    function aplicarZoomTripode(escala, x, y) {
+      const limitar = (valor) => Math.min(0, Math.max(1 - escala, valor));
+      aplicacion.zoomTripode = { escala, x: limitar(x), y: limitar(y) };
+      const zoom = aplicacion.zoomTripode;
+      const transformacion = `translate(${zoom.x * 100}%, ${zoom.y * 100}%) scale(${escala})`;
+      elementos.lienzoTripode.style.transform = transformacion;
+      elementos.resaltesTripode.style.transform = transformacion;
+    }
+
+    function suavizarZoom(suave) {
+      elementos.lienzoTripode.classList.toggle("zoom-suave", suave);
+      elementos.resaltesTripode.classList.toggle("zoom-suave", suave);
+    }
+
+    function tomarZoomManual() {
+      suavizarZoom(false);
+      if (viajeEnCurso()) aplicacion.seguimientoRobot = SEGUIMIENTO_MANUAL;
+    }
+
+    function centrarZoomTripode([pixelX, pixelY]) {
+      const lienzo = elementos.lienzoTripode;
+      const marco = lienzo.parentElement.getBoundingClientRect();
+      if (!marco.width || !marco.height) return;
+      const proporcion = Math.min(marco.width / lienzo.width, marco.height / lienzo.height);
+      const x = 0.5 + (pixelX - lienzo.width / 2) * proporcion / marco.width;
+      const y = 0.5 + (pixelY - lienzo.height / 2) * proporcion / marco.height;
+      aplicarZoomTripode(ZOOM_SEGUIMIENTO, 0.5 - x * ZOOM_SEGUIMIENTO, 0.5 - y * ZOOM_SEGUIMIENTO);
+    }
+
+    function terminarSeguimiento() {
+      if (aplicacion.seguimientoRobot === SEGUIMIENTO_ACTIVO) {
+        aplicacion.clicBloqueadoHasta = Date.now() + ESPERA_CLIC_TRAS_ALEJAR_MS;
+        limpiarCursor();
+        aplicarZoomTripode(1, 0, 0);
+      }
+      aplicacion.seguimientoRobot = null;
+    }
+
+    function seguirRobot() {
+      if (!viajeEnCurso()) {
+        terminarSeguimiento();
+        return;
+      }
+      const viaje = aplicacion.navegacion;
+      const pixel = viaje?.activo && viaje.robot_pixel;
+      const enOrdenes = aplicacion.pestanaActiva === PESTANA_ORDENES;
+      if (!pixel || !enOrdenes || aplicacion.seguimientoRobot === SEGUIMIENTO_MANUAL) return;
+      suavizarZoom(true);
+      centrarZoomTripode(pixel);
+      aplicacion.seguimientoRobot = SEGUIMIENTO_ACTIVO;
+      aplicacion.casillaCursor = null;
+    }
+
+    function ampliarTripode(evento) {
+      const { escala, x, y } = aplicacion.zoomTripode;
+      const factor = evento.deltaY < 0 ? ZOOM_POR_PASO : 1 / ZOOM_POR_PASO;
+      const nueva = Math.min(ZOOM_MAXIMO, Math.max(1, escala * factor));
+      const alejarEntera = nueva === 1 && escala === 1;
+      if (!evento.deltaY || alejarEntera) {
+        return;
+      }
+      evento.preventDefault();
+      tomarZoomManual();
+      const marco = elementos.lienzoTripode.parentElement.getBoundingClientRect();
+      const cursorX = (evento.clientX - marco.left) / marco.width;
+      const cursorY = (evento.clientY - marco.top) / marco.height;
+      const cambio = nueva / escala;
+      aplicacion.inicioClic = null;
+      aplicarZoomTripode(nueva, cursorX - (cursorX - x) * cambio, cursorY - (cursorY - y) * cambio);
+    }
+
+    function arrastrarTripode(evento) {
+      if (!(evento.buttons & BOTON_IZQUIERDO)) {
+        return;
+      }
+      tomarZoomManual();
+      const marco = elementos.lienzoTripode.parentElement.getBoundingClientRect();
+      const { escala, x, y } = aplicacion.zoomTripode;
+      aplicarZoomTripode(escala, x + evento.movementX / marco.width, y + evento.movementY / marco.height);
+    }
+
+    function vincularZoomTripode() {
+      const lienzo = elementos.lienzoTripode;
+      lienzo.addEventListener("wheel", ampliarTripode, { passive: false });
+      lienzo.addEventListener("pointerdown", iniciarClic);
+      lienzo.addEventListener("pointermove", moverCursor);
+      lienzo.addEventListener("pointerup", terminarClic);
+      lienzo.addEventListener("pointercancel", abandonarLienzo);
+      lienzo.addEventListener("pointerleave", abandonarLienzo);
+      lienzo.addEventListener("dblclick", () => {
+        if (aplicacion.pestanaActiva !== PESTANA_ORDENES) aplicarZoomTripode(1, 0, 0);
+      });
+    }
+
+    function vincularEventosPestanas() {
+      elementos.campoCasilla.addEventListener("input", actualizarDisponibilidadIr);
+      elementos.campoCasilla.addEventListener("focus", () => detenerMovimientoBase(true));
+      elementos.botonIr.addEventListener("click", () => irACasilla(casillaEscrita()));
+      elementos.botonMasLento.addEventListener("click", () => cambiarVelocidad(marchaVecina(-1)));
+      elementos.botonMasRapido.addEventListener("click", () => cambiarVelocidad(marchaVecina(1)));
+      elementos.botonDeposito.addEventListener("click", () => irACasilla(DEPOSITO));
+      elementos.botonPararViaje.addEventListener("click", pararViaje);
+      for (const [nombre, boton] of pestanas) {
+        if (!boton) continue;
+        boton.addEventListener("click", (evento) => {
           evento.currentTarget.blur();
-          cambiarPestana(PESTANA_YOLO);
+          cambiarPestana(nombre);
         });
       }
       if (elementos.yoloBotonGrabar) {
@@ -2402,6 +3114,11 @@
           alternarGrabacionYolo();
         });
       }
+    }
+
+    function pararAlOcultar() {
+      pararViaje();
+      detenerMovimientoBase(true);
     }
 
     function inicializarEventos() {
@@ -2431,7 +3148,8 @@
         aplicacion.bloqueadoPorOtraPestana = false;
         conectarControl();
       });
-      vincularEventosPestanasYolo();
+      vincularEventosPestanas();
+      vincularZoomTripode();
       elementos.campoLugar.value = localStorage.getItem(CLAVE_LUGAR) || "malla";
       elementos.campoLugar.addEventListener("input", () => {
         localStorage.setItem(CLAVE_LUGAR, elementos.campoLugar.value);
@@ -2440,14 +3158,72 @@
 
       window.addEventListener("keydown", alPulsarTecla);
       window.addEventListener("keyup", alSoltarTecla);
-      window.addEventListener("blur", () => detenerMovimientoBase(true));
+      window.addEventListener("blur", () => {
+        aplicacion.inicioClic = null;
+        detenerMovimientoBase(true);
+      });
+      window.addEventListener("pagehide", pararAlOcultar);
       document.addEventListener("visibilitychange", () => {
-        if (document.hidden) {
-          detenerMovimientoBase(true);
-        }
+        if (document.hidden) pararAlOcultar();
         sincronizarCamaraTripode();
       });
       vincularBotonesBase();
+    }
+
+    async function enviarPanelAuxiliar(ruta, cuerpo, signal) {
+      if (!aplicacion.conectado || !aplicacion.clienteId) {
+        if (aplicacion.idSesionControl === 0) {
+          return null;
+        }
+        return { error: "Sin conexión con el servidor." };
+      }
+      const esBinario =
+        (typeof FormData !== "undefined" && cuerpo instanceof FormData) ||
+        (typeof Blob !== "undefined" && cuerpo instanceof Blob);
+      const cabeceras = {
+        "X-Token-Sesion": TOKEN_SESION,
+        "X-Cliente-Id": aplicacion.clienteId,
+      };
+      if (!esBinario) {
+        cabeceras["Content-Type"] = "application/json";
+      }
+      const opciones = {
+        method: "POST",
+        headers: cabeceras,
+        body: esBinario ? cuerpo : JSON.stringify(cuerpo || {}),
+      };
+      if (signal) {
+        opciones.signal = signal;
+      }
+      const respuesta = await fetch(ruta, opciones);
+      return respuesta.json().catch(() => ({}));
+    }
+
+    function iniciarModulosOpcionales() {
+      try {
+        if (typeof window.montarConfiguracion === "function" && elementos.vistaConfiguracion) {
+          aplicacion.panelConfiguracion = window.montarConfiguracion(
+            elementos.vistaConfiguracion,
+            enviarPanelAuxiliar
+          );
+        }
+      } catch (_error) {
+        aplicacion.panelConfiguracion = null;
+      }
+      try {
+        if (typeof window.montarVoz === "function" && elementos.contenedorVoz) {
+          aplicacion.panelVoz = window.montarVoz(elementos.contenedorVoz, {
+            enviar: enviarPanelAuxiliar,
+            motivoBloqueo: motivoBloqueoIr,
+            ir: (destino) => irACasilla(destino),
+            girar: (grados) => girarBase(grados),
+            parar: () => pararViaje(),
+            estaVisible: () => aplicacion.pestanaActiva === PESTANA_ORDENES && !document.hidden,
+          });
+        }
+      } catch (_error) {
+        aplicacion.panelVoz = null;
+      }
     }
 
     function iniciarPanel() {
@@ -2458,6 +3234,7 @@
       actualizarSelectorPieza();
       aplicarEstadoYolo(null);
       inicializarEventos();
+      iniciarModulosOpcionales();
       conectarControl();
       conectarCamara("front", elementos.lienzoFrontal);
       conectarCamara("wrist", elementos.lienzoMuneca);

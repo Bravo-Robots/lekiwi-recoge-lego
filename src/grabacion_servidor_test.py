@@ -15,14 +15,18 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import uvicorn
 import websockets
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+import malla
+import malla_vista
 from grabacion_demo import _camara_simulada
 from grabacion_servidor import (
     CABECERA_CLIENTE,
@@ -40,22 +44,40 @@ from grabacion_servidor import (
     ConfiguracionServidor,
     ContextoServidor,
     PuertoOcupadoError,
+    SesionControl,
+    _accion_girar,
+    _accion_ir,
+    _enviar_geometria,
+    _estado_navegacion,
+    _mantener_sesion,
     _ruta_empezar,
+    _ruta_salida,
     arrancar_servidor,
     crear_aplicacion,
 )
-from tripode import Tripode
+from malla import Postura
+from malla_test import _malla_real
+from navegacion import PARADA
+from tripode import LecturaNavegacion, Tripode
 
 # --- Constantes ---
 
 RUTA_GRABAR = "/api/yolo/grabar"
 RUTA_PARAR = "/api/yolo/parar"
+RUTA_IR = "/api/base/ir"
+RUTA_GIRAR = "/api/base/girar"
+RUTA_VELOCIDAD = "/api/base/velocidad"
+RUTA_PARAR_VIAJE = "/api/base/parar"
+CASILLA = {"casilla": "g11"}
+MILISEGUNDOS = 1000
 ETIQUETAS = {"luz": "mezcla", "uso": "validar"}
 TOKEN_PRUEBA = "token-secreto-de-prueba-123456"
 FOTOGRAMA_PRUEBA = b"\xff\xd8\xff\xe0JPEG_PRUEBA\xff\xd9"
 ESPERA_ARRANQUE_SEGUNDOS = 3.0
 RETRASO_CADUCADO_MS = 600
 LATIDO_CORTO_SEGUNDOS = 0.35
+LATIDO_NORMAL_PRUEBA_S = 0.9
+MARGEN_LATIDO_PRUEBA_S = 0.1
 HTTP_NO_ENCONTRADO = 404
 LIMITE_CIERRE_SEGUNDOS = 5.0
 
@@ -243,8 +265,8 @@ class _ServidorPrueba:
 
 
 @contextmanager
-def _panel_yolo(tripode=None):
-    ajustes = ConfiguracionServidor(token=TOKEN_PRUEBA)
+def _panel_yolo(tripode=None, ajustes=None):
+    ajustes = ajustes or ConfiguracionServidor(token=TOKEN_PRUEBA)
     origen = f"http://{HOST_LOCAL}:{ajustes.puerto}"
     aplicacion = crear_aplicacion(MotorEspia(), ajustes, tripode)
     opciones = {"use_uvloop": find_spec("uvloop") is not None}
@@ -264,18 +286,391 @@ def _panel_yolo(tripode=None):
         yield cliente, control
 
 
+def _mensaje_control(control, tipo):
+    while (mensaje := control.receive_json())["tipo"] != tipo:
+        continue
+    return mensaje
+
+
+def _tecla(control, secuencia, avance):
+    control.send_json(
+        {
+            "tipo": "mover_base",
+            "secuencia": secuencia,
+            "avance": avance,
+            "giro": 0,
+            "lateral": 0,
+            "enviado_ms": time.time() * MILISEGUNDOS,
+        }
+    )
+    return _mensaje_control(control, "movimiento")
+
+
 # --- Pruebas ---
+
+
+class NavegacionTest(unittest.TestCase):
+    def setUp(self):
+        calculada = _malla_real()
+        self.ajustes_latido = ConfiguracionServidor(
+            token=TOKEN_PRUEBA,
+            tiempo_sin_latido=LATIDO_NORMAL_PRUEBA_S,
+            tiempo_sin_latido_viaje=LATIDO_CORTO_SEGUNDOS,
+        )
+        self.tripode = Mock(spec=Tripode)
+        self.tripode.estado.return_value = {"malla_vigente": True}
+        self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
+            time.monotonic(), calculada, Postura(60, 60, 0)
+        )
+
+    def _salir(self, cliente):
+        self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+        self.assertEqual(cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_OK)
+        return cliente.app.state.contexto
+
+    def test_sin_token_y_cabeceras_invalidas(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            for ruta in (RUTA_IR, RUTA_GIRAR, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE):
+                self._verificar_cabeceras(cliente, ruta)
+            del cliente.headers[CABECERA_TOKEN]
+            for ruta in (RUTA_IR, RUTA_GIRAR, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE):
+                self.assertEqual(
+                    cliente.post(ruta, json=CASILLA).status_code, HTTP_PROHIBIDO
+                )
+
+    def _verificar_cabeceras(self, cliente, ruta):
+        for cabecera in ("Host", "Origin", CABECERA_CLIENTE):
+            respuesta = cliente.post(ruta, headers={cabecera: "otro"}, json=CASILLA)
+            esperado = (
+                HTTP_CONFLICTO if cabecera == CABECERA_CLIENTE else HTTP_PROHIBIDO
+            )
+            self.assertEqual(respuesta.status_code, esperado)
+
+    def test_fase_casilla_y_parada_idempotente(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            self.assertEqual(
+                cliente.post(RUTA_IR, json={}).status_code, HTTP_PETICION_INVALIDA
+            )
+            self.assertEqual(
+                cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_CONFLICTO
+            )
+            contexto = self._salir(cliente)
+            self.assertEqual(
+                cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_CONFLICTO
+            )
+            for _ in range(2):
+                self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_velocidad(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            navegacion = cliente.app.state.contexto.navegacion
+            for cuerpo, esperado in (
+                ({}, HTTP_PETICION_INVALIDA),
+                ({"cm_s": True}, HTTP_PETICION_INVALIDA),
+                ({"cm_s": 16}, HTTP_CONFLICTO),
+                ({"cm_s": 12}, HTTP_OK),
+            ):
+                respuesta = cliente.post(RUTA_VELOCIDAD, json=cuerpo)
+                self.assertEqual(respuesta.status_code, esperado)
+            self.assertEqual(navegacion.estado()["velocidad_maxima_cm_s"], 12)
+
+    def test_girar_y_parar(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            for grados in (None, "90", 90.5, True):
+                respuesta = cliente.post(RUTA_GIRAR, json={"grados": grados})
+                self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
+            orden = {"grados": -90}
+            self.assertEqual(
+                cliente.post(RUTA_GIRAR, json=orden).status_code, HTTP_CONFLICTO
+            )
+            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+            self.assertEqual(
+                cliente.post(RUTA_GIRAR, json={"grados": 270}).status_code,
+                HTTP_CONFLICTO,
+            )
+            self.assertEqual(cliente.post(RUTA_GIRAR, json=orden).status_code, HTTP_OK)
+            contexto = cliente.app.state.contexto
+            self.assertEqual(
+                contexto.navegacion.estado()["destino"], "Girar 90° a la derecha"
+            )
+            self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+            self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_clic_rechaza_version_anterior_y_resuelve_casilla_del_deposito(self):
+        calculada = _malla_real()
+        self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
+            time.monotonic(),
+            calculada,
+            Postura(60, 60, 0),
+            Postura(119, 69, 88),
+            version_malla="actual",
+        )
+        with _panel_yolo(self.tripode) as (cliente, control):
+            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+            orden = {"casilla": "L7", "version_malla": "anterior"}
+            rechazada = cliente.post(RUTA_IR, json=orden)
+            self.assertEqual(rechazada.status_code, HTTP_CONFLICTO)
+            self.assertIn("Cambió la malla", rechazada.json()["error"])
+            self.assertEqual(cliente.app.state.contexto.motor.movimientos, [])
+            orden["version_malla"] = "actual"
+            self.assertEqual(cliente.post(RUTA_IR, json=orden).status_code, HTTP_OK)
+            viaje = _mensaje_control(control, "estado")["navegacion"]
+            self.assertEqual(viaje["destino"], "Depósito")
+            self.assertEqual(viaje["casilla"], "L7")
+            self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+
+    def test_deposito_por_la_misma_ruta_de_control(self):
+        calculada = _malla_real()
+        self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
+            time.monotonic(), calculada, Postura(60, 60, 0), Postura(119, 69, 88)
+        )
+        with _panel_yolo(self.tripode) as (cliente, control):
+            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+            respuesta = cliente.post(RUTA_IR, json={"casilla": "Depósito"})
+            self.assertEqual(respuesta.status_code, HTTP_OK)
+            viaje = _mensaje_control(control, "estado")["navegacion"]
+            self.assertEqual(viaje["destino"], "Depósito")
+            self.assertIn("espera", viaje["mensaje"])
+            self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+            self.assertEqual(cliente.app.state.contexto.motor.movimientos[-1], PARADA)
+
+    def test_latido_no_frena_tecla_manual_cancela_antes_de_mover(self):
+        with _panel_yolo(self.tripode) as (cliente, control):
+            contexto = self._salir(cliente)
+            viaje = _mensaje_control(control, "estado")["navegacion"]
+            self.assertTrue(viaje["activo"])
+            self.assertEqual(viaje["destino"], "G11")
+            self.assertTrue(_tecla(control, 1, 0)["aceptada"])
+            self.assertTrue(contexto.navegacion.estado()["activo"])
+            self.assertTrue(_tecla(control, 2, 1)["aceptada"])
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            movimientos = contexto.motor.movimientos
+            self.assertTrue(movimientos[1:-2])
+            self.assertNotIn(PARADA, movimientos[1:-2])
+            self.assertEqual(movimientos[-2:], [PARADA, (1, 0, 0)])
+
+    def test_desconexion_cancela_antes_de_pausar(self):
+        with _panel_yolo(self.tripode) as (cliente, control):
+            contexto = self._salir(cliente)
+            control.close()
+            limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
+            while contexto.motor.fase == "listo":
+                self.assertLess(time.monotonic(), limite)
+                time.sleep(0.01)
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_tecla_caducada_para_el_viaje_sin_aplicar_su_movimiento(self):
+        with _panel_yolo(self.tripode) as (cliente, control):
+            contexto = self._salir(cliente)
+            _mensaje_control(control, "estado")
+            control.send_json(
+                {
+                    "tipo": "mover_base",
+                    "secuencia": 1,
+                    "avance": 0,
+                    "lateral": 1,
+                    "giro": 0,
+                    "enviado_ms": time.time() * MILISEGUNDOS - RETRASO_CADUCADO_MS,
+                }
+            )
+            respuesta = _mensaje_control(control, "movimiento")
+            self.assertFalse(respuesta["aceptada"])
+            self.assertEqual(respuesta["motivo"], "Orden caducada")
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            self.assertNotIn((0, 1, 0), contexto.motor.movimientos)
+            self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_latido_vencido_cancela_envio_y_recepcion_antes_de_cerrar(self):
+        ajustes = ConfiguracionServidor(tiempo_sin_latido=LATIDO_CORTO_SEGUNDOS)
+        sesion = SesionControl("cliente")
+        contexto = ContextoServidor(
+            MotorEspia(), ajustes, cliente_activo=sesion.cliente_id
+        )
+        tareas = []
+
+        async def bloquear(*_argumentos):
+            tareas.append(asyncio.current_task())
+            await asyncio.Future()
+
+        async def cerrar(code, reason):
+            self.assertEqual(code, CODIGO_WS_SIN_LATIDO)
+            self.assertEqual(len(tareas), 2)
+            self.assertTrue(all(tarea.cancelled() for tarea in tareas))
+
+        conexion = AsyncMock()
+        conexion.receive_json.side_effect = bloquear
+        conexion.send_json.side_effect = bloquear
+        conexion.close.side_effect = cerrar
+        asyncio.run(_mantener_sesion(conexion, sesion, contexto))
+        conexion.close.assert_awaited_once()
+
+    def test_salir_acorta_el_plazo_de_una_espera_ya_iniciada(self):
+        with _panel_yolo(self.tripode, self.ajustes_latido) as (cliente, control):
+            _mensaje_control(control, "estado")
+            inicio = time.monotonic()
+            contexto = self._salir(cliente)
+            with self.assertRaises(WebSocketDisconnect) as cierre:
+                _mensaje_control(control, "movimiento")
+            self.assertLess(
+                time.monotonic() - inicio,
+                LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S,
+            )
+            self.assertEqual(cierre.exception.code, CODIGO_WS_SIN_LATIDO)
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_latido_renueva_el_plazo_durante_el_viaje(self):
+        with _panel_yolo(self.tripode, self.ajustes_latido) as (cliente, control):
+            contexto = self._salir(cliente)
+            time.sleep(LATIDO_CORTO_SEGUNDOS / 2)
+            inicio = time.monotonic()
+            control.send_json({"tipo": "latido"})
+            with self.assertRaises(WebSocketDisconnect):
+                _mensaje_control(control, "movimiento")
+            duracion = time.monotonic() - inicio
+            self.assertAlmostEqual(
+                duracion, LATIDO_CORTO_SEGUNDOS, delta=MARGEN_LATIDO_PRUEBA_S
+            )
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+
+    def test_sesion_abierta_sin_latido_reciente_no_arranca_hasta_recibirlo(self):
+        with _panel_yolo(self.tripode, self.ajustes_latido) as (cliente, control):
+            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+            time.sleep(LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S)
+            respuesta = cliente.post(RUTA_IR, json=CASILLA)
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertIn("latido", respuesta.json()["error"])
+            self.assertEqual(cliente.app.state.contexto.motor.movimientos, [])
+            self.assertTrue(_tecla(control, 1, 0)["aceptada"])
+            self.assertEqual(cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_OK)
+
+    def test_al_parar_se_recupera_el_plazo_normal_sin_otro_latido(self):
+        with _panel_yolo(self.tripode, self.ajustes_latido) as (cliente, control):
+            inicio = time.monotonic()
+            self._salir(cliente)
+            _mensaje_control(control, "estado")
+            self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+            with self.assertRaises(WebSocketDisconnect):
+                _mensaje_control(control, "movimiento")
+            duracion = time.monotonic() - inicio
+            self.assertAlmostEqual(
+                duracion, LATIDO_NORMAL_PRUEBA_S, delta=MARGEN_LATIDO_PRUEBA_S
+            )
+
+    def test_pausa_y_demo_cancelan_el_viaje(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            contexto = self._salir(cliente)
+            self.assertEqual(cliente.post("/api/pausar").status_code, HTTP_OK)
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            self._salir(cliente)
+            ficha = {"tamano": "2x2", "color": "azul"}
+            self.assertEqual(
+                cliente.post("/api/empezar", json=ficha).status_code, HTTP_OK
+            )
+            self.assertFalse(contexto.navegacion.estado()["activo"])
+            self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_parar_invalida_una_salida_aun_leyendo_el_cuerpo(self):
+        for preparar, orden in ((_accion_ir, CASILLA), (_accion_girar, {"grados": 90})):
+            with self.subTest(orden=orden):
+                self._verificar_parada_leyendo_cuerpo(preparar, orden)
+
+    def _verificar_parada_leyendo_cuerpo(self, preparar, orden):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            contexto = cliente.app.state.contexto
+            cliente.post("/api/activar")
+            cabeceras = Headers(dict(cliente.headers))
+
+            async def recibir():
+                contexto.parar_viaje()
+                return {"type": "http.request", "body": json.dumps(orden).encode()}
+
+            peticion = Request({"type": "http", "headers": cabeceras.raw}, recibir)
+            respuesta = asyncio.run(_ruta_salida(peticion, contexto, preparar))
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertEqual(contexto.motor.movimientos, [])
+
+    def test_cierre_de_aplicacion_detiene_antes_de_cerrar_tripode(self):
+        motor = MotorEspia()
+        aplicacion = crear_aplicacion(motor, tripode=self.tripode)
+        navegacion = aplicacion.state.contexto.navegacion
+        activo_al_cerrar = []
+        self.tripode.cerrar.side_effect = lambda: activo_al_cerrar.append(
+            navegacion.estado()["activo"]
+        )
+
+        opciones = {"use_uvloop": find_spec("uvloop") is not None}
+        with TestClient(aplicacion, backend_options=opciones):
+            motor.activar_seguimiento()
+            navegacion.ir("G11")
+            self.assertTrue(navegacion.estado()["activo"])
+        self.assertEqual(activo_al_cerrar, [False])
+        self.assertEqual(motor.movimientos[-1], PARADA)
+
+
+class GeometriaTest(unittest.IsolatedAsyncioTestCase):
+    async def test_solo_envia_cambios_y_retira_si_pierde_malla(self):
+        conexion = AsyncMock()
+        primera = LecturaNavegacion(0, _malla_real(), None, version_malla="inicial")
+        nueva = LecturaNavegacion(
+            1, _malla_real((60, -160, 140)), None, version_malla="nueva"
+        )
+        version = None
+        for lectura in (primera, primera, nueva, None, None, nueva):
+            version = await _enviar_geometria(conexion, lectura, version)
+        mensajes = [llamada.args[0] for llamada in conexion.send_json.await_args_list]
+        self.assertEqual(
+            [m["version_malla"] for m in mensajes], ["inicial", "nueva", None, "nueva"]
+        )
+        self.assertNotEqual(
+            mensajes[0]["casillas"]["G11"], mensajes[1]["casillas"]["G11"]
+        )
+        self.assertIsNone(mensajes[2]["casillas"])
+
+
+class RobotEnVistaTest(unittest.TestCase):
+    def _pixel(self, lectura):
+        contexto = Mock()
+        contexto.navegacion.estado.return_value = {"activo": True}
+        contexto.tripode.lectura_navegacion.return_value = lectura
+        return _estado_navegacion(contexto)["robot_pixel"]
+
+    def test_pixel_del_robot_cae_en_su_casilla(self):
+        calculada = _malla_real()
+        robot = malla.Postura(65, 105, 90)
+        x, y = self._pixel(LecturaNavegacion(0, calculada, robot))
+        contorno = malla_vista.casillas_proyectadas(calculada)["G11"]
+        columnas, filas = zip(*contorno, strict=True)
+        self.assertTrue(min(columnas) < x < max(columnas))
+        self.assertTrue(min(filas) < y < max(filas))
+
+    def test_un_fallo_del_zoom_no_llega_al_control(self):
+        robot = malla.Postura(65, 105, 90)
+        self.assertIsNone(self._pixel(LecturaNavegacion(0, None, robot)))
+        perdido = malla.Postura(float("nan"), 0, 0)
+        self.assertIsNone(self._pixel(LecturaNavegacion(0, _malla_real(), perdido)))
+
+    def test_sin_robot_o_sin_malla_no_hay_pixel(self):
+        self.assertIsNone(self._pixel(None))
+        self.assertIsNone(self._pixel(LecturaNavegacion(0, _malla_real(), None)))
 
 
 class YoloTest(unittest.TestCase):
     def setUp(self):
         carpeta = TemporaryDirectory()
         self.addCleanup(carpeta.cleanup)
+        ruta = Path(carpeta.name) / "malla.json"
+        malla.guardar(_malla_real(), ruta)
+        self.enterContext(patch.object(malla_vista, "RUTA_MALLA", ruta))
         self.tripode = Tripode(carpeta.name, _camara_simulada)
 
     def test_sin_tripode(self):
         with _panel_yolo() as (cliente, control):
             mensaje = control.receive_json()
+            self.assertFalse(mensaje.pop("navegacion")["activo"])
             self.assertEqual(
                 mensaje,
                 {"tipo": "estado", "estado": MotorEspia().estado(), "yolo": None},
@@ -301,6 +696,21 @@ class YoloTest(unittest.TestCase):
                 respuesta = cliente.post(RUTA_GRABAR, json=datos)
                 self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
                 self.assertIn("error", respuesta.json())
+
+    def test_casillas_en_el_socket_del_tripode_antes_de_la_imagen(self):
+        with _panel_yolo(self.tripode) as (cliente, control):
+            limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
+            while not control.receive_json()["yolo"]["malla_vigente"]:
+                self.assertLess(time.monotonic(), limite)
+            ruta = f"/ws/camara/tripode?token={TOKEN_PRUEBA}&casillas=1"
+            with cliente.websocket_connect(ruta) as camara:
+                geometria = camara.receive_json()
+                lectura = self.tripode.lectura_navegacion()
+                self.assertTrue(geometria["version_malla"])
+                self.assertEqual(geometria["version_malla"], lectura.version_malla)
+                self.assertIn("G11", geometria["casillas"])
+                self.assertTrue(camara.receive_bytes().startswith(b"\xff\xd8"))
+                self.assertTrue(camara.receive_bytes().startswith(b"\xff\xd8"))
 
     def test_camara_estado_y_ordenes(self):
         with _panel_yolo(self.tripode) as (cliente, control):
@@ -780,6 +1190,7 @@ function crearElemento(id) {
     appendChild(hijo) { this.children.push(hijo); return hijo; },
     addEventListener(tipo, fn) { this.listeners[tipo] = fn; },
     getAttribute(nombre) { return nombre === "content" ? "tok-js" : (this._attrs && this._attrs[nombre]) || ""; },
+    setAttribute(nombre, valor) { this._attrs = { ...this._attrs, [nombre]: String(valor) }; },
     getContext() { return { drawImage() {} }; },
     blur() {},
   };
@@ -796,6 +1207,11 @@ for (const id of [
   "etiqueta-propuesta", "campo-lugar", "bloque-ultima-demo", "etiqueta-total-demos",
   "barra-progreso-relleno", "cabecera-tabla", "cuerpo-tabla", "capa-desconexion",
   "titulo-desconexion", "texto-desconexion", "boton-reintentar",
+  "resaltes-tripode", "rotulo-tripode", "casilla-cursor", "casilla-destino", "nombre-casilla",
+  "pestana-agarre", "pestana-yolo", "pestana-ordenes", "pestana-configuracion",
+  "vista-agarre", "vista-yolo", "vista-configuracion", "contenedor-voz",
+  "vista-ordenes", "vista-tripode", "ordenes-estado-base",
+  "lienzo-tripode", "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "estado-viaje", "error-viaje",
 ]) {
   crearElemento(id);
 }
@@ -964,6 +1380,55 @@ console.log("JS_OK");
             f"STDERR:\n{resultado.stderr}\nSTDOUT:\n{resultado.stdout}",
         )
         self.assertIn("JS_OK", resultado.stdout)
+
+    def test_rutas_configuracion_y_voz_integradas(self) -> None:
+        motor = MotorEspia()
+        configuracion = ConfiguracionServidor(puerto=8790, token="tok-integracion")
+        aplicacion = crear_aplicacion(motor, configuracion)
+        with TestClient(aplicacion) as cliente:
+            js_conf = cliente.get(
+                "/configuracion_panel.js",
+                headers={"host": "127.0.0.1:8790"},
+            )
+            self.assertEqual(js_conf.status_code, 200)
+            self.assertIn("montarConfiguracion", js_conf.text)
+
+            js_voz = cliente.get(
+                "/voz_panel.js",
+                headers={"host": "127.0.0.1:8790"},
+            )
+            self.assertEqual(js_voz.status_code, 200)
+            self.assertIn("montarVoz", js_voz.text)
+
+            sin_token = cliente.post(
+                "/api/configuracion/ia/listar",
+                headers={
+                    "host": "127.0.0.1:8790",
+                    "origin": "http://127.0.0.1:8790",
+                },
+            )
+            self.assertEqual(sin_token.status_code, 403)
+
+            with cliente.websocket_connect(
+                "/ws/control?token=tok-integracion",
+                headers={
+                    "host": "127.0.0.1:8790",
+                    "origin": "http://127.0.0.1:8790",
+                },
+            ) as websocket:
+                sesion = websocket.receive_json()
+                cabeceras = {
+                    "host": "127.0.0.1:8790",
+                    "origin": "http://127.0.0.1:8790",
+                    "x-token-sesion": "tok-integracion",
+                    "x-cliente-id": sesion["cliente_id"],
+                }
+                estado_voz = cliente.post("/api/voz/estado", headers=cabeceras)
+                self.assertEqual(estado_voz.status_code, 200)
+                self.assertIn("disponible", estado_voz.json())
+
+                parar = cliente.post("/api/base/parar", headers=cabeceras, json={})
+                self.assertEqual(parar.status_code, 200)
 
 
 if __name__ == "__main__":

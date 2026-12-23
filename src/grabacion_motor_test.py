@@ -2,6 +2,7 @@
 
 import io
 import json
+import math
 import os
 import signal
 import socket
@@ -318,8 +319,11 @@ class PruebasMotor(unittest.TestCase):
         grabador, host = self.enterContext(_sesion(self.carpeta))
         with _retener_lectura(host.maestro):
             grabador.activar_seguimiento()
-            grabador.mover_base(1, 1, -1)
+            self.assertRaises(motor.OrdenNoPermitida, grabador.mover_base, 1.6, 0, 0)
+            grabador.mover_base(1.5, 1.5, -1)
         _esperar(lambda: host.ordenes and host.ordenes[-1]["theta.vel"] == -30)
+        base = next(orden for orden in host.ordenes if orden["theta.vel"] == -30)
+        self.assertAlmostEqual(math.hypot(base["x.vel"], base["y.vel"]), 0.15)
         with _retener_lectura(host.maestro):
             grabador.pausar_seguimiento()
             self.assertEqual(grabador.estado()["fase"], "listo")

@@ -20,10 +20,12 @@ from typing import Any
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from malla_vista import casillas_proyectadas, pixel_de_postura
+from navegacion import Navegacion, ViajeRechazado
 from tripode import (
     CARPETA_VIDEOS,
     LUCES,
@@ -32,6 +34,7 @@ from tripode import (
     Tripode,
     TripodeNoDisponible,
 )
+from velocimetro import Velocimetro
 
 # --- Constantes ---
 
@@ -39,6 +42,8 @@ HOST_LOCAL = "127.0.0.1"
 PUERTO_DEFECTO = 8790
 CARPETA_DATASET_DEFECTO = Path.home() / "lekiwi-datasets" / "agarre_lego"
 RUTA_PANEL_HTML = Path(__file__).with_name("grabacion_panel.html")
+RUTA_CONFIGURACION_JS = Path(__file__).with_name("configuracion_panel.js")
+RUTA_VOZ_JS = Path(__file__).with_name("voz_panel.js")
 MARCADOR_TOKEN = "__TOKEN_SESION__"
 
 # La demo debe funcionar sin las dependencias de grabacion_dataset.
@@ -61,6 +66,7 @@ INTERVALO_ESTADO_SEGUNDOS = 0.1
 INTERVALO_CAMARA_SEGUNDOS = 0.04
 ESPERA_NAVEGADOR_SEGUNDOS = 0.35
 TIEMPO_SIN_LATIDO_SEGUNDOS = 5.0
+TIEMPO_SIN_LATIDO_VIAJE_SEGUNDOS = 2.0
 TIMEOUT_CIERRE_SEGUNDOS = 3
 
 MAX_RETRASO_MOVIMIENTO_MS = 200.0
@@ -75,6 +81,7 @@ CODIGO_WS_OTRA_PESTANA = 4009
 HTTP_OK = 200
 HTTP_PETICION_INVALIDA = 400
 HTTP_PROHIBIDO = 403
+HTTP_NO_ENCONTRADO = 404
 HTTP_CONFLICTO = 409
 HTTP_NO_DISPONIBLE = 503
 
@@ -101,6 +108,7 @@ class ConfiguracionServidor:
     gestionar_motor: bool = False
     clase_ficha: type[Any] = FichaEpisodioLocal
     tiempo_sin_latido: float = TIEMPO_SIN_LATIDO_SEGUNDOS
+    tiempo_sin_latido_viaje: float = TIEMPO_SIN_LATIDO_VIAJE_SEGUNDOS
 
 
 @dataclass
@@ -112,6 +120,45 @@ class ContextoServidor:
     bloqueo_cliente: asyncio.Lock = field(default_factory=asyncio.Lock)
     tarea_pausa_guardado: asyncio.Task[None] | None = None
     error_inicio: Exception | None = None
+    navegacion: Navegacion = field(init=False)
+    velocimetro: Velocimetro = field(default_factory=Velocimetro)
+    version_base: int = 0
+    ultimo_latido: float = field(default_factory=time.monotonic)
+    cambio_plazo: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def __post_init__(self):
+        self.navegacion = Navegacion(self.motor, self.tripode)
+
+    def plazo_latido(self, viajando):
+        normal = self.configuracion.tiempo_sin_latido
+        limite = (
+            min(normal, self.configuracion.tiempo_sin_latido_viaje)
+            if viajando
+            else normal
+        )
+        return self.ultimo_latido + limite - time.monotonic()
+
+    def _salir(self, orden):
+        if self.plazo_latido(viajando=True) <= 0:
+            raise ViajeRechazado(
+                "Falta un latido reciente del panel para iniciar el viaje."
+            )
+        orden()
+        self.cambio_plazo.set()
+
+    def ir(self, casilla, version_malla=None):
+        self._salir(partial(self.navegacion.ir, casilla, version_malla))
+
+    def girar(self, grados):
+        self._salir(partial(self.navegacion.girar, grados))
+
+    def parar_viaje(self, mensaje="Viaje detenido por el operador."):
+        self.version_base += 1
+        self.navegacion.cancelar(mensaje)
+
+    def pausar(self):
+        self.parar_viaje("Viaje cancelado por pausa.")
+        self.motor.pausar_seguimiento()
 
 
 @dataclass
@@ -242,7 +289,7 @@ async def _ejecutar_accion_motor(
     try:
         accion()
     except Exception as error:
-        if _es_orden_no_permitida(error):
+        if isinstance(error, ViajeRechazado) or _es_orden_no_permitida(error):
             return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
         raise
     return JSONResponse({"aceptada": True}, status_code=HTTP_OK)
@@ -330,12 +377,60 @@ async def _ruta_empezar(peticion: Request, contexto: ContextoServidor) -> JSONRe
     if error_cliente is not None:
         return error_cliente
     try:
+        contexto.parar_viaje("Viaje cancelado al iniciar una demo.")
         contexto.motor.empezar_episodio(ficha)
     except Exception as error:
         if _es_orden_no_permitida(error):
             return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
         raise
     return JSONResponse({"aceptada": True}, status_code=HTTP_OK)
+
+
+def _accion_ir(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
+    if not isinstance(datos.get("casilla"), str):
+        raise TypeError("Indica la casilla de destino.")
+    return partial(contexto.ir, datos["casilla"], datos.get("version_malla"))
+
+
+def _accion_girar(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
+    if type(datos.get("grados")) is not int:
+        raise TypeError("Indica los grados del giro.")
+    return partial(contexto.girar, datos["grados"])
+
+
+async def _ruta_salida(
+    peticion: Request, contexto: ContextoServidor, preparar: Callable
+) -> JSONResponse:
+    error = _validar_peticion_orden(peticion, contexto)
+    if error is not None:
+        return error
+    # Una parada o tecla manual durante la lectura del cuerpo invalida la salida.
+    version = contexto.version_base
+    datos = await _leer_json_cuerpo(peticion)
+    try:
+        accion = preparar(contexto, datos or {})
+    except TypeError as fallo:
+        return JSONResponse({"error": str(fallo)}, status_code=HTTP_PETICION_INVALIDA)
+    if version != contexto.version_base:
+        return JSONResponse({"error": "Salida cancelada."}, status_code=HTTP_CONFLICTO)
+    return await _ejecutar_accion_motor(peticion, contexto, accion)
+
+
+async def _ruta_velocidad(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    error = _validar_peticion_orden(peticion, contexto)
+    if error is not None:
+        return error
+    datos = await _leer_json_cuerpo(peticion)
+    if type((datos or {}).get("cm_s")) is not int:
+        return JSONResponse(
+            {"error": "Indica la velocidad en cm/s."},
+            status_code=HTTP_PETICION_INVALIDA,
+        )
+    return await _ejecutar_accion_motor(
+        peticion, contexto, partial(contexto.navegacion.fijar_velocidad, datos["cm_s"])
+    )
 
 
 async def _ruta_yolo(
@@ -384,7 +479,7 @@ async def _orden_yolo(
 def _aplicar_movimiento_base(
     datos: dict[str, Any],
     sesion: SesionControl,
-    motor: Any,
+    contexto: ContextoServidor,
 ) -> dict[str, Any]:
     secuencia = datos.get("secuencia")
     if (
@@ -392,30 +487,31 @@ def _aplicar_movimiento_base(
         or not isinstance(secuencia, int)
         or secuencia <= sesion.ultima_secuencia
     ):
-        return {
-            "tipo": "movimiento",
-            "aceptada": False,
-            "motivo": "Secuencia fuera de orden",
-        }
-    avance = _extraer_numero_acotado(datos, "avance")
-    lateral = _extraer_numero_acotado(datos, "lateral")
-    giro = _extraer_numero_acotado(datos, "giro")
-    if avance is None or lateral is None or giro is None:
-        return {
-            "tipo": "movimiento",
-            "aceptada": False,
-            "motivo": "Velocidades fuera de rango",
-        }
+        motivo = "Secuencia fuera de orden"
+        return {"tipo": "movimiento", "aceptada": False, "motivo": motivo}
+    velocidades = tuple(
+        _extraer_numero_acotado(datos, clave) for clave in ("avance", "lateral", "giro")
+    )
+    if None in velocidades:
+        motivo = "Velocidades fuera de rango"
+        return {"tipo": "movimiento", "aceptada": False, "motivo": motivo}
     sesion.ultima_secuencia = secuencia
-    if _movimiento_caducado(datos, (avance, lateral, giro)):
+    if _movimiento_caducado(datos, velocidades):
+        contexto.parar_viaje("Viaje cancelado por una orden manual caducada.")
         return {
             "tipo": "movimiento",
             "secuencia": secuencia,
             "aceptada": False,
             "motivo": "Orden caducada",
         }
+    return _movimiento_manual(contexto, secuencia, velocidades)
+
+
+def _movimiento_manual(contexto, secuencia, velocidades):
+    if any(velocidades):
+        contexto.version_base += 1
     try:
-        motor.mover_base(avance, lateral, giro)
+        contexto.navegacion.movimiento_manual(velocidades)
     except Exception as error:
         if _es_orden_no_permitida(error):
             return {
@@ -428,6 +524,33 @@ def _aplicar_movimiento_base(
     return {"tipo": "movimiento", "secuencia": secuencia, "aceptada": True}
 
 
+def _pixel_robot(contexto: ContextoServidor) -> list[float] | None:
+    # Solo sirve para el zoom: un fallo aquí no puede cerrar la sesión de control.
+    with suppress(Exception):
+        lectura = contexto.tripode.lectura_navegacion() if contexto.tripode else None
+        if lectura is not None and lectura.robot is not None:
+            pixel = pixel_de_postura(lectura.calculada, lectura.robot)
+            return pixel if all(map(math.isfinite, pixel)) else None
+    return None
+
+
+def _velocidad_medida(contexto: ContextoServidor) -> dict[str, float] | None:
+    # Como el zoom: es informativo y un fallo no puede cerrar la sesión de control.
+    with suppress(Exception):
+        if contexto.tripode:
+            lectura = contexto.tripode.lectura_navegacion()
+            return contexto.velocimetro.medir(lectura, time.monotonic())
+    return None
+
+
+def _estado_navegacion(contexto: ContextoServidor) -> dict[str, Any]:
+    return {
+        **contexto.navegacion.estado(),
+        "robot_pixel": _pixel_robot(contexto),
+        "velocidad": _velocidad_medida(contexto),
+    }
+
+
 async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -> None:
     while True:
         await asyncio.sleep(INTERVALO_ESTADO_SEGUNDOS)
@@ -436,24 +559,20 @@ async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -
                 "tipo": "estado",
                 "estado": contexto.motor.estado(),
                 "yolo": contexto.tripode.estado() if contexto.tripode else None,
+                "navegacion": _estado_navegacion(contexto),
             }
         )
 
 
-async def _procesar_mensaje_control(
-    conexion: WebSocket,
-    sesion: SesionControl,
-    contexto: ContextoServidor,
-) -> None:
-    mensaje = await asyncio.wait_for(
-        conexion.receive_json(),
-        timeout=contexto.configuracion.tiempo_sin_latido,
-    )
-    if not isinstance(mensaje, dict):
-        return
-    if mensaje.get("tipo") == "mover_base":
-        respuesta = _aplicar_movimiento_base(mensaje, sesion, contexto.motor)
-        await conexion.send_json(respuesta)
+async def _vigilar_latido(contexto: ContextoServidor) -> None:
+    while True:
+        contexto.cambio_plazo.clear()
+        restante = contexto.plazo_latido(contexto.navegacion.estado()["activo"])
+        if restante <= 0:
+            raise TimeoutError
+        # Al vencer se comprueba de nuevo por si hubo latidos o terminó el viaje.
+        with suppress(TimeoutError):
+            await asyncio.wait_for(contexto.cambio_plazo.wait(), timeout=restante)
 
 
 async def _recibir_control(
@@ -461,16 +580,17 @@ async def _recibir_control(
     sesion: SesionControl,
     contexto: ContextoServidor,
 ) -> None:
-    try:
-        while True:
-            await _procesar_mensaje_control(conexion, sesion, contexto)
-    except TimeoutError:
-        with suppress(Exception):
-            await conexion.close(
-                code=CODIGO_WS_SIN_LATIDO, reason="Sesión expirada sin latido"
-            )
-    except (WebSocketDisconnect, ValueError, RuntimeError):
-        return
+    while True:
+        mensaje = await conexion.receive_json()
+        if contexto.cliente_activo != sesion.cliente_id or not isinstance(
+            mensaje, dict
+        ):
+            continue
+        if mensaje.get("tipo") in ("latido", "mover_base"):
+            contexto.ultimo_latido = time.monotonic()
+        if mensaje.get("tipo") == "mover_base":
+            respuesta = _aplicar_movimiento_base(mensaje, sesion, contexto)
+            await conexion.send_json(respuesta)
 
 
 async def _cancelar_pausa_guardado(contexto: ContextoServidor) -> None:
@@ -505,6 +625,7 @@ async def _adquirir_cliente_control(contexto: ContextoServidor) -> str | None:
             return None
         cliente_id = secrets.token_urlsafe(BYTES_CLIENTE)
         contexto.cliente_activo = cliente_id
+        contexto.ultimo_latido = time.monotonic()
         if contexto.tarea_pausa_guardado is not None:
             contexto.tarea_pausa_guardado.cancel()
             contexto.tarea_pausa_guardado = None
@@ -515,6 +636,7 @@ async def _liberar_cliente_control(contexto: ContextoServidor, cliente_id: str) 
     liberado = False
     async with contexto.bloqueo_cliente:
         if contexto.cliente_activo == cliente_id:
+            contexto.parar_viaje("Viaje cancelado al perder el control de la sesión.")
             contexto.cliente_activo = None
             liberado = True
     if not liberado:
@@ -530,6 +652,28 @@ async def _liberar_cliente_control(contexto: ContextoServidor, cliente_id: str) 
         )
 
 
+async def _mantener_sesion(conexion, sesion, contexto):
+    tareas = {
+        asyncio.create_task(_bucle_envio_estado(conexion, contexto)),
+        asyncio.create_task(_recibir_control(conexion, sesion, contexto)),
+        asyncio.create_task(_vigilar_latido(contexto)),
+    }
+    try:
+        terminadas, _ = await asyncio.wait(tareas, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for tarea in tareas:
+            tarea.cancel()
+    try:
+        for tarea in terminadas:
+            tarea.result()
+    except TimeoutError:
+        await _liberar_cliente_control(contexto, sesion.cliente_id)
+        await asyncio.gather(*tareas, return_exceptions=True)
+        await conexion.close(
+            code=CODIGO_WS_SIN_LATIDO, reason="Sesión expirada sin latido"
+        )
+
+
 async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) -> None:
     if not _validar_websocket(conexion, contexto):
         await conexion.close(code=CODIGO_WS_NO_AUTORIZADO)
@@ -541,11 +685,9 @@ async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) ->
             code=CODIGO_WS_OTRA_PESTANA, reason="Ya hay otra pestaña conectada"
         )
         return
-    tarea_estado: asyncio.Task[None] | None = None
     try:
         await conexion.accept()
         sesion = SesionControl(cliente_id=cliente_id)
-        tarea_estado = asyncio.create_task(_bucle_envio_estado(conexion, contexto))
         await conexion.send_json(
             {
                 "tipo": "sesion",
@@ -553,12 +695,10 @@ async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) ->
                 "estado": contexto.motor.estado(),
             }
         )
-        await _recibir_control(conexion, sesion, contexto)
+        await _mantener_sesion(conexion, sesion, contexto)
     except Exception:  # noqa: BLE001
         return
     finally:
-        if tarea_estado is not None:
-            tarea_estado.cancel()
         await _liberar_cliente_control(contexto, cliente_id)
 
 
@@ -573,12 +713,25 @@ async def _enviar_si_nuevo(
     return fotograma
 
 
+async def _enviar_geometria(conexion, lectura, anterior):
+    version = lectura.version_malla if lectura else None
+    if version != anterior:
+        casillas = casillas_proyectadas(lectura.calculada) if lectura else None
+        await conexion.send_json({"version_malla": version, "casillas": casillas})
+    return version
+
+
 async def _bucle_envio_camara(
-    conexion: WebSocket, leer: Callable[[], bytes | None]
+    conexion: WebSocket, leer: Callable, con_malla=False
 ) -> None:
-    ultimo_enviado: bytes | None = None
+    ultimo_enviado = None
+    version = None
     while True:
-        fotograma = leer()
+        if con_malla:
+            fotograma, lectura = leer()
+            version = await _enviar_geometria(conexion, lectura, version)
+        else:
+            fotograma = leer()
         ultimo_enviado = await _enviar_si_nuevo(conexion, fotograma, ultimo_enviado)
         await asyncio.sleep(INTERVALO_CAMARA_SEGUNDOS)
 
@@ -596,15 +749,21 @@ async def _esperar_cierre_websocket(conexion: WebSocket) -> None:
 async def _websocket_camara(conexion: WebSocket, contexto: ContextoServidor) -> None:
     camara = conexion.path_params.get("camara", "")
     leer = None
+    con_malla = False
     if camara in CAMARAS_VALIDAS:
         leer = partial(contexto.motor.fotograma, camara)
     elif camara == "tripode" and contexto.tripode:
-        leer = contexto.tripode.fotograma
+        con_malla = conexion.query_params.get("casillas") == "1"
+        leer = (
+            contexto.tripode.fotograma_con_lectura
+            if con_malla
+            else contexto.tripode.fotograma
+        )
     if leer is None or not _validar_websocket(conexion, contexto):
         await conexion.close(code=CODIGO_WS_NO_AUTORIZADO)
         return
     await conexion.accept()
-    tarea_envio = asyncio.create_task(_bucle_envio_camara(conexion, leer))
+    tarea_envio = asyncio.create_task(_bucle_envio_camara(conexion, leer, con_malla))
     tarea_cierre = asyncio.create_task(_esperar_cierre_websocket(conexion))
     try:
         _, pendientes = await asyncio.wait(
@@ -651,6 +810,8 @@ def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], A
                 await asyncio.to_thread(contexto.tripode.arrancar)
             yield
         finally:
+            contexto.parar_viaje("Viaje cancelado al cerrar la aplicación.")
+            contexto.cliente_activo = None
             await _cancelar_pausa_guardado(contexto)
             await _cerrar_dispositivos(contexto)
 
@@ -667,12 +828,116 @@ def _ruta_accion(
     )
 
 
+async def _servir_script_panel(
+    peticion: Request, contexto: ContextoServidor, ruta_script: Path
+) -> Response:
+    puerto = contexto.configuracion.puerto
+    if not _host_valido(peticion.headers.get("host"), puerto):
+        return JSONResponse(
+            {"error": "Cabecera Host no permitida"}, status_code=HTTP_PROHIBIDO
+        )
+    origen = peticion.headers.get("origin")
+    if origen is not None and not _origen_valido(origen, puerto):
+        return JSONResponse(
+            {"error": "Cabecera Origin no permitida"}, status_code=HTTP_PROHIBIDO
+        )
+    if not ruta_script.is_file():
+        return JSONResponse(
+            {"error": "Módulo de panel no disponible"}, status_code=HTTP_NO_ENCONTRADO
+        )
+    contenido = ruta_script.read_text(encoding="utf-8")
+    return Response(
+        contenido,
+        media_type="application/javascript; charset=utf-8",
+        headers=_cabeceras_seguridad(puerto),
+    )
+
+
+def _crear_interprete_ia() -> Callable[[str], dict[str, Any]] | None:
+    try:
+        from configuracion_ia import ArchivoConfiguracionCorruptoError, conexion_activa
+        from interprete_ia import interpretar_con_ia
+    except Exception:  # noqa: BLE001
+        return None
+
+    def _interpretar(texto: str) -> dict[str, Any]:
+        try:
+            conexion = conexion_activa()
+        except ArchivoConfiguracionCorruptoError as error:
+            return {"accion": "ninguna", "casilla": None, "motivo": str(error)}
+        if conexion is None:
+            return {
+                "accion": "ninguna",
+                "casilla": None,
+                "motivo": "No hay ninguna IA activa en Configuración.",
+            }
+        return interpretar_con_ia(conexion, texto)
+
+    return _interpretar
+
+
+def _construir_rutas_opcionales(contexto: ContextoServidor) -> list[Route]:
+    rutas: list[Route] = [
+        Route(
+            "/configuracion_panel.js",
+            partial(
+                _servir_script_panel,
+                contexto=contexto,
+                ruta_script=RUTA_CONFIGURACION_JS,
+            ),
+            methods=["GET"],
+        ),
+        Route(
+            "/voz_panel.js",
+            partial(
+                _servir_script_panel,
+                contexto=contexto,
+                ruta_script=RUTA_VOZ_JS,
+            ),
+            methods=["GET"],
+        ),
+    ]
+    validador = partial(_validar_peticion_orden, contexto=contexto)
+    with suppress(Exception):
+        from configuracion_ia import construir_rutas_ia
+
+        rutas.extend(construir_rutas_ia(validador))
+    with suppress(Exception):
+        from voz import construir_rutas_voz
+
+        rutas.extend(
+            construir_rutas_voz(
+                validador,
+                interpretar_con_ia=_crear_interprete_ia(),
+            )
+        )
+    return rutas
+
+
 def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]:
     motor = contexto.motor
     return [
         Route("/", partial(_servir_panel, contexto=contexto), methods=["GET"]),
+        *_construir_rutas_opcionales(contexto),
         _ruta_accion("/api/activar", contexto, motor.activar_seguimiento),
-        _ruta_accion("/api/pausar", contexto, motor.pausar_seguimiento),
+        _ruta_accion("/api/pausar", contexto, contexto.pausar),
+        Route(
+            "/api/base/velocidad",
+            partial(_ruta_velocidad, contexto=contexto),
+            methods=["POST"],
+        ),
+        *(
+            Route(
+                ruta,
+                partial(_ruta_salida, contexto=contexto, preparar=preparar),
+                methods=["POST"],
+            )
+            for ruta, preparar in (
+                ("/api/base/ir", _accion_ir),
+                ("/api/base/girar", _accion_girar),
+            )
+        ),
+        _ruta_accion("/api/base/parar", contexto, contexto.parar_viaje),
         Route(
             "/api/empezar", partial(_ruta_empezar, contexto=contexto), methods=["POST"]
         ),

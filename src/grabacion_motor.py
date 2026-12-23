@@ -37,6 +37,7 @@ MAXIMO_SALTOS_LEADER = 5
 DIFERENCIA_LIMITE = 30
 VELOCIDAD_LINEAL = 0.1
 VELOCIDAD_ANGULAR = 30
+ORDEN_BASE_MAXIMA = 1.5
 DURACION_MINIMA = 1
 MILISEGUNDOS = 1000
 BASE_QUIETA = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
@@ -464,9 +465,14 @@ class MotorGrabacion:
     def mover_base(self, avance: float, lateral: float, giro: float) -> None:
         with self._cerrojo:
             self._exigir("listo")
-            if not all(-1 <= valor <= 1 for valor in (avance, lateral, giro)):
-                raise OrdenNoPermitida("La base admite valores entre -1 y 1.")
-            escala = VELOCIDAD_LINEAL / max(1.0, math.hypot(avance, lateral))
+            if not all(
+                abs(valor) <= ORDEN_BASE_MAXIMA for valor in (avance, lateral, giro)
+            ):
+                raise OrdenNoPermitida(
+                    f"La base admite valores entre ±{ORDEN_BASE_MAXIMA}."
+                )
+            rapidez = math.hypot(avance, lateral)
+            escala = VELOCIDAD_LINEAL / max(1.0, rapidez / ORDEN_BASE_MAXIMA)
             self._base = {
                 "x.vel": avance * escala,
                 "y.vel": lateral * escala,
