@@ -1,0 +1,352 @@
+"""Pruebas del brazo solo. La de punta a punta habla con el host ZMQ simulado."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import gesto_soltar
+from brazo import CORTADO, ENSENANDO, ESPERANDO, SIN_GESTO, Brazo
+from gesto_soltar import crear_gesto, escribir_gesto
+from gesto_soltar_test import APERTURA, SOBRE_LA_CAJA, _con, _ensenanza
+from grabacion_motor import PINZA, LecturaBrazo, OrdenNoPermitida
+from grabacion_motor_test import (
+    ARTICULACIONES,
+    BASE,
+    PIEZA,
+    HostConBrazo,
+    _esperar,
+    _espiar_envios,
+    _fase,
+    _sesion,
+)
+
+# --- Constantes ---
+
+NATURAL = dict(zip(ARTICULACIONES, map(float, gesto_soltar.NATURAL)))
+CERRADA = 1.2
+PASO_LEADER = 4.0
+
+# --- Tipos ---
+
+
+class MotorFalso:
+    def __init__(self):
+        self.lectura = LecturaBrazo()
+        self.oyente = None
+        self.paradas = 0
+        self.planificar = None
+
+    def lectura_brazo(self):
+        return replace(self.lectura, escuchando=self.oyente is not None)
+
+    def escuchar_brazo(self, oyente):
+        self.oyente = oyente
+
+    def dejar_de_escuchar(self):
+        self.oyente = None
+
+    def conducir(self, planificar):
+        self.planificar = planificar
+        self.lectura = LecturaBrazo("moviendo")
+
+    def parar_movimiento(self):
+        self.paradas += 1
+
+
+class HostPlegado(HostConBrazo):
+    """Arranca plegado y apretando una pieza hasta que la pinza se abre lo bastante."""
+
+    def __init__(self):
+        super().__init__()
+        self.maestro.postura = NATURAL | {"gripper": CERRADA}
+        self.postura = {f"arm_{nombre}.pos": valor for nombre, valor in NATURAL.items()}
+        self.topes[PINZA] = (PIEZA, 100.0)
+
+    def _mover(self, orden):
+        super()._mover(orden)
+        if self.postura[PINZA] > PIEZA + 2:
+            self.topes.clear()
+
+
+# --- Internas ---
+
+
+@pytest.fixture
+def motor_falso():
+    return MotorFalso()
+
+
+@pytest.fixture
+def ruta(tmp_path):
+    return tmp_path / "soltar.json"
+
+
+@pytest.fixture
+def aprendido(motor_falso, ruta):
+    escribir_gesto(crear_gesto(_ensenanza()), ruta)
+    return Brazo(motor_falso, ruta)
+
+
+def _dar_ensenanza(motor_falso, puntos):
+    for punto in puntos:
+        postura = dict(zip(gesto_soltar.ARTICULACIONES, punto))
+        motor_falso.oyente(postura, postura)
+
+
+def _llevar_leader(host, destino):
+    """Mueve el leader a mano, deprisa, y espera a que el robot llegue."""
+    destino = dict(zip(ARTICULACIONES, destino))
+    while host.maestro.postura != destino:
+        siguiente = {}
+        for nombre, valor in host.maestro.postura.items():
+            falta = destino[nombre] - valor
+            siguiente[nombre] = valor + max(-PASO_LEADER, min(PASO_LEADER, falta))
+        host.maestro.postura = siguiente
+        cantidad = len(host.ordenes)
+        _esperar(lambda anterior=cantidad: len(host.ordenes) > anterior)
+    _esperar(lambda: _cerca(host, destino))
+
+
+def _cerca(host, destino):
+    return all(
+        abs(host.postura[f"arm_{nombre}.pos"] - valor) < 1
+        for nombre, valor in destino.items()
+        if nombre != "gripper"
+    )
+
+
+def _ensenar_con_el_leader(brazo, host):
+    plegado = tuple((NATURAL | {"gripper": CERRADA}).values())
+    caja = _con(SOBRE_LA_CAJA, hombro=-50.0, codo=60.0, pinza=CERRADA)
+    abierta = _con(caja, pinza=APERTURA)
+    brazo.ensenar()
+    for destino in (caja, abierta, caja, plegado):
+        _llevar_leader(host, destino)
+    brazo.guardar()
+    return caja
+
+
+# --- Pruebas ---
+
+
+def test_agarrar_todavia_no(motor_falso, ruta):
+    brazo = Brazo(motor_falso, ruta)
+    assert brazo.disponible()
+    with pytest.raises(OrdenNoPermitida, match="no sé agarrar"):
+        brazo.coger("2x4 morado")
+
+
+@pytest.mark.parametrize(
+    ("pinza", "ordenada", "lleva"),
+    [
+        (None, None, False),
+        (1.5, None, False),
+        (3.6, 3.3, False),
+        (4.6, 4.4, False),
+        (19.1, 19.7, False),
+        (2.5, 0.0, False),
+        (5.0, 1.3, True),
+        (8.5, 1.1, True),
+        (8.5, None, True),
+        (35.0, 35.0, False),
+    ],
+)
+def test_sabe_si_lleva_pieza(motor_falso, ruta, pinza, ordenada, lleva):
+    motor_falso.lectura = LecturaBrazo(pinza=pinza, pinza_ordenada=ordenada)
+    assert Brazo(motor_falso, ruta).estado().lleva_pieza is lleva
+
+
+def test_sin_gesto_no_suelta(motor_falso, ruta):
+    brazo = Brazo(motor_falso, ruta)
+    assert brazo.panel() == {
+        "aprendido": False,
+        "ensenando": False,
+        "moviendo": False,
+        "segundos": 0.0,
+        "mensaje": SIN_GESTO,
+    }
+    with pytest.raises(OrdenNoPermitida, match="Enséñame"):
+        brazo.soltar()
+
+
+def test_un_archivo_danado_no_rompe_la_app(motor_falso, ruta):
+    ruta.write_text("{")
+    brazo = Brazo(motor_falso, ruta)
+    assert not brazo.panel()["aprendido"]
+    assert "dañado" in brazo.panel()["mensaje"]
+    with pytest.raises(OrdenNoPermitida):
+        brazo.soltar()
+
+
+def test_soltar_empieza_moviendo_y_cancelar_llega_al_motor(motor_falso, aprendido):
+    aprendido.soltar()
+    assert aprendido.estado().fase == "moviendo"
+    assert aprendido.panel()["moviendo"]
+    aprendido.cancelar()
+    aprendido.cancelar()
+    assert motor_falso.paradas == 2
+
+
+def test_lejos_de_la_natural_es_una_orden_no_permitida(motor_falso, aprendido):
+    lejos = dict.fromkeys(gesto_soltar.ARTICULACIONES, 0.0)
+    motor_falso.conducir = lambda planificar: planificar(lejos)
+    with pytest.raises(OrdenNoPermitida, match="lejos"):
+        aprendido.soltar()
+
+
+def test_ensenar_guardar_y_recordar_al_reabrir(motor_falso, ruta):
+    brazo = Brazo(motor_falso, ruta)
+    brazo.ensenar()
+    assert brazo.panel()["mensaje"] == ENSENANDO
+    with pytest.raises(OrdenNoPermitida, match="Ya me"):
+        brazo.ensenar()
+    _dar_ensenanza(motor_falso, _ensenanza())
+    brazo.guardar()
+    assert motor_falso.oyente is None
+    for conocido in (brazo, Brazo(motor_falso, ruta)):
+        panel = conocido.panel()
+        assert panel["aprendido"] and not panel["ensenando"]
+        assert 10 < panel["segundos"] < 30
+        assert "no sé soltar" not in panel["mensaje"]
+
+
+def test_un_gesto_malo_no_borra_el_bueno(motor_falso, aprendido, ruta):
+    antes = ruta.read_bytes()
+    aprendido.ensenar()
+    with pytest.raises(OrdenNoPermitida, match="Guarda o descarta"):
+        aprendido.soltar()
+    _dar_ensenanza(motor_falso, _ensenanza()[:40])
+    with pytest.raises(ValueError, match="Acaba"):
+        aprendido.guardar()
+    panel = aprendido.panel()
+    assert panel["aprendido"] and not panel["ensenando"]
+    assert "Acaba" in panel["mensaje"]
+    assert ruta.read_bytes() == antes
+    aprendido.soltar()
+
+
+def test_sin_disco_se_dice_y_queda_el_anterior(motor_falso, aprendido, monkeypatch):
+    anterior = aprendido._gesto
+    aprendido.ensenar()
+    _dar_ensenanza(motor_falso, _ensenanza())
+
+    def _sin_disco(*_):
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr("brazo.escribir_gesto", _sin_disco)
+    with pytest.raises(ValueError, match="disco lleno"):
+        aprendido.guardar()
+    assert aprendido._gesto is anterior
+
+
+def test_descartar_y_guardar_sin_ensenar(motor_falso, ruta):
+    brazo = Brazo(motor_falso, ruta)
+    brazo.descartar()
+    with pytest.raises(OrdenNoPermitida, match="no me estás"):
+        brazo.guardar()
+    brazo.ensenar()
+    brazo.descartar()
+    assert motor_falso.oyente is None
+    assert not ruta.exists()
+
+
+def test_una_pausa_descarta_la_ensenanza_y_pide_repetirla(motor_falso, aprendido, ruta):
+    antes = ruta.read_bytes()
+    aprendido.ensenar()
+    _dar_ensenanza(motor_falso, _ensenanza())
+    motor_falso.oyente = None
+    with pytest.raises(ValueError, match="Repite el gesto entero"):
+        aprendido.guardar()
+    panel = aprendido.panel()
+    assert (panel["ensenando"], panel["mensaje"]) == (False, CORTADO)
+    assert ruta.read_bytes() == antes
+    aprendido.ensenar()
+    motor_falso.oyente = None
+    assert not aprendido.panel()["ensenando"]
+    aprendido.ensenar()
+    assert aprendido.panel()["mensaje"] == ENSENANDO
+
+
+def test_el_panel_cuenta_como_acabo(motor_falso, aprendido):
+    motor_falso.lectura = LecturaBrazo("fallo", "Ha chocado.")
+    assert aprendido.panel()["mensaje"] == "Ha chocado."
+    motor_falso.lectura = LecturaBrazo("hecho", mando="sostenido")
+    assert aprendido.panel()["mensaje"] == ESPERANDO
+
+
+def test_de_punta_a_punta(tmp_path):
+    """Enseñar con el leader, guardar, repetir con una pieza, sostener y mover la base."""
+    with _sesion(tmp_path / "dataset", HostPlegado) as (motor, host):
+        ruta = tmp_path / "soltar.json"
+        enviadas = _espiar_envios(motor)
+        motor.activar_seguimiento()
+        _esperar(lambda: enviadas)
+        caja = _ensenar_con_el_leader(Brazo(motor, ruta), host)
+        host.topes[PINZA] = (PIEZA, 100.0)
+
+        brazo = Brazo(motor, ruta)
+        _esperar(lambda: brazo.estado().lleva_pieza)
+        cantidad = len(enviadas)
+        host.maestro.falla = True
+        brazo.soltar()
+        assert brazo.estado().fase == "moviendo"
+        _esperar_gesto(brazo)
+        _comprobar_repeticion(enviadas[cantidad:], caja)
+
+        assert brazo.estado().fase == "hecho"
+        assert not brazo.estado().lleva_pieza
+        estado = motor.estado()
+        assert (estado["fase"], estado["brazo"]) == ("listo", "sostenido")
+        motor.mover_base(1, 0, 0)
+        _esperar(lambda: enviadas[-1]["x.vel"] > 0)
+        assert _posturas(enviadas[-1:]) == [tuple(NATURAL.values())]
+
+
+def _esperar_gesto(brazo):
+    for _ in range(3):
+        try:
+            _esperar(lambda: brazo.estado().fase != "moviendo")
+        except TimeoutError:
+            continue
+        return
+    raise TimeoutError(brazo.panel())
+
+
+def _posturas(ordenes):
+    return [
+        tuple(orden[f"arm_{nombre}.pos"] for nombre in ARTICULACIONES)
+        for orden in ordenes
+    ]
+
+
+def _comprobar_repeticion(ordenes, caja):
+    assert all(orden[clave] == 0 for orden in ordenes for clave in BASE)
+    posturas = _posturas(ordenes)
+    abiertas = [postura for postura in posturas if postura[-1] > CERRADA + 0.01]
+    assert abs(abiertas[0][1] - (caja[1] - gesto_soltar.CAIDA[1])) < 2
+    assert max(postura[-1] for postura in posturas) == pytest.approx(APERTURA, abs=1)
+    assert max(postura[1] for postura in posturas) < caja[1] + 1
+    assert posturas[-1] == tuple(NATURAL.values())
+
+
+def test_parar_a_mitad_del_gesto_no_suelta_la_pieza(tmp_path):
+    ruta = tmp_path / "soltar.json"
+    escribir_gesto(crear_gesto(_ensenanza()), ruta)
+    with _sesion(tmp_path / "dataset", HostPlegado) as (motor, host):
+        enviadas = _espiar_envios(motor)
+        motor.activar_seguimiento()
+        _esperar(lambda: enviadas)
+        brazo = Brazo(motor, Path(ruta))
+        _esperar(lambda: brazo.estado().lleva_pieza)
+        brazo.soltar()
+        _esperar(lambda: host.postura["arm_shoulder_lift.pos"] > -95)
+        brazo.cancelar()
+        brazo.cancelar()
+        _fase(motor, "pausado")
+        assert brazo.estado().fase == "quieto"
+        assert "parado" in brazo.panel()["mensaje"]
+        assert enviadas[-1][PINZA] == CERRADA
+        assert brazo.estado().lleva_pieza
+        with pytest.raises(OrdenNoPermitida):
+            brazo.soltar()
