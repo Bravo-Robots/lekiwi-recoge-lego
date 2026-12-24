@@ -8,6 +8,7 @@ from dataclasses import replace
 import malla_vista
 from navegacion import EDAD_MAXIMA_S, VUELTA_GRADOS
 from piezas_malla import ordenar_por_distancia
+from plan_ordenes import LADOS_PANTALLA
 
 # --- Constantes ---
 
@@ -50,6 +51,15 @@ def _lectura_vigente(tripode):
     return lectura
 
 
+def _esquinas_en_pantalla(calculada):
+    derecha = malla_vista.rumbo_derecha(calculada)
+    return {
+        lado: malla_vista.casilla_esquina(calculada, derecha + grados)
+        for lado, grados in LADOS_PANTALLA.items()
+        if " " in lado
+    }
+
+
 def _datos_malla(lectura, inicio):
     primera, ultima = malla_vista.extremos_tablero(lectura.calculada)
     robot = lectura.robot
@@ -57,7 +67,11 @@ def _datos_malla(lectura, inicio):
         "casilla": _casilla(lectura, robot),
         "rumbo": round(robot.angulo) % VUELTA_GRADOS if robot else None,
         "inicio": _casilla(lectura, inicio),
-        "malla": {"primera": primera, "ultima": ultima},
+        "malla": {
+            "primera": primera,
+            "ultima": ultima,
+            "en_pantalla": _esquinas_en_pantalla(lectura.calculada),
+        },
         "deposito": _casilla(lectura, lectura.caja),
     }
 

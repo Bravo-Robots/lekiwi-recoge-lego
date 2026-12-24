@@ -722,6 +722,27 @@ def extremos_tablero(calculada):
     return f"{COLUMNAS[0]}1", f"{COLUMNAS[columnas - 1]}{filas}"
 
 
+def rumbo_derecha(calculada):
+    """Rumbo de la malla (0, 90, 180 o 270) que más va hacia la derecha en la imagen."""
+    centro = _medidas_suelo(calculada) / 2
+    rumbos = np.arange(0, 360, 90)
+    angulos = np.radians(rumbos)
+    suelo = np.vstack(
+        (centro, centro + PASO_CM * np.c_[np.cos(angulos), np.sin(angulos)])
+    )
+    pixeles = calculada.a_pixel(np.c_[suelo, np.zeros(len(suelo))])
+    pasos = pixeles[1:] - pixeles[0]
+    return int(rumbos[np.argmax(pasos[:, 0] / np.linalg.norm(pasos, axis=1))])
+
+
+def casilla_esquina(calculada, rumbo):
+    """La casilla de la esquina que queda hacia ese rumbo diagonal."""
+    columnas, filas = _tablero(calculada)
+    angulo = np.radians(rumbo)
+    columna = COLUMNAS[columnas - 1 if np.cos(angulo) > 0 else 0]
+    return f"{columna}{filas if np.sin(angulo) > 0 else 1}"
+
+
 def situar_piezas(escena, posturas, piezas):
     """Piezas sobre la malla, sin las que caen en el robot. None si YOLO no da datos."""
     if piezas is None or isinstance(piezas, str):

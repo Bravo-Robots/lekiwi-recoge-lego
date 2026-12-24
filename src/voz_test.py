@@ -121,7 +121,7 @@ def test_con_ia_activa_solo_valida_datos_no_la_frase(tmp_path: Path) -> None:
         tmp_path,
         interpretar_con_ia=lambda _t: {
             "accion": "plan",
-            "pasos": [{"accion": "mover", "avance_cm": 10, "lateral_cm": 0}],
+            "pasos": [{"accion": "mover", "hacia": "delante", "cm": 10}],
             "motivo": "",
         },
     )
@@ -134,7 +134,7 @@ def test_con_ia_activa_solo_valida_datos_no_la_frase(tmp_path: Path) -> None:
     assert respuesta.json()["origen"] == ORIGEN_IA
     assert respuesta.json()["orden"] == {
         "accion": "plan",
-        "pasos": [{"accion": "mover", "avance_cm": 10, "lateral_cm": 0}],
+        "pasos": [{"accion": "mover", "hacia": "delante", "cm": 10}],
         "resumen": "Avanzar 10 cm",
     }
 

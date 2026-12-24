@@ -47,7 +47,16 @@ def test_la_ia_recibe_todo_lo_necesario_para_moverse():
         "inicio": "A1",
         "ultimo_plan": PLAN,
         "ultimo_mensaje": "Destino alcanzado.",
-        "malla": {"primera": "A1", "ultima": situacion["malla"]["ultima"]},
+        "malla": {
+            "primera": "A1",
+            "ultima": "M13",
+            "en_pantalla": {
+                "arriba izquierda": "A13",
+                "arriba derecha": "M13",
+                "abajo izquierda": "A1",
+                "abajo derecha": "M1",
+            },
+        },
         "deposito": "L7",
         "piezas": [
             {"pieza": "2x2 azul", "casilla": "G5", "distancia_cm": 20},

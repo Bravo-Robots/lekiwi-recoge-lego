@@ -47,6 +47,7 @@ from grabacion_servidor import (
     SesionControl,
     _accion_ir,
     _accion_plan,
+    _crear_interprete_ia,
     _enviar_geometria,
     _estado_navegacion,
     _mantener_sesion,
@@ -1429,6 +1430,28 @@ console.log("JS_OK");
 
                 parar = cliente.post("/api/base/parar", headers=cabeceras, json={})
                 self.assertEqual(parar.status_code, 200)
+
+
+class RegistroOrdenesTest(unittest.TestCase):
+    def test_anota_lo_que_recibio_y_contesto_la_ia(self) -> None:
+        respuesta = {"accion": "ninguna", "pasos": [], "motivo": "No veo piezas."}
+        situacion = {"casilla": "G7"}
+        with (
+            TemporaryDirectory() as carpeta,
+            patch(
+                "grabacion_servidor.RUTA_ORDENES", Path(carpeta) / "lekiwi" / "o.jsonl"
+            ) as ruta,
+            patch("grabacion_servidor.describir_situacion", return_value=situacion),
+            patch("configuracion_ia.conexion_activa", return_value={"modelo": "m"}),
+            patch("interprete_ia.interpretar_con_ia", return_value=respuesta),
+        ):
+            interpretar = _crear_interprete_ia(Mock())
+            self.assertEqual(interpretar("¿qué ves?"), respuesta)
+            interpretar("ve a G7")
+            lineas = [json.loads(linea) for linea in ruta.read_text().splitlines()]
+        self.assertEqual([linea["texto"] for linea in lineas], ["¿qué ves?", "ve a G7"])
+        self.assertEqual(lineas[0]["situacion"], situacion)
+        self.assertEqual(lineas[0]["respuesta"], respuesta)
 
 
 if __name__ == "__main__":

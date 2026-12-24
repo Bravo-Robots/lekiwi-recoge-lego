@@ -14,9 +14,11 @@ import requests
 
 from plan_ordenes import (
     COLORES_PIEZA,
+    CUAL_POR_DEFECTO,
     DEPOSITO_DESTINO,
     GIRO_MAXIMO,
     GIRO_MINIMO,
+    LADOS_ROBOT,
     MAX_PASOS_PLAN,
     comprobar_casillas_en_malla,
     validar_plan,
@@ -34,6 +36,16 @@ BYTES_POR_TROZO = 8192
 LONGITUD_MAXIMA_FRASE = 600
 LONGITUD_MAXIMA_MOTIVO = 200
 SENTIDOS_GIRO = {"izquierda": 1, "derecha": -1}
+GIRO_MAL_DICHO = (
+    "Un giro lleva sentido («izquierda» o «derecha») y grados enteros en positivo."
+)
+SINONIMOS_DIRECCION = {
+    "adelante": "delante",
+    "detras": "atras",
+    "superior": "arriba",
+    "inferior": "abajo",
+}
+RELLENO_DIRECCION = frozenset({"a", "de", "en", "hacia", "la", "pantalla", "y"})
 HTTP_CORRECTO = 200
 HTTP_RECHAZO_FORMATO = (400, 422)
 HTTP_CLAVE_RECHAZADA = (401, 403)
@@ -52,7 +64,7 @@ CUALES_DICHAS = {
 }
 PALABRAS_DE_RELLENO = frozenset({"mas", "la", "el"})
 RESPECTO_DEL_ROBOT = frozenset({"robot", "el robot"})
-CAMPOS_OPCIONALES_PIEZA = ("casilla", "cual", "color", "tamano", "respecto")
+CAMPOS_OPCIONALES_PIEZA = ("casilla", "cual", "color", "tamano", "respecto", "lado")
 SUFIJOS_PLURAL = ("es", "s", "")
 
 EXPRESION_ENTERO = re.compile(r"^[+-]?\d+(?:\.0+)?$")
@@ -65,8 +77,7 @@ CLAVES_ENTERAS = (
     "giro",
     "rumbo",
     "grados",
-    "avance_cm",
-    "lateral_cm",
+    "cm",
     "cm_s",
     "segundos",
 )
@@ -140,15 +151,17 @@ INSTRUCCIONES = """Conviertes frases en español en un plan JSON para un robot m
 Responde SOLO un objeto JSON: {"pasos": [...], "motivo": ""} o {"accion": "parar", "motivo": ""}.
 Pasos posibles (1 a 10 pasos):
 - {"accion":"ir","casilla":"H7"} (casilla o "Depósito")
-- {"accion":"ir","casilla":"H7","giro":-90} (mientras vas / girando; + izq, - der, 5..180; Depósito no admite giro ni rumbo)
+- {"accion":"ir","casilla":"H7","sentido":"derecha","giro":90} (mientras vas / girando; 5..180; Depósito no admite giro ni rumbo)
 - {"accion":"ir","casilla":"H7","rumbo":180} (llegando mirando a ese rumbo absoluto 0..359)
-- {"accion":"girar","grados":-90} (relativo, + izquierda, - derecha, 5..180)
+- {"accion":"girar","sentido":"derecha","grados":90} (gira sobre sí mismo; sentido "izquierda"|"derecha"; grados 5..180, siempre en positivo)
 - {"accion":"orientar","rumbo":90} (rumbo ABSOLUTO 0..359: colocarse mirando a un ángulo fijo)
+- {"accion":"orientar","hacia":"arriba"} (colocarse mirando hacia un lado de la pantalla)
 - {"accion":"mirar","casilla":"H7"} (casilla o "Depósito")
-- {"accion":"acercarse","cual":"lejana","color":"morado","tamano":"2x4","respecto":"C4"} (ponerse delante de una pieza)
-- {"accion":"mirar","cual":"cercana","color":"azul"} (mirar a una pieza; mismos campos que acercarse)
-  Campos de pieza: cual "cercana"|"lejana" (si no lo dice, "cercana"); color opcional: azul amarillo naranja verde morado blanco; tamano opcional: 2x2 2x4 2x6; respecto opcional: casilla o "Depósito" desde donde se mide (si no, desde el robot).
-- {"accion":"mover","avance_cm":20,"lateral_cm":0} (+ delante, + izquierda; recorrido 5..100)
+- {"accion":"acercarse","color":"morado","tamano":"2x4","cual":"lejana","respecto":"C4"} (ponerse delante de una pieza)
+- {"accion":"acercarse","color":"verde","lado":"arriba izquierda"} (lo mismo, eligiéndola por su sitio en la pantalla)
+- {"accion":"mirar","color":"azul","cual":"cercana"} (mirar a una pieza; mismos campos que acercarse)
+  Campos de pieza: color opcional: azul amarillo naranja verde morado blanco; tamano opcional: 2x2 2x4 2x6. Para decir cuál de ellas, una de dos: "lado" (la que está más hacia ese lado de la pantalla), o "cual" "cercana"|"lejana" (si no lo dice, "cercana") con "respecto" opcional: casilla o "Depósito" desde donde se mide (si no, desde el robot).
+- {"accion":"mover","hacia":"izquierda","cm":20} (desplazarse sin girar; 5..100)
 - {"accion":"volver"} | {"accion":"inicio"} | {"accion":"guardar_inicio"}
 - {"accion":"velocidad","cm_s":15} (5..15)
 - {"accion":"esperar","segundos":5} (1..60)
@@ -157,21 +170,29 @@ Alfabeto fonético (palabra + número = casilla, ej. «gato once» = G11):
 A=árbol, B=bolsa, C=casa, D=ducha, E=elefante, F=foca, G=gato, H=hotel, I=isla, J=jamón, K=kiwi, L=lámpara, M=mesa, N=naranja, O=oso, P=puerta, Q=química, R=ratón, S=sol, T=torre, U=universo, V=vaca, W=web, X=taxi, Y=yema, Z=zapato.
 Si la frase incluye pistas de voz ([Vosk cerrada: ...] o [alternativas: ...]), úsalas para desambiguar ruido y decide tú.
 
-Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), malla {primera, ultima}, deposito, piezas (lista de {pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
+Direcciones: escribe la palabra que toca y el código hace las cuentas. No uses signos.
+- La persona mira la malla en una pantalla: arriba, abajo, izquierda y derecha son las de la PANTALLA. Se pueden juntar: "arriba izquierda", "arriba derecha", "abajo izquierda", "abajo derecha".
+- Las del robot, solo en "mover": "delante" (avanzar, adelante) y "atras" (retroceder, marcha atrás); "tu izquierda" y "tu derecha" solo si dice «a tu izquierda» o «a la izquierda del robot».
+- Un "mover" por cada distancia que diga, sin añadir direcciones que no ha dicho.
+- Al girar, "sentido" es la palabra que diga la persona: «gira a la derecha» -> "derecha".
+- Esquinas: malla.en_pantalla dice qué casilla se ve en cada una. No supongas dónde está la fila 1.
+
+Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), malla {primera, ultima, en_pantalla}, deposito, piezas (lista de {pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
 Úsalo para referencias al último movimiento (repetir, invertir sentido, avanzar algo más), cambios relativos de velocidad, volver al punto inicial y para responder preguntas.
-Geometría: una casilla mide 10 cm; la letra crece hacia rumbo 0 y el número crece hacia rumbo 90 (rumbo 180: letra decrece; 270: número decrece). «Dos casillas más allá» = dos casillas en el sentido del rumbo actual.
+Geometría: una casilla (cuadro, bloque) mide 10 cm; la letra crece hacia rumbo 0 y el número crece hacia rumbo 90 (rumbo 180: letra decrece; 270: número decrece). «Dos casillas más allá» = dos casillas en el sentido del rumbo actual.
 «Depósito» solo si lo nombran (depósito, caja, cajón).
 
 Piezas:
 - Para ir o mirar a una pieza usa SIEMPRE "acercarse" o "mirar" con campos de pieza, NUNCA una casilla deducida de piezas. El código elige la pieza con la cámara; si no la ves en piezas, usa "acercarse" igualmente y el código avisará.
 - «la que está junto al depósito» -> respecto "Depósito"; «la de C4» -> cual "cercana", respecto "C4".
+- «la de la derecha», «la de arriba del todo» -> lado. Si la describe de otra forma («la del centro», «la que está pegada a la verde»), elige tú una de piezas y ponla con respecto = su casilla.
 - Casillas solo dentro de malla.
 - Preguntas sobre el robot o las piezas -> pasos vacíos y la respuesta en motivo, solo con datos del contexto. Si piezas es null, di que ahora no ve la malla.
 - Recoger, agarrar o soltar -> pasos vacíos y motivo: todavía no sabe hacerlo, pero puede acercarse.
 
 Criterio:
 - Cada persona pide a su manera. Pedir algo como pregunta, deseo o favor («¿puedes...?», «¿me lo llevas a...?», «me gustaría que...», «a ver si...») es una ORDEN: haz el plan. Solo es pregunta si pide información («¿en qué casilla andas?», «¿vas a ir a D5?»).
-- Deduce lo razonable: «un poco» = 10 cm o 15°, «media vuelta» = 180°, «un cuarto» = 90°, «una vuelta entera» = 360° (dos giros de 180°), «medio metro» = 50 cm, «gira a la derecha» sin grados = -90°, «despacio» = 5, «normal» = 10, «rápido/máxima» = 15, «medio minuto» = 30 s, «un minuto» = 60 s.
+- Deduce lo razonable: «un poco» = 10 cm o 15°, «media vuelta» = 180° y «una vuelta entera» = 360° (dos giros de 180°), las dos a la izquierda si no dice lado, «un cuarto» = 90°, «medio metro» = 50 cm, «gira a la derecha» sin grados = 90°, «despacio» = 5, «normal» = 10, «rápido/máxima» = 15, «medio minuto» = 30 s, «un minuto» = 60 s.
 - «para» como preposición indica dirección o destino («ve para D5», «échate para atrás 15 cm», «muévete para la izquierda 10 cm»): NO es parar. «ve a D5 y para» es solo ir a D5 (al llegar ya se detiene).
 - Rumbo absoluto («ponte a 45», «hasta llegar a los 270», «mirando a 135») -> "orientar". Giro relativo («gira 60 a la derecha») -> "girar".
 - «mientras giras / girando» -> "ir" con "giro". «llegando a / mirando a» un ángulo -> "ir" con "rumbo".
@@ -184,24 +205,30 @@ Ejemplos:
 "llévalo al cajón" -> {"pasos":[{"accion":"ir","casilla":"Depósito"}],"motivo":""}
 "colócate a 45 grados" -> {"pasos":[{"accion":"orientar","rumbo":45}],"motivo":""}
 "gira hasta llegar a los 270 grados" -> {"pasos":[{"accion":"orientar","rumbo":270}],"motivo":""}
-"rota 60 grados a la izquierda" -> {"pasos":[{"accion":"girar","grados":60}],"motivo":""}
-"haz una vuelta completa a la derecha" -> {"pasos":[{"accion":"girar","grados":-180},{"accion":"girar","grados":-180}],"motivo":""}
-"desplázate a C4 mientras giras a la izquierda 60º" -> {"pasos":[{"accion":"ir","casilla":"C4","giro":60}],"motivo":""}
+"rota 60 grados a la izquierda" -> {"pasos":[{"accion":"girar","sentido":"izquierda","grados":60}],"motivo":""}
+"haz una vuelta completa a la derecha" -> {"pasos":[{"accion":"girar","sentido":"derecha","grados":180},{"accion":"girar","sentido":"derecha","grados":180}],"motivo":""}
+"desplázate a C4 mientras giras a la izquierda 60º" -> {"pasos":[{"accion":"ir","casilla":"C4","sentido":"izquierda","giro":60}],"motivo":""}
 "ve a puerta dos mirando a 90" -> {"pasos":[{"accion":"ir","casilla":"P2","rumbo":90}],"motivo":""}
 "apunta hacia D9" -> {"pasos":[{"accion":"mirar","casilla":"D9"}],"motivo":""}
-"échate para atrás 15 cm" -> {"pasos":[{"accion":"mover","avance_cm":-15,"lateral_cm":0}],"motivo":""}
+"échate para atrás 15 cm" -> {"pasos":[{"accion":"mover","hacia":"atras","cm":15}],"motivo":""}
 "ve para E5" -> {"pasos":[{"accion":"ir","casilla":"E5"}],"motivo":""}
-"muévete para la izquierda 15 cm" -> {"pasos":[{"accion":"mover","avance_cm":0,"lateral_cm":15}],"motivo":""}
+"muévete para la izquierda 15 cm" -> {"pasos":[{"accion":"mover","hacia":"izquierda","cm":15}],"motivo":""}
+"desliza el robot cuatro cuadros a la derecha" -> {"pasos":[{"accion":"mover","hacia":"derecha","cm":40}],"motivo":""}
+"súbelo 25 cm y luego 10 a tu izquierda" -> {"pasos":[{"accion":"mover","hacia":"arriba","cm":25},{"accion":"mover","hacia":"tu izquierda","cm":10}],"motivo":""}
+"en diagonal hacia abajo a la izquierda, 35 cm" -> {"pasos":[{"accion":"mover","hacia":"abajo izquierda","cm":35}],"motivo":""}
+"colócate en la esquina superior izquierda" (con malla.en_pantalla={"arriba izquierda":"A13",...}) -> {"pasos":[{"accion":"ir","casilla":"A13"}],"motivo":""}
+"que mire para abajo" -> {"pasos":[{"accion":"orientar","hacia":"abajo"}],"motivo":""}
 "ve a D5 y para" -> {"pasos":[{"accion":"ir","casilla":"D5"}],"motivo":""}
 "ve a A4, espera 4 segundos y regresa" -> {"pasos":[{"accion":"ir","casilla":"A4"},{"accion":"esperar","segundos":4},{"accion":"volver"}],"motivo":""}
 "pon velocidad 12 y ve al principio" -> {"pasos":[{"accion":"velocidad","cm_s":12},{"accion":"inicio"}],"motivo":""}
 "memoriza esta posición inicial" -> {"pasos":[{"accion":"guardar_inicio"}],"motivo":""}
 "no avances, ve a E4" -> {"pasos":[{"accion":"ir","casilla":"E4"}],"motivo":""}
-"hazlo otra vez" (con ultimo_plan=[{"accion":"mover","avance_cm":15,"lateral_cm":0}]) -> {"pasos":[{"accion":"mover","avance_cm":15,"lateral_cm":0}],"motivo":""}
-"al lado contrario" (con ultimo_plan=[{"accion":"girar","grados":-45}]) -> {"pasos":[{"accion":"girar","grados":45}],"motivo":""}
-"un pelín más" (con ultimo_plan=[{"accion":"mover","avance_cm":15,"lateral_cm":0}]) -> {"pasos":[{"accion":"mover","avance_cm":10,"lateral_cm":0}],"motivo":""}
+"hazlo otra vez" (con ultimo_plan=[{"accion":"mover","hacia":"delante","cm":15}]) -> {"pasos":[{"accion":"mover","hacia":"delante","cm":15}],"motivo":""}
+"al lado contrario" (con ultimo_plan=[{"accion":"girar","sentido":"derecha","grados":45}]) -> {"pasos":[{"accion":"girar","sentido":"izquierda","grados":45}],"motivo":""}
+"un pelín más" (con ultimo_plan=[{"accion":"mover","hacia":"arriba","cm":15}]) -> {"pasos":[{"accion":"mover","hacia":"arriba","cm":10}],"motivo":""}
 "arrímate a la blanca" -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"blanco"}],"motivo":""}
-"avanza tres casillas" -> {"pasos":[{"accion":"mover","avance_cm":30,"lateral_cm":0}],"motivo":""}
+"avanza tres casillas" -> {"pasos":[{"accion":"mover","hacia":"delante","cm":30}],"motivo":""}
+"arrímate a la amarilla que hay abajo a la izquierda" -> {"pasos":[{"accion":"acercarse","color":"amarillo","lado":"abajo izquierda"}],"motivo":""}
 "algo más deprisa" (con velocidad_cm_s=5) -> {"pasos":[{"accion":"velocidad","cm_s":10}],"motivo":""}
 "aproxima el robot a la ficha grande azul que queda más lejos" -> {"pasos":[{"accion":"acercarse","cual":"lejana","color":"azul","tamano":"2x6"}],"motivo":""}
 "enfoca la pieza pequeña que hay al lado de B9" -> {"pasos":[{"accion":"mirar","cual":"cercana","tamano":"2x2","respecto":"B9"}],"motivo":""}
@@ -282,12 +309,24 @@ def _enviar_consulta(
         return respuesta.status_code, _leer_cuerpo(respuesta, limite)
 
 
+def _giro_en_palabras(paso: dict[str, Any]) -> dict[str, Any]:
+    """Lo contrario de _aplicar_sentido: la IA no maneja signos."""
+    for clave in ("grados", "giro"):
+        if clave in paso:
+            sentido = "izquierda" if paso[clave] > 0 else "derecha"
+            return paso | {clave: abs(paso[clave]), "sentido": sentido}
+    return paso
+
+
 def _mensajes_iniciales(
     frase: str, contexto: dict[str, Any] | None
 ) -> list[dict[str, str]]:
     contenido_usuario: dict[str, Any] = {"frase": frase}
     if contexto:
-        contenido_usuario["contexto"] = contexto
+        contenido_usuario["contexto"] = dict(contexto)
+        if plan := contexto.get("ultimo_plan"):
+            pasos = [_giro_en_palabras(paso) for paso in plan]
+            contenido_usuario["contexto"]["ultimo_plan"] = pasos
     return [
         {"role": "system", "content": INSTRUCCIONES},
         {"role": "user", "content": json.dumps(contenido_usuario, ensure_ascii=False)},
@@ -349,6 +388,22 @@ def _normalizar_palabras(texto: str) -> list[str]:
     return re.sub(r"[^a-z0-9\s]", " ", _sin_tildes(texto)).split()
 
 
+def _normalizar_direccion(valor: Any) -> Any:
+    if not isinstance(valor, str):
+        return valor
+    palabras = _normalizar_palabras(valor)
+    lados = [
+        SINONIMOS_DIRECCION.get(palabra, palabra)
+        for palabra in palabras
+        if palabra not in RELLENO_DIRECCION
+    ]
+    # «derecha arriba» es «arriba derecha».
+    direccion = " ".join(sorted(lados, key=SENTIDOS_GIRO.__contains__))
+    # «atrás de la pantalla» mezcla robot y pantalla: que vuelva a preguntar.
+    mezclada = "pantalla" in palabras and direccion in LADOS_ROBOT
+    return valor if mezclada else direccion
+
+
 def _normalizar_color(valor: Any) -> Any:
     if not isinstance(valor, str):
         return valor
@@ -391,10 +446,14 @@ def _normalizar_campos_pieza(paso: dict[str, Any]) -> None:
         ("color", _normalizar_color),
         ("tamano", _normalizar_tamano),
         ("cual", _normalizar_cual),
+        ("lado", _normalizar_direccion),
     )
     for clave, normalizar in normalizadores:
         if clave in paso:
             paso[clave] = normalizar(paso[clave])
+    # Es el valor por defecto: junto a lado no pide otra cosa.
+    if "lado" in paso and paso.get("cual") == CUAL_POR_DEFECTO:
+        del paso["cual"]
     respecto = paso.get("respecto")
     if (
         isinstance(respecto, str)
@@ -464,22 +523,15 @@ def _normalizar_casilla_ia(valor: Any) -> Any:
 
 
 def _aplicar_sentido(paso: dict[str, Any], clave_grados: str) -> dict[str, Any]:
-    if "sentido" not in paso:
+    """La IA da el sentido en palabras; el plan lo lleva en el signo."""
+    sentido = _normalizar_direccion(paso.pop("sentido", None))
+    grados = paso.pop(clave_grados, None)
+    if not sentido and grados in (None, 0, ""):
         return paso
-    sentido = paso["sentido"]
-    if isinstance(sentido, str) and not sentido.strip():
-        del paso["sentido"]
-        return paso
-    if not isinstance(sentido, str):
-        return paso
-    signo = SENTIDOS_GIRO.get(sentido.strip().lower())
-    grados = paso.get(clave_grados)
-    if signo is None or not isinstance(grados, int) or isinstance(grados, bool):
-        return paso
-    if grados <= 0:
-        return paso
+    signo = SENTIDOS_GIRO.get(str(sentido))
+    if signo is None or type(grados) is not int or grados <= 0:
+        raise _PlanNoValido(GIRO_MAL_DICHO)
     paso[clave_grados] = signo * grados
-    del paso["sentido"]
     return paso
 
 
@@ -539,6 +591,8 @@ def _normalizar_paso_ia(crudo: Any) -> list[Any]:
         paso.setdefault("casilla", DEPOSITO_DESTINO)
         return [paso]
     if accion == "orientar":
+        if "hacia" in paso:
+            paso["hacia"] = _normalizar_direccion(paso["hacia"])
         rumbo = paso.get("rumbo")
         if isinstance(rumbo, int) and not isinstance(rumbo, bool):
             paso["rumbo"] = rumbo % VUELTA_GRADOS
@@ -549,17 +603,14 @@ def _normalizar_paso_ia(crudo: Any) -> list[Any]:
         if "giro" not in paso and "grados" in paso:
             paso["giro"] = paso.pop("grados")
         paso = _aplicar_sentido(paso, "giro")
-        if paso.get("giro") in (0, ""):
-            del paso["giro"]
         if paso.get("rumbo") == "":
             del paso["rumbo"]
         rumbo = paso.get("rumbo")
         if isinstance(rumbo, int) and not isinstance(rumbo, bool):
             paso["rumbo"] = rumbo % VUELTA_GRADOS
         return [paso]
-    if accion == "mover" and ("avance_cm" in paso or "lateral_cm" in paso):
-        paso.setdefault("avance_cm", 0)
-        paso.setdefault("lateral_cm", 0)
+    if accion == "mover":
+        paso["hacia"] = _normalizar_direccion(paso.get("hacia"))
     return [paso]
 
 

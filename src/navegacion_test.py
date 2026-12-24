@@ -1690,14 +1690,33 @@ def test_volver_deshace_el_ultimo_plan_e_inicio_va_al_primero():
 
 
 @pytest.mark.parametrize(
-    "avance, lateral, punto", [(20, 0, (65, 55)), (-10, 0, (65, 25)), (0, 20, (45, 35))]
+    "hacia, punto",
+    [
+        ("derecha", (85, 35)),
+        ("izquierda", (45, 35)),
+        ("arriba", (65, 55)),
+        ("abajo", (65, 15)),
+        ("arriba derecha", (79, 49)),
+        ("delante", (45, 35)),
+        ("atras", (85, 35)),
+        ("tu derecha", (65, 55)),
+        ("tu izquierda", (65, 15)),
+    ],
 )
-def test_mover_es_respecto_al_robot(avance, lateral, punto):
-    simulador = Simulador(Postura(65, 35, 90))
-    _ejecutar(
-        simulador, {"accion": "mover", "avance_cm": avance, "lateral_cm": lateral}
-    )
-    _comprobar_postura(simulador, punto, 90)
+def test_mover_distingue_la_pantalla_del_robot(hacia, punto):
+    simulador = Simulador(Postura(65, 35, 180))
+    _ejecutar(simulador, {"accion": "mover", "hacia": hacia, "cm": 20})
+    _comprobar_postura(simulador, punto, 180)
+
+
+def test_con_la_camara_al_otro_lado_la_pantalla_se_da_la_vuelta():
+    simulador = Simulador(Postura(65, 55, 90))
+    simulador.malla = _malla_real((50, 285, 134))
+    simulador.avanzar(1)
+    _ejecutar(simulador, {"accion": "mover", "hacia": "derecha", "cm": 20})
+    _comprobar_postura(simulador, (45, 55), 90)
+    _ejecutar(simulador, {"accion": "orientar", "hacia": "arriba"})
+    _comprobar_postura(simulador, (45, 55), 270)
 
 
 def test_mirar_a_una_casilla():
@@ -1723,7 +1742,7 @@ def test_un_paso_imposible_detiene_el_plan():
     mensaje, _ = _ejecutar(
         simulador,
         {"accion": "ir", "casilla": "G5"},
-        {"accion": "mover", "avance_cm": -100, "lateral_cm": 0},
+        {"accion": "mover", "hacia": "abajo", "cm": 100},
         {"accion": "ir", "casilla": "G8"},
     )
     assert "sale de la malla" in mensaje
@@ -1800,6 +1819,24 @@ MORADAS = (("2x4 morado", 65, 65), ("2x2 morado", 25, 105), ("2x4 verde", 25, 85
 def test_acercarse_queda_delante_de_la_pieza_pedida(pedida, punto):
     simulador = _con_piezas(Postura(95, 45, 90), *MORADAS)
     mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", **pedida})
+    assert mensaje == "Destino alcanzado."
+    _comprobar_ante(simulador, punto)
+
+
+@pytest.mark.parametrize(
+    "lado, punto",
+    [
+        ("arriba derecha", (105, 95)),
+        ("abajo derecha", (105, 25)),
+        ("izquierda", (25, 45)),
+        ("abajo", (105, 25)),
+    ],
+)
+def test_acercarse_a_la_pieza_de_un_lado_de_la_pantalla(lado, punto):
+    piezas = [("2x4 morado", *sitio) for sitio in ((105, 95), (105, 25), (25, 45))]
+    simulador = _con_piezas(Postura(65, 55, 0), *piezas, ("2x2 azul", 125, 110))
+    paso = {"accion": "acercarse", "lado": lado, "color": "morado"}
+    mensaje, _ = _ejecutar(simulador, paso)
     assert mensaje == "Destino alcanzado."
     _comprobar_ante(simulador, punto)
 

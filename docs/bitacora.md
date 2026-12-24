@@ -64,4 +64,6 @@
 - **Parpadeo del detector:** una pieza cuenta si sale en la mitad de los resultados del último segundo y medio. La posición y el color distinguen dos piezas juntas de una vista dos veces.
 - **Peticiones en forma de pregunta:** «¿puedes ir a D5?» se tomaba como pregunta y el robot no se movía. Ahora es una orden.
 - **Orden de referencia del proyecto:** «recoge y deposita una por una las piezas moradas». Falta entrenar el agarre; mientras tanto, la IA debe responder que aún no sabe recoger.
+- **Direcciones:** con el robot, «ve a la pieza morada arriba a la derecha» acabó abajo a la derecha y «tres bloques a la derecha» se convirtió en 30 cm hacia delante y 30 a la izquierda. La IA no sabía que la fila 1 se ve abajo y tenía que pasar palabras a números con signo. Ahora copia la palabra y el código hace la cuenta con la malla, esté donde esté el trípode. Arriba, abajo, izquierda y derecha son las de la pantalla; delante, atrás y «a tu derecha», las del robot.
+- **Registro de órdenes:** lo que recibe y contesta la IA queda en `~/.local/state/lekiwi/ordenes.jsonl`, solo en el PC. Sin él no se podía saber por qué una orden había salido mal.
 - Pendiente: ajustar los 30 cm con el robot y pasar el examen (`src/evaluar_ia.py`) con la IA real.

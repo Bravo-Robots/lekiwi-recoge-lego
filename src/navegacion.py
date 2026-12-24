@@ -11,6 +11,7 @@ from statistics import fmean, median
 import malla
 import malla_vista
 from piezas_malla import PiezaNoVista, PiezaSituada, elegir_pieza
+from plan_ordenes import LADOS_PANTALLA, LADOS_ROBOT
 from tripode import (
     ALCANCE_OCULTACION_CM,
     DESPLAZAMIENTO_CAJA_MAXIMO_CM,
@@ -55,6 +56,8 @@ SEPARACION_SIN_PISAR_CM = 16
 # Se para hasta RADIO_LLEGADA_CM antes del punto y desde ahí gira.
 SEPARACION_GIRO_CAJA_CM = SEPARACION_MINIMA_CM + 2 * RADIO_LLEGADA_CM
 MARGEN_BORDE_CM = 5
+# La pieza más cercana a un punto así de lejos es la que está más hacia ese lado.
+MUY_LEJOS_CM = 1e6
 PIEZA_SIN_SITIO = (
     "No hay sitio para ponerse delante de la pieza sin pisarla ni tocar la caja."
 )
@@ -419,7 +422,8 @@ class _Ruta:
         directo = _rumbo_hacia(robot, pieza)
         for desvio in DESVIOS_PIEZA_GRADOS:
             rumbo = directo + desvio
-            frente = malla.Postura(*_retroceder(pieza, rumbo), rumbo)
+            punto = _desplazado(pieza, rumbo, -SEPARACION_PIEZA_CM)
+            frente = malla.Postura(*punto, rumbo)
             if not self._cabe_ante_pieza(frente):
                 continue
             with suppress(ViajeRechazado):
@@ -723,25 +727,23 @@ def _rumbo_hacia(robot, punto):
     return math.degrees(math.atan2(punto[1] - robot.y, punto[0] - robot.x))
 
 
-def _retroceder(punto, rumbo):
+def _rumbo_dicho(direccion, lectura):
+    """«derecha» es la de la pantalla y «tu derecha», la del robot."""
+    if direccion in LADOS_ROBOT:
+        return lectura.robot.angulo + LADOS_ROBOT[direccion]
+    return malla_vista.rumbo_derecha(lectura.calculada) + LADOS_PANTALLA[direccion]
+
+
+def _desplazado(punto, rumbo, distancia):
     angulo = math.radians(rumbo)
     return (
-        punto[0] - SEPARACION_PIEZA_CM * math.cos(angulo),
-        punto[1] - SEPARACION_PIEZA_CM * math.sin(angulo),
+        punto[0] + distancia * math.cos(angulo),
+        punto[1] + distancia * math.sin(angulo),
     )
 
 
 def _nombre_pieza(pieza):
     return f"Pieza {pieza.etiqueta} en {pieza.casilla}"
-
-
-def _desplazado(robot, avance, lateral):
-    angulo = math.radians(robot.angulo)
-    coseno, seno = math.cos(angulo), math.sin(angulo)
-    return (
-        robot.x + avance * coseno - lateral * seno,
-        robot.y + avance * seno + lateral * coseno,
-    )
 
 
 # --- API pública ---
@@ -859,7 +861,10 @@ class Navegacion:
         if piezas is None:
             raise ViajeRechazado("La cámara no está dando datos de las piezas.")
         origen = _punto(lectura.robot)
-        if "respecto" in paso:
+        if "lado" in paso:
+            rumbo = _rumbo_dicho(paso["lado"], lectura)
+            origen = _desplazado(origen, rumbo, MUY_LEJOS_CM)
+        elif "respecto" in paso:
             origen = _centro_destino(lectura, paso["respecto"])
         try:
             return elegir_pieza(piezas, paso, origen)
@@ -882,8 +887,10 @@ class Navegacion:
             case "girar":
                 return _GiroRelativo(paso["grados"])
             case "orientar":
-                nombre = f"Orientarse a {paso['rumbo']}°"
-                return _GiroHasta(robot, paso["rumbo"], nombre)
+                rumbo = paso.get("rumbo")
+                if rumbo is None:
+                    rumbo = _rumbo_dicho(paso["hacia"], lectura) % VUELTA_GRADOS
+                return _GiroHasta(robot, rumbo, f"Orientarse a {rumbo}°")
             case "mirar":
                 nombre, punto = self._punto_mirado(paso, lectura)
                 return _GiroHasta(
@@ -892,7 +899,8 @@ class Navegacion:
             case "acercarse":
                 return self._pieza(paso, lectura)
             case "mover":
-                punto = _desplazado(robot, paso["avance_cm"], paso["lateral_cm"])
+                rumbo = _rumbo_dicho(paso["hacia"], lectura)
+                punto = _desplazado(_punto(robot), rumbo, paso["cm"])
                 return _Colocacion("Desplazamiento", punto)
             case "volver":
                 return self._colocar_en("Volver", self._salida)

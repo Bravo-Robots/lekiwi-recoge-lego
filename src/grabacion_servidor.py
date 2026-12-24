@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
 import secrets
 import signal
@@ -13,6 +14,7 @@ import webbrowser
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,7 @@ from velocimetro import Velocimetro
 HOST_LOCAL = "127.0.0.1"
 PUERTO_DEFECTO = 8790
 CARPETA_DATASET_DEFECTO = Path.home() / "lekiwi-datasets" / "agarre_lego"
+RUTA_ORDENES = Path.home() / ".local" / "state" / "lekiwi" / "ordenes.jsonl"
 RUTA_PANEL_HTML = Path(__file__).with_name("grabacion_panel.html")
 RUTA_CONFIGURACION_JS = Path(__file__).with_name("configuracion_panel.js")
 RUTA_VOZ_JS = Path(__file__).with_name("voz_panel.js")
@@ -853,6 +856,16 @@ async def _servir_script_panel(
     )
 
 
+def _anotar_orden(orden: dict[str, Any]) -> None:
+    """Sin esto no se puede saber después por qué el robot fue a otro sitio."""
+    hora = datetime.now().astimezone().isoformat(timespec="seconds")
+    linea = json.dumps({"hora": hora, **orden}, ensure_ascii=False)
+    with suppress(OSError):
+        RUTA_ORDENES.parent.mkdir(parents=True, exist_ok=True)
+        with RUTA_ORDENES.open("a", encoding="utf-8") as archivo:
+            archivo.write(f"{linea}\n")
+
+
 def _crear_interprete_ia(
     contexto: ContextoServidor,
 ) -> Callable[[str], dict[str, Any]] | None:
@@ -869,9 +882,10 @@ def _crear_interprete_ia(
             raise ErrorInterprete(str(error)) from None
         if conexion is None:
             raise ErrorInterprete("No hay ninguna IA activa en Configuración.")
-        return interpretar_con_ia(
-            conexion, texto, describir_situacion(contexto.tripode, contexto.navegacion)
-        )
+        situacion = describir_situacion(contexto.tripode, contexto.navegacion)
+        respuesta = interpretar_con_ia(conexion, texto, situacion)
+        _anotar_orden({"texto": texto, "situacion": situacion, "respuesta": respuesta})
+        return respuesta
 
     return _interpretar
 

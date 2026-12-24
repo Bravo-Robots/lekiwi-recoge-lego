@@ -124,4 +124,4 @@ def elegir_pieza(piezas, pedida, origen):
         rasgos = " ".join(filter(None, (pedida.get("tamano"), pedida.get("color"))))
         raise PiezaNoVista(f"No veo ninguna pieza {rasgos}".rstrip() + " en la malla.")
     ordenadas = ordenar_por_distancia(candidatas, origen)
-    return ordenadas[-1 if pedida["cual"] == LEJANA else 0]
+    return ordenadas[-1 if pedida.get("cual") == LEJANA else 0]

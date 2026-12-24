@@ -131,10 +131,10 @@ def test_evaluar_corpus_envia_frases_y_contexto_tal_cual() -> None:
             "contexto": {
                 "casilla": "C4",
                 "rumbo": 180,
-                "ultimo_plan": [{"accion": "mover", "avance_cm": 20, "lateral_cm": 0}],
+                "ultimo_plan": [{"accion": "mover", "hacia": "delante", "cm": 20}],
             },
             "accion": "plan",
-            "pasos": [{"accion": "mover", "avance_cm": 10, "lateral_cm": 0}],
+            "pasos": [{"accion": "mover", "hacia": "delante", "cm": 10}],
         },
         {
             "categoria": "orientar",
@@ -149,7 +149,7 @@ def test_evaluar_corpus_envia_frases_y_contexto_tal_cual() -> None:
             "motivo": "",
         },
         "un poco más": {
-            "pasos": [{"accion": "mover", "avance_cm": 10, "lateral_cm": 0}],
+            "pasos": [{"accion": "mover", "hacia": "delante", "cm": 10}],
             "motivo": "",
         },
         "ponte a 90º": {

@@ -434,6 +434,23 @@ class TableroTest(unittest.TestCase):
             self.assertFalse(any(area(interseccion(cartel, c)) for c in cajas))
 
 
+class PantallaTest(unittest.TestCase):
+    def test_derecha_y_esquinas_segun_donde_este_la_camara(self):
+        casos = (
+            ((50, -165, 134), 0, "M13"),
+            ((180, -130, 134), 0, "M13"),
+            ((285, 60, 134), 90, "A13"),
+            ((80, 285, 134), 180, "A1"),
+            ((-165, 60, 134), 270, "M1"),
+        )
+        for camara, rumbo, arriba_derecha in casos:
+            with self.subTest(camara=camara):
+                calculada = _malla_real(camara)
+                self.assertEqual(malla_vista.rumbo_derecha(calculada), rumbo)
+                esquina = malla_vista.casilla_esquina(calculada, rumbo + 45)
+                self.assertEqual(esquina, arriba_derecha)
+
+
 class CartelesTest(unittest.TestCase):
     def test_carteles_legibles_en_bordes_y_monton(self):
         vista = np.full((480, 640, 3), 127, np.uint8)

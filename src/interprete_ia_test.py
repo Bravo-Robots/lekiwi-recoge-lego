@@ -102,7 +102,7 @@ def test_envia_contexto_del_robot_cuando_se_proporciona(servidor) -> None:
     contexto = {
         "casilla": "J8",
         "rumbo": 90,
-        "ultimo_plan": [{"accion": "mover", "avance_cm": 20, "lateral_cm": 0}],
+        "ultimo_plan": [{"accion": "mover", "hacia": "arriba", "cm": 20}],
     }
     resultado = interpretar_con_ia(_conexion(servidor), "un poco más", contexto)
     assert resultado["accion"] == "plan"
@@ -140,7 +140,7 @@ def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
             },
         ),
         (
-            '{"pasos": [{"accion": "ir", "casilla": "h7", "giro": -90}]}',
+            '{"pasos": [{"accion": "ir", "casilla": "h7", "sentido": "a la derecha", "giro": 90}]}',
             {
                 "accion": "plan",
                 "pasos": [{"accion": "ir", "casilla": "H7", "giro": -90}],
@@ -200,10 +200,10 @@ def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
             },
         ),
         (
-            '{"pasos": [{"accion": "mover", "avance_cm": "20"}]}',
+            '{"pasos": [{"accion": "mover", "hacia": "adelante", "cm": "20"}]}',
             {
                 "accion": "plan",
-                "pasos": [{"accion": "mover", "avance_cm": 20, "lateral_cm": 0}],
+                "pasos": [{"accion": "mover", "hacia": "delante", "cm": 20}],
                 "motivo": "",
             },
         ),
@@ -232,7 +232,7 @@ def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
             },
         ),
         (
-            '{"pasos": [{"accion": "girar", "grados": 90.0}]}',
+            '{"pasos": [{"accion": "girar", "sentido": "Izquierda", "grados": 90.0}]}',
             {
                 "accion": "plan",
                 "pasos": [{"accion": "girar", "grados": 90}],
@@ -272,7 +272,7 @@ def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
             },
         ),
         (
-            '{"pasos": [{"accion": "girar", "grados": 360}]}',
+            '{"pasos": [{"accion": "girar", "sentido": "izquierda", "grados": 360}]}',
             {
                 "accion": "plan",
                 "pasos": [
@@ -283,7 +283,7 @@ def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
             },
         ),
         (
-            '{"pasos": [{"accion": "girar", "grados": -270}]}',
+            '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": 270}]}',
             {
                 "accion": "plan",
                 "pasos": [
@@ -294,7 +294,7 @@ def test_reintenta_sin_response_format_si_el_servidor_lo_rechaza(
             },
         ),
         (
-            '{"pasos": [{"accion": "girar", "grados": 182}]}',
+            '{"pasos": [{"accion": "girar", "sentido": "izquierda", "grados": 182}]}',
             {
                 "accion": "plan",
                 "pasos": [
@@ -345,12 +345,12 @@ def test_conserva_pregunta_o_motivo_de_la_ia_tal_cual(servidor) -> None:
 def test_plan_invalido_muestra_motivo_de_validar_plan(servidor) -> None:
     _responder(
         servidor,
-        '{"pasos": [{"accion": "mover", "avance_cm": 300, "lateral_cm": 0}]}',
+        '{"pasos": [{"accion": "mover", "hacia": "delante", "cm": 300}]}',
     )
     resultado = interpretar_con_ia(_conexion(servidor), "avanza 3 metros")
     assert resultado["accion"] == "ninguna"
     assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
-    assert "100 cm" in resultado["motivo"]
+    assert "entre 5 y 100" in resultado["motivo"]
 
 
 @pytest.mark.parametrize(
@@ -362,11 +362,21 @@ def test_plan_invalido_muestra_motivo_de_validar_plan(servidor) -> None:
         '{"pasos": [{"accion": "ir", "casilla": "G0"}]}',
         '{"pasos": [{"accion": "ir", "casilla": "G11 y H3"}]}',
         '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": -90}]}',
-        '{"pasos": [{"accion": "girar", "grados": true}]}',
-        '{"pasos": [{"accion": "girar", "grados": 90.5}]}',
-        '{"pasos": [{"accion": "girar", "grados": "90; para"}]}',
-        '{"pasos": [{"accion": "girar", "grados": 1900}]}',
-        '{"pasos": [{"accion": "mover", "avance_cm": 3, "lateral_cm": 0}]}',
+        '{"pasos": [{"accion": "girar", "grados": 90}]}',
+        '{"pasos": [{"accion": "girar", "grados": -90}]}',
+        '{"pasos": [{"accion": "girar", "sentido": ["derecha"], "grados": 90}]}',
+        '{"pasos": [{"accion": "ir", "casilla": "H7", "giro": 90}]}',
+        '{"pasos": [{"accion": "ir", "casilla": "H7", "sentido": "derecha"}]}',
+        '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": true}]}',
+        '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": 90.5}]}',
+        '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": "90; para"}]}',
+        '{"pasos": [{"accion": "girar", "sentido": "derecha", "grados": 1900}]}',
+        '{"pasos": [{"accion": "mover", "hacia": "derecha", "cm": 3}]}',
+        '{"pasos": [{"accion": "mover", "hacia": "derecha del robot", "cm": 30}]}',
+        '{"pasos": [{"accion": "mover", "hacia": "atrás de la pantalla", "cm": 30}]}',
+        '{"pasos": [{"accion": "mover", "cm": 30}]}',
+        '{"pasos": [{"accion": {"mover": 30}}]}',
+        '{"pasos": [{"accion": "acercarse", "lado": "izquierda", "cual": "lejana"}]}',
         '{"pasos": [{"accion": "parar"}, {"accion": "ir", "casilla": "G11"}]}',
         '{"accion": "parar", "casilla": "G11"}',
         '{"accion": "ninguna", "accion": "ir", "casilla": "G11"}',
@@ -525,6 +535,63 @@ def test_normaliza_campos_de_pieza(
     _responder(servidor, json.dumps({"pasos": [paso]}))
     resultado = interpretar_con_ia(_conexion(servidor), "ve a la pieza")
     assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}
+
+
+@pytest.mark.parametrize(
+    ("dicha", "esperada"),
+    [
+        ("derecha", "derecha"),
+        ("Arriba a la derecha", "arriba derecha"),
+        ("derecha-arriba", "arriba derecha"),
+        ("inferior izquierda", "abajo izquierda"),
+        ("hacia atrás", "atras"),
+        ("Adelante", "delante"),
+        ("a tu izquierda", "tu izquierda"),
+        ("derecha de la pantalla", "derecha"),
+    ],
+)
+def test_la_direccion_va_en_palabras_y_sin_signos(
+    servidor, dicha: str, esperada: str
+) -> None:
+    paso = {"accion": "mover", "hacia": dicha, "cm": 30}
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "tres bloques")
+    assert resultado["pasos"] == [{"accion": "mover", "hacia": esperada, "cm": 30}]
+
+
+def test_elige_pieza_y_rumbo_por_el_lado_de_la_pantalla(servidor) -> None:
+    pasos = [
+        {
+            "accion": "acercarse",
+            "color": "morada",
+            "lado": "arriba a la derecha",
+            "cual": "cercana",
+            "respecto": "",
+        },
+        {"accion": "orientar", "hacia": "Arriba", "rumbo": None},
+    ]
+    _responder(servidor, json.dumps({"pasos": pasos}))
+    assert interpretar_con_ia(_conexion(servidor), "frase")["pasos"] == [
+        {"accion": "acercarse", "lado": "arriba derecha", "color": "morado"},
+        {"accion": "orientar", "hacia": "arriba"},
+    ]
+
+
+def test_la_ia_recibe_el_ultimo_giro_en_palabras(servidor) -> None:
+    _responder(servidor, PLAN_G11)
+    plan = [
+        {"accion": "girar", "grados": -45},
+        {"accion": "ir", "casilla": "H7", "giro": 90},
+        {"accion": "volver"},
+    ]
+    interpretar_con_ia(_conexion(servidor), "al revés", {"ultimo_plan": plan})
+    enviado = json.loads(servidor.recibido[2]["messages"][1]["content"])
+    assert enviado["contexto"]["ultimo_plan"] == [
+        {"accion": "girar", "grados": 45, "sentido": "derecha"},
+        {"accion": "ir", "casilla": "H7", "giro": 90, "sentido": "izquierda"},
+        {"accion": "volver"},
+    ]
+    assert plan[0] == {"accion": "girar", "grados": -45}
 
 
 def test_casilla_fuera_de_malla_repregunta_y_acepta_la_correccion(servidor) -> None:
