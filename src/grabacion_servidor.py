@@ -49,6 +49,7 @@ RUTA_ORDENES = Path.home() / ".local" / "state" / "lekiwi" / "ordenes.jsonl"
 RUTA_PANEL_HTML = Path(__file__).with_name("grabacion_panel.html")
 RUTA_CONFIGURACION_JS = Path(__file__).with_name("configuracion_panel.js")
 RUTA_VOZ_JS = Path(__file__).with_name("voz_panel.js")
+RUTA_BRAZO_JS = Path(__file__).with_name("brazo_panel.js")
 MARCADOR_TOKEN = "__TOKEN_SESION__"
 
 # La demo debe funcionar sin las dependencias de grabacion_dataset.
@@ -112,6 +113,7 @@ class ConfiguracionServidor:
     abrir_navegador: bool = False
     gestionar_motor: bool = False
     clase_ficha: type[Any] = FichaEpisodioLocal
+    crear_brazo: Callable[[Any], Any] | None = None
     tiempo_sin_latido: float = TIEMPO_SIN_LATIDO_SEGUNDOS
     tiempo_sin_latido_viaje: float = TIEMPO_SIN_LATIDO_VIAJE_SEGUNDOS
 
@@ -125,6 +127,7 @@ class ContextoServidor:
     bloqueo_cliente: asyncio.Lock = field(default_factory=asyncio.Lock)
     tarea_pausa_guardado: asyncio.Task[None] | None = None
     error_inicio: Exception | None = None
+    brazo: Any = field(init=False)
     navegacion: Navegacion = field(init=False)
     velocimetro: Velocimetro = field(default_factory=Velocimetro)
     version_base: int = 0
@@ -132,7 +135,21 @@ class ContextoServidor:
     cambio_plazo: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self):
-        self.navegacion = Navegacion(self.motor, self.tripode)
+        crear_brazo = self.configuracion.crear_brazo
+        self.brazo = crear_brazo(self.motor) if crear_brazo else None
+        self.navegacion = Navegacion(self.motor, self.tripode, brazo=self.brazo)
+
+    def panel_brazo(self):
+        # Es informativo: un fallo del brazo no puede cerrar la sesión de control.
+        with suppress(Exception):
+            return self.brazo.panel() if self.brazo else None
+        return None
+
+    def brazo_moviendo(self):
+        return bool((self.panel_brazo() or {}).get("moviendo"))
+
+    def en_marcha(self):
+        return self.navegacion.estado()["activo"] or self.brazo_moviendo()
 
     def plazo_latido(self, viajando):
         normal = self.configuracion.tiempo_sin_latido
@@ -146,7 +163,11 @@ class ContextoServidor:
     def _salir(self, orden):
         if self.plazo_latido(viajando=True) <= 0:
             raise ViajeRechazado(
-                "Falta un latido reciente del panel para iniciar el viaje."
+                "Falta un latido reciente del panel para ponerse en marcha."
+            )
+        if self.brazo_moviendo():
+            raise ViajeRechazado(
+                "El brazo se está moviendo. Espera a que acabe o pulsa Parar."
             )
         orden()
         self.cambio_plazo.set()
@@ -157,13 +178,29 @@ class ContextoServidor:
     def ejecutar(self, pasos):
         self._salir(partial(self.navegacion.ejecutar, pasos))
 
+    def soltar(self):
+        if self.navegacion.estado()["activo"]:
+            raise ViajeRechazado("Hay un viaje en curso. Pulsa Parar antes de soltar.")
+        self._salir(self.brazo.soltar)
+
     def parar_viaje(self, mensaje="Viaje detenido por el operador."):
         self.version_base += 1
-        self.navegacion.cancelar(mensaje)
+        try:
+            self.navegacion.cancelar(mensaje)
+        finally:
+            if self.brazo:
+                self.brazo.cancelar()
 
     def pausar(self):
-        self.parar_viaje("Viaje cancelado por pausa.")
-        self.motor.pausar_seguimiento()
+        gesto_en_marcha = self.brazo_moviendo()
+        try:
+            self.parar_viaje("Viaje cancelado por pausa.")
+        finally:
+            # Cortar el gesto ya deja el motor en pausa y pedirla otra vez sería un error.
+            if gesto_en_marcha:
+                _pausar_si_listo(self.motor)
+            else:
+                self.motor.pausar_seguimiento()
 
 
 @dataclass
@@ -222,6 +259,12 @@ def _es_orden_no_permitida(error: Exception) -> bool:
 def _detener_base_segura(motor: Any) -> None:
     with suppress(Exception):
         motor.mover_base(0.0, 0.0, 0.0)
+
+
+def _parar_viaje_seguro(contexto: ContextoServidor, mensaje: str) -> None:
+    # Si falla, quien llama aún tiene que liberar la sesión o cerrar el robot.
+    with suppress(Exception):
+        contexto.parar_viaje(mensaje)
 
 
 def _pausar_si_listo(motor: Any) -> None:
@@ -401,6 +444,15 @@ def _accion_plan(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
     return partial(contexto.ejecutar, validar_plan(datos.get("pasos")))
 
 
+def _ordenar_brazo(contexto: ContextoServidor, orden: str) -> None:
+    if contexto.brazo is None:
+        raise ViajeRechazado("El brazo no está disponible.")
+    try:
+        getattr(contexto if orden == "soltar" else contexto.brazo, orden)()
+    except ValueError as error:
+        raise ViajeRechazado(str(error)) from error
+
+
 async def _ruta_salida(
     peticion: Request, contexto: ContextoServidor, preparar: Callable
 ) -> JSONResponse:
@@ -513,6 +565,8 @@ def _aplicar_movimiento_base(
 def _movimiento_manual(contexto, secuencia, velocidades):
     if any(velocidades):
         contexto.version_base += 1
+        if contexto.brazo_moviendo():
+            contexto.parar_viaje("Viaje cancelado por control manual.")
     try:
         contexto.navegacion.movimiento_manual(velocidades)
     except Exception as error:
@@ -563,6 +617,7 @@ async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -
                 "estado": contexto.motor.estado(),
                 "yolo": contexto.tripode.estado() if contexto.tripode else None,
                 "navegacion": _estado_navegacion(contexto),
+                "brazo": contexto.panel_brazo(),
             }
         )
 
@@ -570,7 +625,7 @@ async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -
 async def _vigilar_latido(contexto: ContextoServidor) -> None:
     while True:
         contexto.cambio_plazo.clear()
-        restante = contexto.plazo_latido(contexto.navegacion.estado()["activo"])
+        restante = contexto.plazo_latido(contexto.en_marcha())
         if restante <= 0:
             raise TimeoutError
         # Al vencer se comprueba de nuevo por si hubo latidos o terminó el viaje.
@@ -639,7 +694,9 @@ async def _liberar_cliente_control(contexto: ContextoServidor, cliente_id: str) 
     liberado = False
     async with contexto.bloqueo_cliente:
         if contexto.cliente_activo == cliente_id:
-            contexto.parar_viaje("Viaje cancelado al perder el control de la sesión.")
+            _parar_viaje_seguro(
+                contexto, "Viaje cancelado al perder el control de la sesión."
+            )
             contexto.cliente_activo = None
             liberado = True
     if not liberado:
@@ -813,7 +870,7 @@ def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], A
                 await asyncio.to_thread(contexto.tripode.arrancar)
             yield
         finally:
-            contexto.parar_viaje("Viaje cancelado al cerrar la aplicación.")
+            _parar_viaje_seguro(contexto, "Viaje cancelado al cerrar la aplicación.")
             contexto.cliente_activo = None
             await _cancelar_pausa_guardado(contexto)
             await _cerrar_dispositivos(contexto)
@@ -901,23 +958,11 @@ def _crear_interprete_ia(
 def _construir_rutas_opcionales(contexto: ContextoServidor) -> list[Route]:
     rutas: list[Route] = [
         Route(
-            "/configuracion_panel.js",
-            partial(
-                _servir_script_panel,
-                contexto=contexto,
-                ruta_script=RUTA_CONFIGURACION_JS,
-            ),
+            f"/{ruta_script.name}",
+            partial(_servir_script_panel, contexto=contexto, ruta_script=ruta_script),
             methods=["GET"],
-        ),
-        Route(
-            "/voz_panel.js",
-            partial(
-                _servir_script_panel,
-                contexto=contexto,
-                ruta_script=RUTA_VOZ_JS,
-            ),
-            methods=["GET"],
-        ),
+        )
+        for ruta_script in (RUTA_CONFIGURACION_JS, RUTA_VOZ_JS, RUTA_BRAZO_JS)
     ]
     validador = partial(_validar_peticion_orden, contexto=contexto)
     with suppress(Exception):
@@ -931,7 +976,7 @@ def _construir_rutas_opcionales(contexto: ContextoServidor) -> list[Route]:
             construir_rutas_voz(
                 validador,
                 interpretar_con_ia=_crear_interprete_ia(contexto),
-                en_movimiento=lambda: contexto.navegacion.estado()["activo"],
+                en_movimiento=contexto.en_marcha,
             )
         )
     return rutas
@@ -962,6 +1007,14 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             )
         ),
         _ruta_accion("/api/base/parar", contexto, contexto.parar_viaje),
+        *(
+            _ruta_accion(
+                f"/api/brazo/{orden}",
+                contexto,
+                partial(_ordenar_brazo, contexto, orden),
+            )
+            for orden in ("ensenar", "guardar", "descartar", "soltar")
+        ),
         Route(
             "/api/empezar", partial(_ruta_empezar, contexto=contexto), methods=["POST"]
         ),
@@ -1053,6 +1106,13 @@ def _crear_motor_real(argumentos: argparse.Namespace) -> tuple[Any, type[Any]]:
     return MotorGrabacion(configuracion_motor), FichaEpisodio
 
 
+def _crear_brazo_real(motor: Any) -> Any:
+    # Importación perezosa: arrastra las dependencias del robot, que la demo no tiene.
+    from brazo import Brazo
+
+    return Brazo(motor)
+
+
 # --- API pública ---
 
 
@@ -1111,6 +1171,7 @@ def main(argumentos: list[str] | None = None) -> int:
             abrir_navegador=not opciones.sin_navegador,
             gestionar_motor=True,
             clase_ficha=clase_ficha,
+            crear_brazo=_crear_brazo_real,
         )
         tripode = Tripode(opciones.carpeta_videos, odometria=motor.odometria)
         return arrancar_servidor(motor, configuracion, tripode)

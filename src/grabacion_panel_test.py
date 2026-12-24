@@ -13,6 +13,7 @@ from malla_test import _malla_real
 # --- Constantes ---
 
 RUTA_PANEL_HTML = Path(__file__).resolve().with_name("grabacion_panel.html")
+RUTA_BRAZO_JS = RUTA_PANEL_HTML.with_name("brazo_panel.js")
 TIMEOUT_NODE_SEGUNDOS = 10
 
 PREAMBULO_DOM_JS = """
@@ -91,7 +92,9 @@ for (const id of [
   "yolo-aviso", "yolo-contenedor-luz", "yolo-contenedor-uso",
   "yolo-boton-grabar", "yolo-cronometro", "yolo-imagenes", "yolo-error-accion",
   "yolo-recuento", "yolo-lista-videos",
-  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "estado-viaje", "error-viaje",
+  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "progreso-recogida", "estado-viaje", "error-viaje",
+  "bloque-soltar", "pasos-gesto", "estado-gesto", "segundos-gesto", "mensaje-brazo",
+  "boton-probar-gesto", "boton-ensenar-gesto", "boton-guardar-gesto", "boton-descartar-gesto",
 ]) {
   crearElemento(id);
 }
@@ -1410,6 +1413,207 @@ assert.ok(elementos.capaDesconexion.classList.contains("visible"));
 console.log("JS_OK");
 """
 
+UTILES_BRAZO_JS = """
+const gestoNuevo = { aprendido: false, ensenando: false, moviendo: false, segundos: 0, mensaje: "" };
+const gestoAprendido = { ...gestoNuevo, aprendido: true };
+const gestoEnMarcha = { ...gestoAprendido, moviendo: true };
+const boton = (nombre) => elementosPorId["boton-" + nombre + "-gesto"];
+
+function informar(brazo, { modo = "leader", fase = "listo", navegacion = { activo: false } } = {}) {
+  const estado = { ...estadoBase, fase, brazo: modo };
+  wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado, navegacion, brazo }) });
+}
+
+let focosSoltados = 0;
+function clic(nombre, detail = 1) {
+  const currentTarget = { blur() { focosSoltados += 1; } };
+  boton(nombre).listeners.click({ detail, currentTarget });
+}
+
+async function responder(ok, cuerpo) {
+  resolversFetch.shift().resolve({ ok, json: async () => cuerpo });
+  await vaciarMicrotareas();
+}
+
+const rutas = () => peticiones.splice(0).map((peticion) => peticion.ruta);
+
+enviarSesion({ fase: "listo" });
+cambiarPestana("ordenes");
+"""
+
+ESCENARIO_BRAZO_ESTADOS_JS = """
+const visibles = () => [
+  "pasos-gesto", "segundos-gesto", "boton-probar-gesto", "boton-ensenar-gesto",
+  "boton-guardar-gesto", "boton-descartar-gesto",
+].filter((id) => !elementosPorId[id].hidden).map((id) => id.replace(/^boton-|-gesto$/g, ""));
+const bloque = elementosPorId["bloque-soltar"];
+const estado = elementosPorId["estado-gesto"];
+
+informar(null);
+assert.strictEqual(bloque.hidden, true);
+informar(gestoNuevo);
+assert.strictEqual(bloque.hidden, false);
+assert.deepStrictEqual(visibles(), ["pasos", "ensenar"]);
+assert.strictEqual(boton("ensenar").textContent, "Enseñar");
+informar({ ...gestoNuevo, ensenando: true, segundos: 7.25 });
+assert.deepStrictEqual(visibles(), ["segundos", "guardar", "descartar"]);
+assert.strictEqual(estado.textContent, "Enseñando");
+assert.strictEqual(elementosPorId["segundos-gesto"].textContent, "7,3 s");
+assert.match(elementos.ordenesEstadoBase.textContent, /enseñando/);
+assert.ok(elementos.botonDeposito.disabled);
+informar({ ...gestoAprendido, mensaje: "Gesto guardado." });
+assert.deepStrictEqual(visibles(), ["probar", "ensenar"]);
+assert.strictEqual(boton("ensenar").textContent, "Volver a enseñar");
+assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, "Gesto guardado.");
+assert.ok(!boton("probar").disabled && !elementos.botonDeposito.disabled);
+informar(gestoEnMarcha, { modo: "autonomo" });
+assert.deepStrictEqual(visibles(), []);
+assert.ok(bloque.classList.contains("en-marcha"));
+assert.match(estado.textContent, /se mueve solo/);
+assert.ok(!elementos.botonPararViaje.disabled && elementos.botonDeposito.disabled);
+assert.match(elementos.ordenesEstadoBase.textContent, /^El brazo se está moviendo/);
+informar(gestoAprendido, { navegacion: { activo: true, destino: "G11" } });
+assert.ok(boton("probar").disabled && boton("ensenar").disabled);
+wsControl.onclose({ code: 1006 });
+assert.strictEqual(bloque.hidden, true);
+console.log("JS_OK");
+"""
+
+ESCENARIO_BRAZO_ORDENES_JS = """
+(async () => {
+  informar(gestoNuevo);
+  clic("ensenar");
+  clic("ensenar", 2);
+  // Con el foco puesto en el botón, Espacio lo pulsaría en vez de parar.
+  assert.strictEqual(focosSoltados, 2);
+  assert.strictEqual(peticiones[0].opciones.headers["X-Cliente-Id"], "c1");
+  assert.deepStrictEqual(rutas(), ["/api/brazo/ensenar"]);
+  await responder(false, { error: "Pulsa P antes de enseñar." });
+  assert.strictEqual(elementos.errorViaje.textContent, "Pulsa P antes de enseñar.");
+  assert.strictEqual(elementos.yoloErrorAccion.textContent, "");
+  informar({ ...gestoNuevo, ensenando: true });
+  clic("guardar");
+  await responder(false, {});
+  assert.match(elementos.errorViaje.textContent, /^Orden del brazo/);
+  const motivo = "El gesto no abre la pinza.";
+  clic("guardar");
+  await responder(false, { error: motivo });
+  informar({ ...gestoNuevo, mensaje: motivo });
+  assert.strictEqual(elementos.errorViaje.textContent, motivo);
+  assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, "");
+  clic("descartar");
+  await responder(true, { aceptada: true });
+  assert.strictEqual(elementos.errorViaje.textContent, "");
+  assert.deepStrictEqual(rutas(), ["/api/brazo/guardar", "/api/brazo/guardar", "/api/brazo/descartar"]);
+  informar(gestoAprendido, { fase: "pausado" });
+  clic("probar");
+  assert.deepStrictEqual(rutas(), []);
+  assert.match(elementos.errorViaje.textContent, /pulsa P/);
+  informar(gestoAprendido);
+  clic("probar", 2);
+  assert.deepStrictEqual(rutas(), []);
+  clic("probar");
+  assert.ok(boton("probar").disabled);
+  await responder(true, { aceptada: true });
+  assert.deepStrictEqual(rutas(), ["/api/brazo/soltar"]);
+  assert.ok(elementosPorId["bloque-soltar"].classList.contains("en-marcha"));
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_BRAZO_PARAR_EN_VUELO_JS = """
+(async () => {
+  informar(gestoAprendido);
+  clic("probar");
+  pulsarTecla("Escape");
+  await responder(true, { aceptada: true });
+  assert.deepStrictEqual(rutas(), ["/api/brazo/soltar", "/api/base/parar", "/api/base/parar"]);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_BRAZO_CORTES_JS = """
+informar(gestoEnMarcha, { modo: "autonomo" });
+for (const tecla of ["Escape", "Space", "KeyP", "KeyW"]) {
+  pulsarTecla(tecla);
+  assert.deepStrictEqual(rutas(), ["/api/base/parar"], tecla);
+  listeners["win:keyup"]({ code: tecla });
+}
+elementos.botonPararViaje.listeners.click();
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+botonesBase[0].listeners.pointerdown({ isPrimary: true, button: 0, preventDefault() {} });
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+document.activeElement = { id: "voz-orden-escrita", tagName: "INPUT", blur() {} };
+pulsarTecla("Space");
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+document.activeElement = null;
+document.hidden = true;
+listeners["doc:visibilitychange"]();
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+document.hidden = false;
+listeners["win:pagehide"]();
+assert.strictEqual(peticiones[0].opciones.keepalive, true);
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+cambiarPestana("agarre");
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+console.log("JS_OK");
+"""
+
+ESCENARIO_BRAZO_SOSTENIDO_JS = """
+(async () => {
+  informar(gestoAprendido, { modo: "sostenido" });
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("El leader no manda (P lo recupera)"));
+  assert.match(elementos.faseTitulo.textContent, /El leader no manda/);
+  assert.strictEqual(elementos.textoBotonPausa.textContent, "Activar seguimiento");
+  assert.ok(elementos.avisoPostura.classList.contains("visible"));
+  assert.ok(!elementos.botonDeposito.disabled && !boton("probar").disabled);
+  document.activeElement = elementos.campoCasilla;
+  pulsarTecla("KeyP");
+  document.activeElement = null;
+  pulsarTecla("KeyP", { repeat: true });
+  assert.deepStrictEqual(rutas(), []);
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/activar"]);
+  await responder(false, { error: "Acerca elbow_flex." });
+  assert.strictEqual(elementos.errorViaje.textContent, "Acerca elbow_flex.");
+  const enEspera = { ...gestoAprendido, mensaje: "El brazo espera plegado. Pulsa P." };
+  informar(enEspera, { modo: "sostenido" });
+  assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, enEspera.mensaje);
+  informar(enEspera, { modo: "sostenido", navegacion: { activo: true, destino: "G11" } });
+  assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, "");
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("El leader no manda · "));
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/pausar"]);
+  await responder(true, { aceptada: true });
+  informar(gestoAprendido, { modo: "sostenido", fase: "pausado" });
+  assert.match(elementos.faseTitulo.textContent, /EN PAUSA/);
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/activar"]);
+  await responder(true, { aceptada: true });
+  informar(gestoAprendido);
+  assert.match(elementos.ordenesEstadoBase.textContent, /Seguimiento activo/);
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/pausar"]);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_RECOGIDA_JS = """
+const linea = (recogida) => {
+  informar(null, { navegacion: { activo: Boolean(recogida), destino: "G9", mensaje: "recto", recogida } });
+  return elementosPorId["progreso-recogida"].textContent;
+};
+const paso = { hechas: 1, total: 3, pieza: "2x4 morada", casilla: "G9", fase: "llevando" };
+assert.strictEqual(linea(paso), "Pieza 2 de 3 · 2x4 morada en G9 · llevándola a la caja");
+assert.match(elementos.estadoViaje.textContent, /recto/);
+assert.strictEqual(linea({ ...paso, total: null, fase: "yendo" }), "Pieza 2 · 2x4 morada en G9 · yendo hacia ella");
+assert.strictEqual(linea({ ...paso, fase: "cogiendo" }), "Pieza 2 de 3 · 2x4 morada en G9 · delante de ella");
+assert.strictEqual(linea({ ...paso, hechas: 3, fase: "soltando" }), "Pieza 3 de 3 · 2x4 morada en G9 · soltándola en la caja");
+assert.strictEqual(linea({ ...paso, pieza: null, casilla: null, fase: "yendo" }), "Pieza 2 de 3 · buscándola");
+assert.strictEqual(linea(null), "");
+console.log("JS_OK");
+"""
+
 
 # --- Internas ---
 
@@ -1453,7 +1657,9 @@ def _extraer_script_panel() -> str:
 
 
 def _ejecutar_prueba_js(caso_js: str) -> subprocess.CompletedProcess[str]:
-    codigo_panel = _extraer_script_panel()
+    montaje = "\nwindow.montarBrazo = montarBrazo;\n"
+    codigo_brazo = RUTA_BRAZO_JS.read_text(encoding="utf-8") + montaje
+    codigo_panel = codigo_brazo + _extraer_script_panel()
     guion = PREAMBULO_DOM_JS.replace("__CODIGO_PANEL__", codigo_panel) + "\n" + caso_js
     return subprocess.run(
         ["node"],
@@ -1799,6 +2005,24 @@ class GrabacionPanelFichasTest(unittest.TestCase):
         console.log("JS_OK");
         """
         self._assert_js_ok(escenario)
+
+    def test_brazo_ensena_lo_que_toca_en_cada_estado(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_ESTADOS_JS)
+
+    def test_brazo_ordenes_errores_y_doble_clic(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_ORDENES_JS)
+
+    def test_parar_antes_de_que_se_acepte_el_gesto(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_PARAR_EN_VUELO_JS)
+
+    def test_todo_lo_que_para_la_base_corta_el_gesto(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_CORTES_JS)
+
+    def test_brazo_sostenido_dice_que_p_recupera_el_leader(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_SOSTENIDO_JS)
+
+    def test_progreso_de_recoger(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_RECOGIDA_JS)
 
 
 # --- Entrada ---
