@@ -137,11 +137,11 @@ class _Viaje:
         assert self.marcha == self.mundo.paso.marcha
         if self.mundo.perdido:
             raise FinViaje("Se perdió el robot.")
-        if ahora < self.llegada:
-            return self.marcha, 0, 0
+        if ahora >= self.llegada:
+            raise Completado("Llegada.")
         if self.casilla == "K6" and not self.gira:
             self.mundo.robot = self.mundo.caja
-        raise Completado("Llegada.")
+        return self.marcha, 0, 0
 
 
 class _Mundo:
@@ -704,14 +704,31 @@ def test_dice_cuantos_gestos_han_faltado():
     assert "ha faltado el gesto 1 de 3 veces. No sé soltar." in mundo.terminar()
 
 
-def test_si_mueven_el_robot_ante_la_caja_vuelve_antes_de_soltar():
+@pytest.mark.parametrize(
+    "movido",
+    [ROBOT, replace(CAJA, x=CAJA.x - 4), replace(CAJA, angulo=CAJA.angulo + 180)],
+)
+def test_si_mueven_el_robot_ante_la_caja_vuelve_antes_de_soltar(movido):
     mundo = _Mundo((CERCA,)).iniciar()
     mundo.hasta(lambda: mundo.paso.progreso["fase"] == "soltando")
     assert mundo.brazo.ordenes == ["coger"]
-    mundo.robot = ROBOT
+    mundo.robot = movido
     mundo.hasta(lambda: "soltar" in mundo.brazo.ordenes)
     assert mundo.robot == CAJA
     assert mundo.viajes.count(DEPOSITO) == 2
+
+
+def test_si_no_dejan_de_moverlo_ante_la_caja_se_rinde():
+    mundo = _Mundo((CERCA,)).iniciar()
+
+    def _empujar():
+        if mundo.paso.progreso["fase"] == "soltando":
+            mundo.robot = ROBOT
+
+    with pytest.raises(FinViaje, match="Algo me mueve"):
+        mundo.hasta(_empujar)
+    assert mundo.brazo.ordenes == ["coger"]
+    assert mundo.viajes.count(DEPOSITO) == 3
 
 
 def test_sin_agarre_da_igual_como_este_la_pinza():

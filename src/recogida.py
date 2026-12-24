@@ -12,6 +12,7 @@ from viaje import (
     EDAD_MAXIMA_S,
     PARADA,
     RADIO_LLEGADA_CM,
+    TOLERANCIA_LLEGADA_GRADOS,
     Completado,
     FinViaje,
     RobotSinSituar,
@@ -28,7 +29,7 @@ PLAZO_DATOS_S = 2 * MEMORIA_S
 MAXIMO_INTENTOS = 2
 # Una lectura suelta de la pinza no basta para dar la pieza por perdida.
 PLAZO_SIN_PIEZA_S = 0.5
-SEPARACION_SOLTAR_CM = 2 * RADIO_LLEGADA_CM
+MAXIMO_REGRESOS = 2
 SIN_SITUAR = "No puedo situar al robot o a la caja."
 SIN_ENSENAR = "Todavía no me has enseñado a soltar la pieza."
 
@@ -70,6 +71,12 @@ def _valida(lectura, ahora):
     )
 
 
+def _se_ha_movido(robot, antes):
+    giro = abs(math.remainder(robot.angulo - antes.angulo, 360))
+    distancia = math.hypot(robot.x - antes.x, robot.y - antes.y)
+    return distancia > RADIO_LLEGADA_CM or giro > TOLERANCIA_LLEGADA_GRADOS
+
+
 def _color(color, plural=False):
     femenino = color[:-1] + "a" if color.endswith("o") else color
     if not plural or not femenino:
@@ -99,6 +106,8 @@ class Recogida:
         self._visitadas = []
         self._suelo = seleccion_piezas.MemoriaSuelo()
         self._gestos_fallidos = []
+        self._regresos = 0
+        self._ante_caja = None
         self._sin_pieza_desde = None
         self._cancelada = False
         self._viaje = None
@@ -321,14 +330,21 @@ class Recogida:
         if self._fase == _Fase.IR:
             self._cambiar(_Fase.CONFIRMAR, ahora)
         elif self._fase == _Fase.LLEVAR:
+            self._ante_caja = lectura.robot
             self._cambiar(_Fase.EN_CAJA, ahora)
         return PARADA
 
+    def _volver_a_caja(self, lectura, ahora):
+        if self._regresos == MAXIMO_REGRESOS:
+            raise FinViaje("Algo me mueve cuando voy a soltar la pieza en la caja.")
+        self._regresos += 1
+        self._llevar(lectura, ahora)
+
     def _soltar(self, lectura, ahora):
-        robot, caja = lectura.robot, lectura.caja
-        if math.hypot(robot.x - caja.x, robot.y - caja.y) > SEPARACION_SOLTAR_CM:
-            self._llevar(lectura, ahora)
+        if _se_ha_movido(lectura.robot, self._ante_caja):
+            self._volver_a_caja(lectura, ahora)
             return
+        self._regresos = 0
         try:
             self._brazo.soltar()
         except Exception as error:
