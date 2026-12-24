@@ -11,6 +11,7 @@ from tripode import DESPLAZAMIENTO_CAJA_MAXIMO_CM, LECTURAS_ALERTA_CAJA
 from viaje import (
     EDAD_MAXIMA_S,
     PARADA,
+    RADIO_LLEGADA_CM,
     Completado,
     FinViaje,
     RobotSinSituar,
@@ -27,6 +28,7 @@ PLAZO_DATOS_S = 2 * MEMORIA_S
 MAXIMO_INTENTOS = 2
 # Una lectura suelta de la pinza no basta para dar la pieza por perdida.
 PLAZO_SIN_PIEZA_S = 0.5
+SEPARACION_SOLTAR_CM = 2 * RADIO_LLEGADA_CM
 SIN_SITUAR = "No puedo situar al robot o a la caja."
 SIN_ENSENAR = "Todavía no me has enseñado a soltar la pieza."
 
@@ -96,7 +98,7 @@ class Recogida:
         self._fallidas = []
         self._visitadas = []
         self._suelo = seleccion_piezas.MemoriaSuelo()
-        self._sin_soltar = None
+        self._gestos_fallidos = []
         self._sin_pieza_desde = None
         self._cancelada = False
         self._viaje = None
@@ -154,12 +156,18 @@ class Recogida:
         if self._sin_agarre:
             pronombre = "las" if plural else "la"
             texto = f"He pasado por {cantidad}. Todavía no sé agarrar{pronombre}."
-            if self._sin_soltar:
-                texto += f" En la caja no he hecho el gesto. {self._sin_soltar}"
-            return texto
+            return texto + self._resumen_gestos()
         if self._depositar:
             return f"He dejado {cantidad} en la caja."
         return f"He cogido {cantidad}."
+
+    def _resumen_gestos(self):
+        if not self._gestos_fallidos:
+            return ""
+        fallos, motivo = len(self._gestos_fallidos), self._gestos_fallidos[-1]
+        if fallos == self._hechas:
+            return f" En la caja no he hecho el gesto. {motivo}"
+        return f" En la caja me ha faltado el gesto {fallos} de {self._hechas} veces. {motivo}"
 
     def _resumen(self, agotadas=False):
         if agotadas and not (self._hechas or self._fallidas):
@@ -316,14 +324,18 @@ class Recogida:
             self._cambiar(_Fase.EN_CAJA, ahora)
         return PARADA
 
-    def _soltar(self, ahora):
+    def _soltar(self, lectura, ahora):
+        robot, caja = lectura.robot, lectura.caja
+        if math.hypot(robot.x - caja.x, robot.y - caja.y) > SEPARACION_SOLTAR_CM:
+            self._llevar(lectura, ahora)
+            return
         try:
             self._brazo.soltar()
         except Exception as error:
             if not self._sin_agarre:
                 raise FinViaje(f"No he podido soltar la pieza. {error}") from error
             # Con la pinza vacía el gesto es una prueba: no vale cortar el recorrido.
-            self._sin_soltar = str(error)
+            self._gestos_fallidos.append(str(error))
             self._cerrar_pieza(True, ahora)
             return
         self._cambiar(_Fase.SOLTAR, ahora)
@@ -408,7 +420,7 @@ class Recogida:
             case _Fase.GIRAR if self._sin_pieza_desde is None:
                 self._llevar(lectura, ahora)
             case _Fase.EN_CAJA if self._sin_pieza_desde is None:
-                self._soltar(ahora)
+                self._soltar(lectura, ahora)
             case _Fase.SOLTAR if estado.fase == "hecho":
                 self._tras_soltar(estado, ahora)
             case _Fase.COGER | _Fase.SOLTAR:

@@ -696,6 +696,24 @@ def test_sin_agarre_ni_gesto_hace_el_recorrido_y_lo_dice():
     assert not mundo.brazo.cancelado
 
 
+def test_dice_cuantos_gestos_han_faltado():
+    mundo = _Mundo()
+    mundo.brazo.entrenado = mundo.brazo.aprendido = False
+    mundo.iniciar().hasta(lambda: mundo.viajes.count(DEPOSITO) == 2)
+    mundo.brazo.aprendido = True
+    assert "ha faltado el gesto 1 de 3 veces. No sé soltar." in mundo.terminar()
+
+
+def test_si_mueven_el_robot_ante_la_caja_vuelve_antes_de_soltar():
+    mundo = _Mundo((CERCA,)).iniciar()
+    mundo.hasta(lambda: mundo.paso.progreso["fase"] == "soltando")
+    assert mundo.brazo.ordenes == ["coger"]
+    mundo.robot = ROBOT
+    mundo.hasta(lambda: "soltar" in mundo.brazo.ordenes)
+    assert mundo.robot == CAJA
+    assert mundo.viajes.count(DEPOSITO) == 2
+
+
 def test_sin_agarre_da_igual_como_este_la_pinza():
     mundo = _Mundo((CERCA,))
     mundo.brazo.entrenado = False

@@ -385,7 +385,9 @@ class _Ruta:
         inicio = self.inicio
         for tramo in tramos:
             separacion, se_aleja = separacion_al_tramo(inicio, tramo.centro, pieza)
-            if separacion < SEPARACION_SIN_PISAR_CM and not se_aleja:
+            # De la caja solo se sale por un sitio, haya o no piezas delante.
+            evitable = tramo.nombre != SALIDA
+            if evitable and separacion < SEPARACION_SIN_PISAR_CM and not se_aleja:
                 return True
             inicio = tramo.centro
         return False
