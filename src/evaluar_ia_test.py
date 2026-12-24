@@ -300,3 +300,39 @@ def test_corpus_incluye_las_frases_que_fallaron_con_contexto_completo() -> None:
         for clave in ("velocidad_cm_s", "inicio", "ultimo_mensaje", "malla", "piezas"):
             assert clave in contexto
         assert corpus[frase]["pasos"][0]["accion"] == "acercarse"
+
+
+def test_corpus_cubre_recoger_y_depositar_sin_rechazos_viejos() -> None:
+    corpus = cargar_corpus(RUTA_CORPUS_DEFECTO)
+    por_frase = {caso["frase"]: caso for caso in corpus}
+    assert por_frase["recoge y deposita una por una las piezas moradas"]["pasos"] == [
+        {
+            "accion": "recoger",
+            "cuantas": "todas",
+            "depositar": True,
+            "cual": "cercana",
+            "color": "morado",
+        }
+    ]
+    assert not any(caso.get("categoria") == "manipular" for caso in corpus)
+    pasos_recoger = [
+        paso for caso in corpus for paso in caso["pasos"] if paso["accion"] == "recoger"
+    ]
+    assert any(paso["cuantas"] == 1 and paso["depositar"] for paso in pasos_recoger)
+    assert any(paso["cuantas"] == 1 and not paso["depositar"] for paso in pasos_recoger)
+    assert any(
+        isinstance(paso["cuantas"], int) and paso["cuantas"] > 1
+        for paso in pasos_recoger
+    )
+    assert any(paso["cuantas"] == "todas" for paso in pasos_recoger)
+    assert any(
+        paso["accion"] == "depositar" for caso in corpus for paso in caso["pasos"]
+    )
+    assert any(
+        len(caso["pasos"]) > 1
+        and any(paso["accion"] == "recoger" for paso in caso["pasos"])
+        for caso in corpus
+    )
+    assert por_frase["recoge todas menos las verdes"]["accion"] == "ninguna"
+    assert por_frase["¿sabes recoger?"]["contexto"]["puede_agarrar"] is False
+    assert por_frase["¿ya sabes agarrar piezas?"]["contexto"]["puede_agarrar"] is True

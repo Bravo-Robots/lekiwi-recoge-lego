@@ -94,6 +94,7 @@ def describir_situacion(tripode, navegacion):
         "velocidad_cm_s": estado["velocidad_maxima_cm_s"],
         "ultimo_plan": memoria["ultimo_plan"],
         "ultimo_mensaje": estado["mensaje"],
+        "puede_agarrar": bool(estado.get("puede_agarrar", False)),
     }
     # Un fallo de la cámara no debe impedir las órdenes que no la necesitan.
     with suppress(Exception):

@@ -34,6 +34,11 @@ TAMANOS_PIEZA = tuple(PIEZAS_EXISTENTES)
 COLORES_PIEZA = ("azul", "amarillo", "naranja", "verde", "morado", "blanco")
 CUAL_POR_DEFECTO = "cercana"
 CUALES_PIEZA = (CUAL_POR_DEFECTO, "lejana")
+CUANTAS_MINIMO = 1
+CUANTAS_MAXIMO = 20
+CUANTAS_TODAS = "todas"
+CUANTAS_POR_DEFECTO = 1
+DEPOSITAR_POR_DEFECTO = True
 
 # Grados en sentido antihorario desde la derecha de la pantalla o desde el frente del robot.
 LADOS_PANTALLA = {
@@ -58,6 +63,8 @@ ACCIONES_PLAN = frozenset(
     {
         "ir",
         "acercarse",
+        "recoger",
+        "depositar",
         "girar",
         "orientar",
         "mirar",
@@ -74,6 +81,7 @@ CLAVES_GIRAR = frozenset({"accion", "grados"})
 CLAVES_ORIENTAR = frozenset({"accion", "rumbo", "hacia"})
 CLAVES_PIEZA = frozenset({"cual", "color", "tamano", "respecto", "lado"})
 CLAVES_ACERCARSE = CLAVES_PIEZA | {"accion"}
+CLAVES_RECOGER = CLAVES_PIEZA | {"accion", "cuantas", "depositar"}
 CLAVES_MIRAR = CLAVES_PIEZA | {"accion", "casilla"}
 CLAVES_MOVER = frozenset({"accion", "hacia", "cm"})
 CLAVES_VELOCIDAD = frozenset({"accion", "cm_s"})
@@ -207,6 +215,35 @@ def _validar_campos_pieza(paso: dict[str, Any]) -> dict[str, Any]:
     return campos
 
 
+def _validar_cuantas(valor: Any) -> int | str:
+    if valor == CUANTAS_TODAS:
+        return CUANTAS_TODAS
+    if _es_entero_estricto(valor) and CUANTAS_MINIMO <= valor <= CUANTAS_MAXIMO:
+        return valor
+    raise ValueError(
+        f"El campo cuantas debe ser un entero entre {CUANTAS_MINIMO} y {CUANTAS_MAXIMO} o {CUANTAS_TODAS!r}."
+    )
+
+
+def _validar_paso_recoger(paso: dict[str, Any]) -> dict[str, Any]:
+    """Con cuantas>1 elige esas N extremas; con «todas», cual/respecto fijan orden y lado filtra ese lado."""
+    _exigir_claves(paso, CLAVES_RECOGER)
+    cuantas = _validar_cuantas(paso.get("cuantas", CUANTAS_POR_DEFECTO))
+    depositar = paso.get("depositar", DEPOSITAR_POR_DEFECTO)
+    if not isinstance(depositar, bool):
+        raise ValueError("El campo depositar debe ser un booleano.")  # noqa: TRY004
+    if cuantas != CUANTAS_POR_DEFECTO and not depositar:
+        raise ValueError(
+            "Solo puedo llevar una pieza en la pinza: si son varias, tengo que dejarlas en la caja."
+        )
+    return {
+        "accion": "recoger",
+        "cuantas": cuantas,
+        "depositar": depositar,
+        **_validar_campos_pieza(paso),
+    }
+
+
 def _validar_paso_mirar(paso: dict[str, Any]) -> dict[str, Any]:
     _exigir_claves(paso, CLAVES_MIRAR)
     if "casilla" not in paso:
@@ -246,6 +283,8 @@ def _validar_paso(paso: Any) -> dict[str, Any]:
     if accion == "acercarse":
         _exigir_claves(paso, CLAVES_ACERCARSE)
         return {"accion": "acercarse", **_validar_campos_pieza(paso)}
+    if accion == "recoger":
+        return _validar_paso_recoger(paso)
     if accion == "mover":
         return _validar_paso_mover(paso)
     if accion == "velocidad":
@@ -295,17 +334,52 @@ def _destino_texto(casilla: str) -> str:
     return "al Depósito" if casilla == DEPOSITO_DESTINO else f"a {casilla}"
 
 
+def _color_femenino(color: str, plural: bool = False) -> str:
+    if not color:
+        return ""
+    singular = f"{color[:-1]}a" if color.endswith("o") else color
+    if not plural:
+        return singular
+    return f"{singular}es" if singular.endswith("l") else f"{singular}s"
+
+
+def _criterio_lado(lado: str) -> str:
+    return f"de {_lado_texto(lado).removeprefix('a ')}"
+
+
 def _descripcion_pieza(paso: dict[str, Any]) -> str:
-    color = paso.get("color", "")
-    color_femenino = f"{color[:-1]}a" if color.endswith("o") else color
-    if "lado" in paso:
-        criterio = f"de {_lado_texto(paso['lado']).removeprefix('a ')}"
-    else:
-        criterio = f"más {paso['cual']}"
-    partes = ["pieza", paso.get("tamano", ""), color_femenino, criterio]
+    color = _color_femenino(paso.get("color", ""))
+    criterio = _criterio_lado(paso["lado"]) if "lado" in paso else f"más {paso['cual']}"
+    partes = ["pieza", paso.get("tamano", ""), color, criterio]
     if "respecto" in paso:
         partes.append(_destino_texto(paso["respecto"]))
     return " ".join(parte for parte in partes if parte)
+
+
+def _descripcion_piezas_varias(paso: dict[str, Any]) -> str:
+    color = _color_femenino(paso.get("color", ""), plural=True)
+    partes = ["piezas", paso.get("tamano", ""), color]
+    if "lado" in paso:
+        partes.append(_criterio_lado(paso["lado"]))
+    elif paso["cuantas"] != CUANTAS_TODAS:
+        partes.append(f"más {paso['cual']}s")
+        if "respecto" in paso:
+            partes.append(_destino_texto(paso["respecto"]))
+    elif paso["cual"] != CUAL_POR_DEFECTO or "respecto" in paso:
+        partes.append(f"empezando por la más {paso['cual']}")
+        if "respecto" in paso:
+            partes.append(_destino_texto(paso["respecto"]))
+    return " ".join(parte for parte in partes if parte)
+
+
+def _resumen_recoger(paso: dict[str, Any]) -> str:
+    cuantas = paso["cuantas"]
+    if cuantas == CUANTAS_POR_DEFECTO:
+        base = f"Recoger la {_descripcion_pieza(paso)}"
+        return f"{base} y dejarla en la caja" if paso["depositar"] else base
+    prefijo = "todas las" if cuantas == CUANTAS_TODAS else f"las {cuantas}"
+    piezas = _descripcion_piezas_varias(paso)
+    return f"Recoger {prefijo} {piezas} y dejarlas en la caja, una a una"
 
 
 def _resumen_paso(paso: dict[str, Any]) -> str:
@@ -313,6 +387,10 @@ def _resumen_paso(paso: dict[str, Any]) -> str:
     if accion == "acercarse":
         descripcion = _descripcion_pieza(paso)
         return descripcion[0].upper() + descripcion[1:]
+    if accion == "recoger":
+        return _resumen_recoger(paso)
+    if accion == "depositar":
+        return "Dejar la pieza en la caja"
     if accion == "mirar" and "casilla" not in paso:
         return f"Mirar a la {_descripcion_pieza(paso)}"
     if accion == "ir":
