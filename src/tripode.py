@@ -9,7 +9,7 @@ import tempfile
 import threading
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -19,7 +19,7 @@ import cv2
 import malla
 import malla_vista
 from detector_piezas import DetectorPiezas
-from odometria import Odometria
+from odometria import Odometria, Seguimiento
 from piezas_malla import MemoriaPiezas, PiezaSituada
 
 # --- Constantes ---
@@ -68,8 +68,7 @@ class LecturaNavegacion:
     caja_recordada: bool = False
     version_malla: str | None = None
     piezas_nuevas: tuple[PiezaSituada, ...] | None = None
-    robot_estimado: bool = False
-    recolocaciones: int = 0
+    seguimiento: Seguimiento = field(default_factory=Seguimiento)
 
 
 @dataclass
@@ -607,12 +606,8 @@ class Tripode:
         vista = posturas.get(malla.ID_ROBOT)
         if vista is escena.robot_estimado:
             vista = None
-        robot, estimado = self._odometria.elegir(vista, instante, escena.calculada)
-        return {
-            "robot": robot,
-            "robot_estimado": estimado,
-            "recolocaciones": self._odometria.recolocaciones,
-        }
+        robot, seguimiento = self._odometria.elegir(vista, instante, escena.calculada)
+        return {"robot": robot, "seguimiento": seguimiento}
 
     def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)

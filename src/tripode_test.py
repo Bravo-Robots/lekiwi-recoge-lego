@@ -261,11 +261,11 @@ def test_con_el_aruco_tapado_sigue_por_las_ruedas(camara, monkeypatch):
 
     velocidades["x.vel"] = 0.0
     visto = capturar(4)
-    assert not visto.robot_estimado
+    assert not visto.seguimiento.estimado
     velocidades["x.vel"] = 0.1
     del vistos[malla.ID_ROBOT]
     tapado = capturar(10)
-    assert tapado.robot_estimado
+    assert tapado.seguimiento.estimado
     recorrido = math.dist(
         (visto.robot.x, visto.robot.y), (tapado.robot.x, tapado.robot.y)
     )

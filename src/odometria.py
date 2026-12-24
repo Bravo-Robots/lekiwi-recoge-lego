@@ -11,13 +11,20 @@ from malla import Malla, Postura
 
 VUELTA_GRADOS = 360
 CM_POR_METRO = 100
+EJES = ("x.vel", "y.vel", "theta.vel")
 MEMORIA_S = 2
 # Sin datos de las ruedas durante más tiempo no se sabe qué ha hecho la base.
 HUECO_MAXIMO_S = 0.5
 
-# Camino total sin ver el ArUco, no distancia en línea recta: ir y volver también desvía.
-RECORRIDO_A_CIEGAS_CM = 100
-GIRO_A_CIEGAS_GRADOS = 360
+# Sin ver el ArUco se sigue mientras el error posible no pase de aquí.
+ERROR_MAXIMO_CM = 20
+ERROR_MAXIMO_GRADOS = 40
+DUDA_AVANCE = 0.05
+DUDA_RUMBO_GRADOS = 3
+# Parte del giro que puede fallar: baja según se compara con la cámara.
+DUDA_GIRO = 0.3
+DUDA_GIRO_MINIMA = 0.05
+GIRO_PARA_FIARSE_GRADOS = 45
 # El camino se mide a pasos, para que no lo alargue el temblor de las ruedas paradas.
 PASO_CAMINO_CM = 2
 PASO_CAMINO_GRADOS = 5
@@ -65,7 +72,29 @@ class _Vista:
     marca: _Marca
 
 
+@dataclass(frozen=True)
+class Seguimiento:
+    """Cómo se sabe dónde está el robot."""
+
+    estimado: bool = False
+    # Lo que puede fallar la posición contada con las ruedas.
+    error_cm: float = 0.0
+    # Veces que la cámara ha corregido esa cuenta.
+    correcciones: int = 0
+    # Veces que ha aparecido donde no pudo llegar rodando.
+    recolocaciones: int = 0
+
+
 # --- Internas ---
+
+
+def _velocidades(observacion):
+    """None si falta algo: una excepción aquí pararía el bucle del motor."""
+    try:
+        valores = [float(observacion[eje]) for eje in EJES]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return valores if all(map(math.isfinite, valores)) else None
 
 
 def _llevar(vista, marca):
@@ -123,16 +152,22 @@ class Odometria:
         self._aprendizaje = None
         self._giro_camara = self._giro_ruedas = GIRO_APRENDIZAJE_GRADOS
         self._ultimo_tramo = None
-        # Veces que ha aparecido donde no pudo llegar rodando.
-        self.recolocaciones = 0
+        self._estimando = False
+        self._correcciones = self._recolocaciones = 0
         self._empezar_camino(_Marca(0.0))
 
     def _escala(self):
         return self._giro_camara / self._giro_ruedas
 
+    def _duda_giro(self):
+        comparado = self._giro_ruedas - GIRO_APRENDIZAJE_GRADOS
+        confianza = GIRO_PARA_FIARSE_GRADOS / (GIRO_PARA_FIARSE_GRADOS + comparado)
+        return max(DUDA_GIRO_MINIMA, DUDA_GIRO * confianza)
+
     def _empezar_camino(self, marca):
         self._hito = marca
         self._recorrido = self._girado = 0.0
+        self._error_cm, self._error_grados = 0.0, DUDA_RUMBO_GRADOS
 
     def _medir_camino(self, marca):
         recorrido = _distancia(self._hito, marca)
@@ -140,6 +175,9 @@ class Odometria:
         if recorrido >= PASO_CAMINO_CM or girado >= PASO_CAMINO_GRADOS:
             self._recorrido += recorrido
             self._girado += girado
+            self._error_grados += girado * self._duda_giro()
+            desvio = DUDA_AVANCE + math.radians(self._error_grados)
+            self._error_cm += recorrido * desvio
             self._hito = marca
 
     def _reiniciar(self, instante):
@@ -147,6 +185,7 @@ class Odometria:
         self._empezar_camino(self._marcas[0])
         self._ultima = self._candidata = self._aprendizaje = None
         self._confirmaciones = 0
+        self._estimando = False
 
     def _avanzar(self, velocidades, instante):
         anterior = self._marcas[-1]
@@ -217,13 +256,16 @@ class Odometria:
     def _aceptar(self, vista):
         anterior, seguida = self._ultima, _coinciden(self._ultima, vista)
         if anterior is not None and anterior.calculada is vista.calculada:
+            self._correcciones += self._estimando
             if not self._pudo_llegar(vista):
-                self.recolocaciones += 1
+                self._recolocaciones += 1
+                self._aprendizaje = None
             elif vista.marca.instante - anterior.marca.instante > AUSENCIA_S:
                 self._anotar_tramo(vista)
             elif seguida:
                 vista = _suavizar(anterior, vista)
         self._ultima = vista
+        self._estimando = False
         self._empezar_camino(vista.marca)
         self._candidata, self._confirmaciones = None, 0
         self._aprender(vista)
@@ -233,15 +275,12 @@ class Odometria:
 
     def anotar(self, observacion, instante):
         """Una vez por observación nueva: `x.vel` e `y.vel` en m/s y `theta.vel` en °/s."""
-        velocidades = [
-            float(observacion.get(eje, math.nan))
-            for eje in ("x.vel", "y.vel", "theta.vel")
-        ]
+        velocidades = _velocidades(observacion)
         with self._cerrojo:
             seguido = (
                 self._marcas and instante - self._marcas[-1].instante <= HUECO_MAXIMO_S
             )
-            if not seguido or not all(map(math.isfinite, velocidades)):
+            if not seguido or velocidades is None:
                 self._reiniciar(instante)
                 return
             self._marcas.append(self._avanzar(velocidades, instante))
@@ -272,22 +311,29 @@ class Odometria:
             if ultima is None or marca is None or ultima.calculada is not calculada:
                 return None
             if (
-                self._recorrido > RECORRIDO_A_CIEGAS_CM
-                or self._girado > GIRO_A_CIEGAS_GRADOS
+                self._error_cm > ERROR_MAXIMO_CM
+                or self._error_grados > ERROR_MAXIMO_GRADOS
             ):
                 return None
             return _llevar(ultima, marca)
 
     def elegir(self, vista, instante, calculada):
-        """La postura que conviene usar y si la han dado las ruedas.
+        """La postura que conviene usar y su `Seguimiento`.
 
         Una lectura suelta que no cuadra con las ruedas es un error del ArUco.
         """
         estimada = self.estimar(instante, calculada)
         situada = vista is not None and self.situar(vista, instante, calculada)
-        if situada or estimada is None:
-            return vista, False
-        return estimada, True
+        estimado = estimada is not None and not situada
+        with self._cerrojo:
+            self._estimando = self._estimando or estimado
+            seguimiento = Seguimiento(
+                estimado,
+                self._error_cm if estimado else 0.0,
+                self._correcciones,
+                self._recolocaciones,
+            )
+        return estimada if estimado else vista, seguimiento
 
     def resumen(self):
         """Para el registro de órdenes: así se ajusta con lo que pasa de verdad."""

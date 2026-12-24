@@ -15,7 +15,7 @@ import navegacion
 from malla import Postura
 from malla_test import _malla_real
 from navegacion import PARADA, Navegacion, ViajeRechazado, calcular_orden
-from odometria import Odometria
+from odometria import Odometria, Seguimiento
 from piezas_malla import PiezaSituada
 from tripode import LecturaNavegacion, _MemoriaCaja
 
@@ -102,6 +102,7 @@ class Simulador:
         self.vistas = ()
         self.fase = "listo"
         self.traccion = 1.0
+        self.traccion_giro = 1.0
         self.deriva = 0.0
         self.deriva_angular_por_cm = 0.0
         self.orden = PARADA
@@ -140,15 +141,10 @@ class Simulador:
         """Como el trípode: si no se ve el ArUco, cuentan las ruedas."""
         if self.ruedas is None:
             return lectura
-        robot, estimado = self.ruedas.elegir(
+        robot, seguimiento = self.ruedas.elegir(
             lectura.robot, lectura.instante, lectura.calculada
         )
-        return replace(
-            lectura,
-            robot=robot,
-            robot_estimado=estimado,
-            recolocaciones=self.ruedas.recolocaciones,
-        )
+        return replace(lectura, robot=robot, seguimiento=seguimiento)
 
     def _medir(self, postura, error_rumbo=0):
         ruido = self.azar.uniform
@@ -194,7 +190,7 @@ class Simulador:
             self.robot.x + factor * hacia_x,
             self.robot.y + factor * hacia_y,
             self.robot.angulo
-            + giro * GIRO_GRADOS_S / PASOS_POR_SEGUNDO
+            + giro * GIRO_GRADOS_S * self.traccion_giro / PASOS_POR_SEGUNDO
             + self.deriva_angular_por_cm * recorrido,
         )
 
@@ -1661,7 +1657,7 @@ def test_termina_el_giro_con_el_aruco_tapado(escala, velocidad, inicio, grados):
     simulador.control.fijar_velocidad(velocidad)
     simulador.control.girar(grados)
     assert simulador.terminar() == GIRO_COMPLETADO
-    assert simulador.lectura.robot_estimado
+    assert simulador.lectura.seguimiento.estimado
     assert _error_rumbo(simulador, inicio + grados) < 10
 
 
@@ -1673,7 +1669,7 @@ def test_al_volver_a_ver_el_aruco_corrige_el_giro(escala, velocidad, inicio, gra
     simulador.control.fijar_velocidad(velocidad)
     simulador.control.girar(grados)
     assert simulador.terminar() == GIRO_COMPLETADO
-    assert not simulador.lectura.robot_estimado
+    assert not simulador.lectura.seguimiento.estimado
     assert (
         _error_rumbo(simulador, inicio + grados)
         <= navegacion.TOLERANCIA_GIRO_GRADOS + 2
@@ -1683,13 +1679,13 @@ def test_al_volver_a_ver_el_aruco_corrige_el_giro(escala, velocidad, inicio, gra
 def test_sigue_obedeciendo_despues_con_el_aruco_tapado():
     simulador = _con_ruedas(Postura(65, 65, 0), escala=1.15)
     simulador.control.girar(GIRO_DERECHA)
-    simulador.avanzar(6)
+    simulador.avanzar(8)
     assert navegacion.A_CIEGAS in simulador.control.estado()["mensaje"]
     simulador.terminar()
     _ejecutar(simulador, {"accion": "mover", "hacia": "arriba", "cm": 30})
     assert _distancia_real(simulador, (65, 95)) < navegacion.RADIO_LLEGADA_CM + 5
     _ejecutar(simulador, {"accion": "ir", "casilla": "D10", "rumbo": 90})
-    assert not simulador.lectura.robot_estimado
+    assert not simulador.lectura.seguimiento.estimado
     _comprobar_postura(simulador, (35, 95), 90)
 
 
@@ -1710,7 +1706,7 @@ def test_si_lo_mueven_a_mano_se_cancela_se_vea_o_no(rumbo, empujon):
     simulador.terminar()
     simulador.control.ejecutar([{"accion": "ir", "casilla": "G11", "rumbo": 0}])
     simulador.avanzar(1)
-    assert simulador.lectura.robot_estimado == bool(rumbo)
+    assert simulador.lectura.seguimiento.estimado == bool(rumbo)
     robot = simulador.robot
     simulador.robot = Postura(
         robot.x + empujon.x, robot.y, robot.angulo + empujon.angulo
@@ -1732,10 +1728,96 @@ def test_una_lectura_mala_suelta_no_cambia_el_viaje(salto):
     _comprobar_postura(simulador, CENTRO, 90)
 
 
+def _parpadear(simulador):
+    """Se ve una imagen de cada diez, mire donde mire."""
+    ciclo = 10 * PASOS_POR_IMAGEN
+    simulador._tapado = lambda: simulador.paso % ciclo >= PASOS_POR_IMAGEN
+
+
+@pytest.mark.parametrize(
+    "paso, traccion",
+    [
+        ({"accion": "ir", "casilla": "G11"}, {"traccion": 0}),
+        ({"accion": "ir", "casilla": "G11"}, {"traccion": -0.3}),
+        ({"accion": "ir", "casilla": "G7", "rumbo": 180}, {"traccion_giro": 0}),
+        ({"accion": "girar", "grados": 120}, {"traccion_giro": 0}),
+        ({"accion": "girar", "grados": 120}, {"traccion_giro": -1}),
+    ],
+)
+def test_si_las_ruedas_patinan_se_cancela_aunque_parpadee(paso, traccion):
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    simulador.control.ejecutar([paso])
+    simulador.avanzar(1)
+    _parpadear(simulador)
+    for nombre, valor in traccion.items():
+        setattr(simulador, nombre, valor)
+    inicio = simulador.reloj()
+    assert "cancelado" in simulador.terminar()
+    assert simulador.reloj() - inicio < 2 * navegacion.PLAZO_PROGRESO_S
+
+
+def test_atascado_cerca_del_destino_no_va_y_viene_sin_fin():
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    simulador.control.ejecutar([{"accion": "ir", "casilla": "G11", "rumbo": 180}])
+    while simulador.robot.y < 99:
+        simulador.avanzar(0.1)
+    _parpadear(simulador)
+    simulador.traccion = 0
+    inicio = simulador.reloj()
+    simulador.terminar()
+    assert simulador.reloj() - inicio < 25
+
+
+@pytest.mark.parametrize("segundos", [0.9, 1.2])
+def test_sin_ruedas_y_sin_verse_no_se_cree_una_lectura_mala(segundos):
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    simulador.control.girar(-180)
+    simulador.avanzar(8)
+    assert simulador.lectura.seguimiento.estimado
+    simulador.ruedas.anotar = Mock()
+    simulador.avanzar(segundos)
+    assert simulador.lectura.robot is None
+    mala = replace(simulador.lectura, robot=Postura(20, 30, 80))
+    simulador.lectura = replace(mala, instante=simulador.reloj())
+    simulador.control._paso(simulador.control._viaje)
+    assert simulador.orden == PARADA
+    assert "cancelado" in simulador.terminar()
+
+
+@pytest.mark.parametrize("error", [-15, 15])
+def test_una_lectura_torcida_al_reaparecer_no_cancela_el_giro(error):
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    simulador.control.girar(-180)
+    while not simulador.lectura.seguimiento.estimado:
+        simulador.avanzar(0.1)
+    simulador.avanzar(0.6)
+    destapado, medir = simulador._tapado, simulador._medir
+    simulador._tapado = lambda: False
+    simulador._medir = lambda postura, *_: replace(
+        medir(postura), angulo=postura.angulo + error
+    )
+    while simulador.lectura.seguimiento.estimado:
+        simulador.avanzar(0.05)
+    simulador._tapado, simulador._medir = destapado, medir
+    assert simulador.terminar() == "Giro completado."
+
+
+def test_corregir_antes_de_empezar_a_girar():
+    robot = Postura(65, 65, 240)
+    relativo = navegacion._GiroRelativo(-90)
+    relativo.corregir(30)
+    assert relativo.pendiente == -90
+    fijo = navegacion._GiroHasta(robot, 0, "Mirar a la derecha")
+    pendiente = fijo.pendiente
+    fijo.corregir(30)
+    assert fijo.pendiente == pendiente - 30
+
+
 def test_a_ciegas_no_corre_ni_se_acerca_a_la_caja():
     simulador = _con_ruedas(Postura(85, 69, 260), caja=CAJA)
     simulador.ruedas.situar = Mock()
-    lectura = replace(simulador.lectura, robot=simulador.robot, robot_estimado=True)
+    seguimiento = Seguimiento(estimado=True)
+    lectura = replace(simulador.lectura, robot=simulador.robot, seguimiento=seguimiento)
     simulador.ruedas.estimar = Mock(side_effect=lambda *_: simulador.robot)
     simulador.lectura = lectura
     simulador.control.fijar_velocidad(navegacion.VELOCIDAD_RAPIDA_CM_S)

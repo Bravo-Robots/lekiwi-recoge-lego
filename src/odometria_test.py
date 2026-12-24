@@ -8,7 +8,7 @@ import pytest
 
 import odometria
 from malla import Postura
-from odometria import Odometria
+from odometria import Odometria, Seguimiento
 
 # --- Constantes ---
 
@@ -70,6 +70,9 @@ class _Base:
     def estimar(self):
         return self.ruedas.estimar(self.reloj, MALLA)
 
+    def recolocaciones(self):
+        return self.ruedas.elegir(None, self.reloj, MALLA)[1].recolocaciones
+
     def errores(self):
         estimada = self.estimar()
         distancia = math.dist(
@@ -88,7 +91,7 @@ class _Base:
 def test_sigue_al_robot_sin_ver_el_aruco(velocidades):
     base = _Base()
     base.mover(GIRO_IZQUIERDA, 4)
-    base.mover(velocidades, 9, visto=False)
+    base.mover(velocidades, 5, visto=False)
     distancia, giro = base.errores()
     assert distancia < 0.5 and giro < 0.5
 
@@ -148,6 +151,15 @@ def test_girarlo_a_mano_no_estropea_lo_aprendido():
     assert base.ruedas.resumen()["escala_giro"] == pytest.approx(1, abs=0.02)
 
 
+def test_moverlo_a_mano_tras_girar_tapado_no_ensena_nada():
+    base = _Base()
+    base.mover(GIRO_DERECHA, 4, visto=False)
+    base.postura = replace(base.postura, x=20.0, angulo=base.postura.angulo - 12)
+    base.mover(QUIETO, 1)
+    assert base.recolocaciones() == 1
+    assert base.ruedas.resumen()["escala_giro"] == 1
+
+
 def test_una_sola_lectura_no_basta_para_empezar_a_contar():
     base = _Base()
     base.ruedas = Odometria()
@@ -173,23 +185,33 @@ def test_sin_datos_de_las_ruedas_deja_de_estimar(corte):
     assert base.estimar() is not None
 
 
-@pytest.mark.parametrize(
-    "velocidades, segundos",
-    [
-        (AVANCE, odometria.RECORRIDO_A_CIEGAS_CM / 8),
-        (GIRO_DERECHA, odometria.GIRO_A_CIEGAS_GRADOS / 9),
-    ],
-)
-def test_la_cuenta_caduca_aunque_vaya_y_vuelva(velocidades, segundos):
+@pytest.mark.parametrize("velocidades", [AVANCE, GIRO_DERECHA])
+def test_la_cuenta_caduca_aunque_vaya_y_vuelva(velocidades):
     base = _Base()
-    vuelta = tuple(-valor for valor in velocidades)
-    base.mover(velocidades, segundos * 0.45, visto=False)
-    base.mover(vuelta, segundos * 0.45, visto=False)
-    assert base.estimar() is not None
-    base.mover(velocidades, segundos * 0.2, visto=False)
-    assert base.estimar() is None
+    tramos = 0
+    while base.estimar() is not None:
+        base.mover(velocidades, 2, visto=False)
+        velocidades = tuple(-valor for valor in velocidades)
+        tramos += 1
+        assert tramos < 20
+    assert tramos > 3
     base.mover(QUIETO, 0.5)
     assert base.estimar() is not None
+
+
+def test_llega_mas_lejos_a_ciegas_cuando_ha_aprendido_a_girar():
+    recorridos = []
+    for segundos_girando in (0, 30):
+        base = _Base(escala=1.2)
+        base.mover(GIRO_IZQUIERDA, segundos_girando)
+        base.mover(GIRO_DERECHA, 6, visto=False)
+        avanzado = 0
+        while base.estimar() is not None:
+            assert base.errores()[0] <= odometria.ERROR_MAXIMO_CM
+            base.mover(AVANCE, 0.5, visto=False)
+            avanzado += AVANCE[0] / 2
+        recorridos.append(avanzado)
+    assert 40 < recorridos[0] < 65 and 100 < recorridos[1] < 140
 
 
 def test_parado_y_tapado_no_caduca_por_el_temblor_de_las_ruedas():
@@ -200,9 +222,12 @@ def test_parado_y_tapado_no_caduca_por_el_temblor_de_las_ruedas():
     assert distancia < 3 and giro < 10
 
 
-def test_una_observacion_sin_ruedas_no_tumba_el_motor():
+@pytest.mark.parametrize("giro", [None, "nada", math.nan, math.inf])
+def test_una_observacion_mala_no_tumba_el_motor(giro):
     base = _Base()
-    base.ruedas.anotar({"x.vel": 0.1}, base.reloj + 0.03)
+    base.ruedas.anotar({"x.vel": 0, "y.vel": 0, "theta.vel": giro}, base.reloj + 0.03)
+    assert base.estimar() is None
+    base.ruedas.anotar({"x.vel": 0.1}, base.reloj + 0.06)
     assert base.estimar() is None
 
 
@@ -229,20 +254,24 @@ def test_al_reaparecer_en_otro_sitio_espera_a_confirmarlo():
     base = _Base()
     base.mover(GIRO_DERECHA, 3, visto=False)
     reloj = base.reloj
-    assert base.ruedas.elegir(None, reloj, MALLA)[1]
+    assert base.ruedas.elegir(None, reloj, MALLA)[1].estimado
     otra = Postura(80.0, 60.0, 90.0)
     for _ in range(odometria.CONFIRMACIONES - 1):
         base.anotar(*QUIETO)
-        postura, estimada = base.ruedas.elegir(otra, base.reloj, MALLA)
-        assert estimada and postura != otra
+        postura, seguimiento = base.ruedas.elegir(otra, base.reloj, MALLA)
+        assert seguimiento.estimado and postura != otra
+        assert seguimiento.correcciones == 0
     base.anotar(*QUIETO)
-    assert base.ruedas.elegir(otra, base.reloj, MALLA) == (otra, False)
+    assert base.ruedas.elegir(otra, base.reloj, MALLA) == (
+        otra,
+        Seguimiento(correcciones=1, recolocaciones=1),
+    )
 
 
 def test_sin_ruedas_manda_la_camara():
     suelta = Postura(80.0, 60.0, 90.0)
-    assert Odometria().elegir(suelta, 0.0, MALLA) == (suelta, False)
-    assert Odometria().elegir(None, 0.0, MALLA) == (None, False)
+    assert Odometria().elegir(suelta, 0.0, MALLA) == (suelta, Seguimiento())
+    assert Odometria().elegir(None, 0.0, MALLA) == (None, Seguimiento())
 
 
 @pytest.mark.parametrize(
@@ -254,5 +283,5 @@ def test_distingue_el_desvio_de_las_ruedas_de_un_empujon(escala, salto, recoloca
     base.mover(GIRO_DERECHA, 10, visto=False)
     base.postura = replace(base.postura, angulo=base.postura.angulo + salto)
     base.mover(QUIETO, 1)
-    assert base.ruedas.recolocaciones == recolocado
+    assert base.recolocaciones() == recolocado
     assert base.errores()[1] < 1
