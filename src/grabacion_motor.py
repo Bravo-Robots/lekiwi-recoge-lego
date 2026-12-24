@@ -86,14 +86,16 @@ CAMBIO_MAXIMO = 1.0
 RETRASO_MAXIMO = 10
 SIN_IMAGEN_MAXIMO = 0.1
 DURACION_AUTONOMA_MAXIMA = 60
-# Unidades por segundo: en las demos nunca pasó de 200. Más rápido es una lectura corrupta.
-RAPIDEZ_FISICA = 300
+# El atasco se detecta al ciclo siguiente de superar el retraso máximo.
+MARGEN_RETENCION = RETRASO_MAXIMO + CAMBIO_MAXIMO
+ESTABILIDAD_S = 0.25
+IMAGENES_ESTABLES = 5
 IMAGENES_QUIETAS = 10
-VAIVEN_PINZA = 0.5
+VAIVEN_MAXIMO = 0.5
 # Quieto, el brazo queda como mucho a 3,3 de su orden.
 RETRASO_LLEGADA = 4
 ESPERA_LLEGADA = 2.0
-HOLGURA_PINZA = 1.0
+
 # Apagado pero con el USB puesto, cada lectura del leader tarda unos 0,2 s en fallar.
 REINTENTO_LEADER = 1.0
 
@@ -221,10 +223,9 @@ def _sin_peso(postura):
     }
 
 
-def _acercar(anterior, destino):
+def _acercar(anterior, destino, paso=VELOCIDAD_BRAZO):
     return {
-        clave: anterior[clave]
-        + max(-VELOCIDAD_BRAZO, min(VELOCIDAD_BRAZO, valor - anterior[clave]))
+        clave: anterior[clave] + max(-paso, min(paso, valor - anterior[clave]))
         for clave, valor in destino.items()
     }
 
@@ -294,6 +295,10 @@ class MotorGrabacion:
         self._ventana = deque(maxlen=IMAGENES_QUIETAS)
         self._pinza_quieta = None
         self._agarre = None
+        self._leader = None
+        self._estable_desde = 0.0
+        self._estables = 0
+        self._referencia = None
         self._alcanzando = False
         self._piloto = None
         self._agotado = None
@@ -350,9 +355,6 @@ class MotorGrabacion:
         if self._seguimiento_interrumpido:
             self._avisar_corte()
 
-    def _aviso_distancia(self):
-        return f"Acerca {self._articulacion}. Diferencia de {self._distancia:.2f} unidades."
-
     def _avisar_corte(self):
         aviso = "Datos recuperados."
         if self._ultimo_corte == ENVIO:
@@ -382,6 +384,7 @@ class MotorGrabacion:
     def _interrumpir(self):
         self._cortar_movimiento("fallo", "Se ha cortado la conexión con el robot.")
         self._mando = LEADER
+        self._alcanzando = False
         self._seguimiento_interrumpido = True
         self._base = BASE_QUIETA
         self._vence = 0.0
@@ -414,6 +417,8 @@ class MotorGrabacion:
         self._ultimo_corte = fuente
         if fuente != ENVIO:
             self._retener_brazo(ahora)
+        elif self._mando != LEADER:
+            self._preparar_retencion(ahora)
         self._interrumpir()
         if fuente != LEADER:
             self._olvidar_postura()
@@ -496,6 +501,7 @@ class MotorGrabacion:
         with ExitStack() as intento:
             self._cliente = conectar_cliente(self._config, intento)
             self._pila.push(intento.pop_all())
+        # El robot vuelve con fuerza donde lo hayan dejado, no en la última orden.
         self._orden = None
         self._olvidar_postura()
 
@@ -579,6 +585,7 @@ class MotorGrabacion:
 
     def _dirigir(self, brazo, ahora):
         if brazo is not None and self._postura is not None:
+            self._leader = brazo
             self._distancia, self._articulacion = _diferencia(self._postura, brazo)
         if self._fase == "pausado" or self._seguimiento_interrumpido:
             return
@@ -589,31 +596,41 @@ class MotorGrabacion:
 
     def _olvidar_postura(self):
         self._postura = None
+        self._instante_postura = 0.0
+        self._articulacion = ""
         self._pinza_quieta = None
         self._ventana.clear()
+        self._referencia = None
+
+    def _anotar_estabilidad(self, postura, instante):
+        seguida = instante - self._instante_postura <= CADUCIDAD_DATOS
+        if (
+            self._referencia is None
+            or not seguida
+            or _cambio(postura, self._referencia) > VAIVEN_MAXIMO
+        ):
+            self._estable_desde, self._referencia = instante, postura
+            self._estables = 0
+        self._estables += 1
 
     def _anotar_postura(self, instante):
-        """Una lectura imposible no sirve ni para seguir ni para retener el brazo."""
         postura = {clave: self._observacion[clave] for clave in self._articulaciones}
         if not _en_rango(postura):
             self._oyente = None
-            self._pinza_quieta = None
-            self._ventana.clear()
+            self._olvidar_postura()
             return
-        if self._mando != LEADER and self._postura:
-            tiempo = instante - self._instante_postura + PERIODO
-            if _cambio(postura, self._postura) > RAPIDEZ_FISICA * tiempo:
-                return
-        self._postura, self._instante_postura = postura, instante
-        self._postura_nueva = True
-        if self._orden is not None:
+        if self._orden is None:
+            self._anotar_estabilidad(postura, instante)
+        else:
             self._ventana.append((postura, self._orden))
             self._anotar_pinza()
+        self._postura, self._instante_postura = postura, instante
+        self._postura_nueva = True
 
     def _anotar_pinza(self):
         vistas, ordenadas = zip(*((p[PINZA], o[PINZA]) for p, o in self._ventana))
         vaiven = max(max(vistas) - min(vistas), max(ordenadas) - min(ordenadas))
-        quieta = len(self._ventana) == IMAGENES_QUIETAS and vaiven <= VAIVEN_PINZA
+        quieta = len(self._ventana) == IMAGENES_QUIETAS and vaiven <= VAIVEN_MAXIMO
         self._pinza_quieta = (vistas[-1], ordenadas[-1]) if quieta else None
         return quieta
 
@@ -675,36 +692,46 @@ class MotorGrabacion:
         self._vence = 0.0
         self._pausa_pendiente = True
 
-    def _pinza_retenida(self):
-        """Aprieta como antes de moverse si aún no se ha abierto; nunca abre más."""
-        if self._postura is None:
-            return min(self._orden[PINZA], self._agarre[1])
-        vista = self._postura[PINZA]
-        if vista <= self._agarre[0] + HOLGURA_PINZA:
-            return min(self._orden[PINZA], self._agarre[1], vista)
-        return min(self._orden[PINZA], vista)
-
     def _retencion(self, ahora):
-        """La orden que deja el brazo donde está."""
-        pinza = {PINZA: self._pinza_retenida()}
-        reciente = ahora - self._instante_postura <= SIN_IMAGEN_MAXIMO
-        if self._postura is None or not reciente:
-            return self._orden | pinza
-        sin_pinza = self._orden | {PINZA: self._postura[PINZA]}
-        ha_chocado = _diferencia(self._postura, sin_pinza)[0] > RETRASO_MAXIMO
-        if self._mando == SOSTENIDO and not ha_chocado:
-            return self._orden | pinza
-        # En un choque, compensar el peso sería seguir empujando.
-        return (self._postura if ha_chocado else _sin_peso(self._postura)) | pinza
+        """Solo se alivia la última orden dentro del margen de atasco."""
+        orden = self._orden
+        if (
+            self._postura is not None
+            and ahora - self._instante_postura <= SIN_IMAGEN_MAXIMO
+        ):
+            sin_pinza = orden | {PINZA: self._postura[PINZA]}
+            choque = _cambio(self._postura, sin_pinza) > RETRASO_MAXIMO
+            if choque or self._mando != SOSTENIDO:
+                destino = self._postura if choque else _sin_peso(self._postura)
+                orden = _acercar(orden, destino, MARGEN_RETENCION)
+        return orden | {PINZA: self._agarre}
+
+    def _enviar_brazo(self, brazo, base):
+        enviada = self._cliente.send_action(brazo | base)
+        if (
+            self._pinza_quieta
+            and abs(brazo[PINZA] - self._pinza_quieta[1]) > VAIVEN_MAXIMO
+        ):
+            self._pinza_quieta = None
+        if self._mando == AUTONOMO:
+            self._agarre = min(self._agarre, brazo[PINZA])
+        self._orden = brazo
+        return enviada
+
+    def _preparar_retencion(self, ahora):
+        """Aunque el envío falle, después de P no se vuelve a mandar la pinza abierta."""
+        destino = self._retencion(ahora)
+        self._orden = self._orden | {PINZA: destino[PINZA]}
+        return destino
+
+    def _enviar_retencion(self, ahora):
+        self._enviar_brazo(self._preparar_retencion(ahora), BASE_QUIETA)
 
     def _retener_brazo(self, ahora):
-        """Última orden al dejar el brazo; solo desde el hilo del motor.
-
-        Si el enlace está caído, el brazo se queda en su última orden, a un paso de aquí.
-        """
+        """Si falla el enlace, solo el host puede detener el brazo."""
         if self._mando != LEADER:
             with suppress(Exception):
-                self._cliente.send_action(self._retencion(ahora) | BASE_QUIETA)
+                self._enviar_retencion(ahora)
 
     def _llevar_brazo(self, ahora):
         orden = None
@@ -713,26 +740,55 @@ class MotorGrabacion:
                 orden = self._siguiente_orden(ahora)
             except Exception as error:  # noqa: BLE001
                 self._fallar_brazo(error)
-        enviada = self._mandar(orden or self._retencion(ahora), ahora)
+        if orden is None:
+            try:
+                self._enviar_retencion(ahora)
+            except zmq.Again:
+                self._iniciar_corte(ENVIO, ahora, time.monotonic())
+                return
+            self._detener_leader()
+            return
+        enviada = self._mandar(orden, ahora)
         if enviada and self._mando == AUTONOMO and self._piloto is None:
             self._mando = SOSTENIDO
             self._movimiento = LecturaBrazo("hecho")
 
+    def _detener_leader(self):
+        self._pausa_pendiente = False
+        self._primer_envio = False
+        self._alcanzando = False
+        self._mando = LEADER
+        self._fase = "pausado"
+
+    def _impedimento_para_seguir(self):
+        if self._postura is None or self._leader is None:
+            return "Faltan datos recientes del robot o del leader."
+        quieto = self._instante_postura - self._estable_desde >= ESTABILIDAD_S
+        if self._orden is None and not (quieto and self._estables >= IMAGENES_ESTABLES):
+            return "Espera a que el brazo se quede quieto antes de pulsar P."
+        distancia, cual = _diferencia(self._orden or self._postura, self._leader)
+        if distancia > DIFERENCIA_LIMITE:
+            return f"Acerca {cual}. Diferencia de {distancia:.2f} unidades."
+        return ""
+
     def _seguir_leader(self, brazo, ahora):
-        if self._primer_envio and self._distancia > DIFERENCIA_LIMITE:
+        if self._pausa_pendiente:
+            if self._orden is not None:
+                self._mandar(self._orden, ahora)
+                return
+            self._detener_leader()
+            return
+        if self._primer_envio and (motivo := self._impedimento_para_seguir()):
             self._cancelar()
             self._vence = 0.0
-            self._pausa_pendiente = False
-            self._fase = "pausado"
-            self._mensaje = self._aviso_distancia()
+            self._detener_leader()
+            self._mensaje = motivo
             return
         self._primer_envio = False
-        if self._pausa_pendiente and self._orden is not None:
-            self._mandar(self._orden, ahora)
-            return
         if self._alcanzando:
-            self._alcanzando = _cambio(brazo, self._orden) > VELOCIDAD_BRAZO
-            brazo = _acercar(self._orden, brazo)
+            partida = self._orden or self._postura
+            self._alcanzando = _cambio(brazo, partida) > VELOCIDAD_BRAZO
+            brazo = _acercar(partida, brazo)
         enviada = self._mandar(brazo, ahora)
         if ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
             self._oyente = None
@@ -744,20 +800,12 @@ class MotorGrabacion:
             self._base if self._fase == "listo" and ahora < self._vence else BASE_QUIETA
         )
         try:
-            enviada = self._cliente.send_action(brazo | base)
+            enviada = self._enviar_brazo(brazo, base)
         except zmq.Again:
             self._iniciar_corte(ENVIO, ahora, time.monotonic())
             return False
-        if (
-            self._pinza_quieta
-            and abs(brazo[PINZA] - self._pinza_quieta[1]) > VAIVEN_PINZA
-        ):
-            self._pinza_quieta = None
-        self._orden = brazo
         if self._pausa_pendiente:
-            self._pausa_pendiente = False
-            self._mando = LEADER
-            self._fase = "pausado"
+            self._detener_leader()
         if self._fase == "grabando":
             self._escritura.agregar(self._observacion, enviada)
             self._medida.registrar(self._observacion)
@@ -857,11 +905,11 @@ class MotorGrabacion:
             edad = ahora - min(self._instante_postura, *self._ultima_lectura.values())
             if not self._articulacion or self._cortes or edad > CADUCIDAD_DATOS:
                 raise OrdenNoPermitida("Faltan datos recientes del robot o del leader.")
-            if self._distancia > DIFERENCIA_LIMITE:
-                raise OrdenNoPermitida(self._aviso_distancia())
+            if motivo := self._impedimento_para_seguir():
+                raise OrdenNoPermitida(motivo)
             self._seguimiento_interrumpido = False
             self._motivo_descarte = ""
-            self._alcanzando = self._mando == SOSTENIDO
+            self._alcanzando = True
             self._mando = LEADER
             self._movimiento = LecturaBrazo()
             self._primer_envio = True
@@ -913,7 +961,7 @@ class MotorGrabacion:
                 ) from error
             self._piloto = iter(planificar(dict(self._orden), lambda: self._postura))
             self._agotado = None
-            self._agarre = self._postura[PINZA], self._orden[PINZA]
+            self._agarre = self._orden[PINZA]
             self._limite_piloto = time.monotonic() + DURACION_AUTONOMA_MAXIMA
             self._vence = 0.0
             self._mando = AUTONOMO
@@ -945,6 +993,8 @@ class MotorGrabacion:
             if self._fase == "pausado" or self._mando != LEADER:
                 raise OrdenNoPermitida("Pulsa P para mover el brazo con el leader.")
             self._exigir("listo")
+            if self._alcanzando:
+                raise OrdenNoPermitida("Espera a que el brazo alcance al leader.")
             self._oyente = oyente
 
     def dejar_de_escuchar(self) -> bool:

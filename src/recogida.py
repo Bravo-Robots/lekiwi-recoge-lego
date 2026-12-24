@@ -31,6 +31,7 @@ MAXIMO_INTENTOS = 2
 PLAZO_SIN_PIEZA_S = 0.5
 MAXIMO_REGRESOS = 2
 SIN_SITUAR = "No puedo situar al robot o a la caja."
+SIN_VER_ROBOT = "Para soltar en la caja hay que ver el ArUco del robot."
 SIN_ENSENAR = "Todavía no me has enseñado a soltar la pieza."
 
 
@@ -341,6 +342,8 @@ class Recogida:
         self._llevar(lectura, ahora)
 
     def _soltar(self, lectura, ahora):
+        if lectura.seguimiento.estimado:
+            return
         if _se_ha_movido(lectura.robot, self._ante_caja):
             self._volver_a_caja(lectura, ahora)
             return
@@ -389,6 +392,8 @@ class Recogida:
         return False
 
     def _esperar_situarse(self, ahora, motivo):
+        if self._fase == _Fase.EN_CAJA:
+            return
         self._pausar_observacion(ahora)
         if self._sin_situar_desde is None:
             self._sin_situar_desde = ahora
@@ -406,6 +411,8 @@ class Recogida:
             raise FinViaje("Ya no llevo la pieza en la pinza.")
 
     def _actualizar_fase(self, lectura, ahora):
+        if self._fase == _Fase.EN_CAJA and ahora - self._desde >= PLAZO_DATOS_S:
+            raise FinViaje(f"No he podido confirmar el depósito. {SIN_VER_ROBOT}")
         estado = self._brazo.estado()
         if estado.fase == "moviendo":
             return PARADA

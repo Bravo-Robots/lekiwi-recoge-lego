@@ -85,6 +85,7 @@ def sesion(tmp_path):
         pila.callback(grabador.cerrar)
         grabador.iniciar()
         _esperar(lambda: grabador.fotograma("front"))
+        _esperar(lambda: not grabador._impedimento_para_seguir())
         yield grabador, host, canal, maestros, pila
 
 
@@ -239,6 +240,7 @@ def test_robot_apagado_se_reconecta_solo_al_pedirlo(sesion):
     assert grabador._cliente is not anterior
     assert _estado(grabador) == {"disponible": False, "en_curso": False, "mensaje": ""}
     assert not nuevo.ordenes and grabador.estado()["fase"] == "pausado"
+    _esperar(lambda: not grabador._impedimento_para_seguir())
     grabador.activar_seguimiento()
     _esperar(lambda: nuevo.ordenes)
 

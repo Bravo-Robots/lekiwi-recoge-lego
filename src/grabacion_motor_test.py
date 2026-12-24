@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import random
 import signal
 import socket
 import subprocess
@@ -15,7 +16,7 @@ import unittest
 from contextlib import ExitStack, contextmanager, redirect_stderr, suppress
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import av
 import cv2
@@ -139,7 +140,7 @@ class Host:
 
     def iniciar(self, pila):
         pila.callback(self.contexto.destroy, linger=0)
-        if not _permite_tcp():
+        if os.getenv("LEKIWI_TEST_INPROC") or not _permite_tcp():
             print("TCP restringido. Host y cliente ZMQ inproc.", flush=True)
             self.rutas = {
                 ORDENES: "inproc://ordenes",
@@ -236,6 +237,7 @@ def _sesion(carpeta, crear_host=Host):
         grabador.iniciar()
         _esperar(lambda: grabador.fotograma("front") or grabador.estado()["mensaje"])
         _fase(grabador, "pausado")
+        _esperar(lambda: not grabador._impedimento_para_seguir())
         yield grabador, host
 
 
@@ -286,6 +288,11 @@ def _brazo(orden):
     return {clave: valor for clave, valor in orden.items() if clave.startswith("arm_")}
 
 
+def _activar(grabador):
+    grabador.activar_seguimiento()
+    _esperar(lambda: not grabador._alcanzando)
+
+
 def _grabar(grabador, duracion):
     grabador.empezar_episodio(FICHA)
     time.sleep(duracion)
@@ -296,7 +303,7 @@ def _grabar(grabador, duracion):
 
 def _matar(carpeta):
     with _sesion(carpeta) as (grabador, _host):
-        grabador.activar_seguimiento()
+        _activar(grabador)
         for _ in range(2):
             estado = _grabar(grabador, DURACION_CORTA)
             grabador.guardar_episodio()
@@ -314,7 +321,7 @@ def _matar_durante_escritura(carpeta):
         os.kill(os.getpid(), signal.SIGKILL)
 
     with _sesion(carpeta) as (grabador, _):
-        grabador.activar_seguimiento()
+        _activar(grabador)
         _grabar(grabador, DURACION_CORTA)
         with patch.object(LeRobotDataset, "save_episode", _cortar_antes_de_finalizar):
             grabador.guardar_episodio()
@@ -346,7 +353,7 @@ class PruebasMotor(unittest.TestCase):
     def test_pieza_inexistente_solo_se_admite_en_historicos(self):
         antigua = motor.FichaEpisodio("2x4", "naranja", "malla")
         with _sesion(self.carpeta) as (grabador, _):
-            grabador.activar_seguimiento()
+            _activar(grabador)
             with self.assertRaisesRegex(motor.OrdenNoPermitida, "Ficha"):
                 grabador.empezar_episodio(antigua)
             self.assertIsNone(grabador.estado()["ficha_activa"])
@@ -377,7 +384,8 @@ class PruebasMotor(unittest.TestCase):
         grabador.mover_base(1, 0, -1)
         _esperar(lambda: host.ordenes and host.ordenes[-1]["x.vel"] == 0.1)
         self.assertEqual(host.ordenes[-1]["theta.vel"], -30)
-        self.assertEqual(host.ordenes[-1]["arm_elbow_flex.pos"], 30)
+        self.assertLess(host.ordenes[-1]["arm_elbow_flex.pos"], 30)
+        _esperar(lambda: host.ordenes[-1]["arm_elbow_flex.pos"] == 30)
         time.sleep(0.3)
         self.assertEqual([host.ordenes[-1][clave] for clave in BASE], [0, 0, 0])
         grabador.pausar_seguimiento()
@@ -467,7 +475,7 @@ class PruebasMotor(unittest.TestCase):
         grabador.activar_seguimiento()
         _esperar(lambda: host.ordenes)
         self.assertEqual(grabador.estado()["mensaje"], "")
-        self.assertEqual(host.ordenes[0]["arm_elbow_flex.pos"], 4)
+        self.assertEqual(host.ordenes[0]["arm_elbow_flex.pos"], motor.VELOCIDAD_BRAZO)
         self.assertEqual(host.ordenes[0]["x.vel"], 0)
 
     def test_color_jpeg(self):
@@ -480,7 +488,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_descartar_y_caducar(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         self.assertRaises(motor.OrdenNoPermitida, grabador.terminar_episodio)
         self.assertRaises(motor.OrdenNoPermitida, grabador.guardar_episodio)
@@ -515,6 +523,7 @@ class PruebasMotor(unittest.TestCase):
         _fase(grabador, "pausado")
         self.assertIn("pulsa p para seguir", grabador.estado()["mensaje"].lower())
         cantidad = len(host.ordenes)
+        _esperar(lambda: not grabador._impedimento_para_seguir())
         grabador.activar_seguimiento()
         _esperar(lambda: len(host.ordenes) > cantidad)
         self.assertEqual(grabador.estado()["mensaje"], "")
@@ -577,7 +586,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_envio_grabando(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         _esperar(lambda: grabador.estado()["fotogramas_episodio"] > 0)
         escritura = grabador._escritura
@@ -589,7 +598,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_envio_revision(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         estado = _grabar(grabador, DURACION_CORTA)
         self._fallar_envio(grabador, "revision")
         self.assertIn("conservada", grabador.estado()["mensaje"])
@@ -617,7 +626,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_cinco_saltos_admitidos(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         self._saltar_ciclos(host.maestro, 5)
         _fase(grabador, "grabando")
@@ -633,7 +642,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_seis_saltos_intermitentes_descartan(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         self._saltar_ciclos(host.maestro, 6)
         _fase(grabador, "pausado")
@@ -644,7 +653,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_fallo_suelto_leader(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         _esperar(lambda: grabador.estado()["fotogramas_episodio"] > 0)
         leer = host.maestro.get_action
@@ -672,7 +681,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_cortes_solapados(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         _esperar(lambda: grabador.estado()["fotogramas_episodio"] > 0)
         host.maestro.falla = True
@@ -711,7 +720,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_corte_revision(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         estado = _grabar(grabador, DURACION_CORTA)
         host.activo = False
         _esperar(lambda: "conservada" in grabador.estado()["mensaje"])
@@ -726,7 +735,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_descartar_revision_durante_corte(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         _grabar(grabador, DURACION_CORTA)
         host.activo = False
         _esperar(lambda: "conservada" in grabador.estado()["mensaje"])
@@ -749,7 +758,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_corte_guardando(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         estado = self._grabar_y_comprobar_ficha(grabador)
         publicar = grabacion_dataset._publicar
         puerta = threading.Event()
@@ -774,7 +783,7 @@ class PruebasMotor(unittest.TestCase):
 
     def test_cerrar_en_grabacion(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
-        grabador.activar_seguimiento()
+        _activar(grabador)
         grabador.empezar_episodio(FICHA)
         _esperar(lambda: len(host.ordenes) >= 3)
         grabador.cerrar()
@@ -842,7 +851,7 @@ class PruebasMotor(unittest.TestCase):
         estado["conteo"]["2x4"]["verde"] = 0
         self.assertEqual(grabador.estado()["conteo"]["2x4"]["verde"], 2)
         json.dumps(estado, allow_nan=False)
-        grabador.activar_seguimiento()
+        _activar(grabador)
         host.maestro.posicion = 7
         grabador.mover_base(1, 1, 1)
         estado = _grabar(grabador, DURACION)
@@ -938,6 +947,223 @@ class PruebasMotor(unittest.TestCase):
                     sum(1 for _ in archivo.decode(video=0)),
                     archivo.streams.video[0].frames,
                 )
+
+
+class PruebasLecturasAleatorias(unittest.TestCase):
+    def setUp(self):
+        self.codo_leader = 0.0
+
+    def _preparar_motor(self, estado):
+        grabador = motor.MotorGrabacion(motor.ConfigGrabacion(DIRECCION))
+        grabador._cliente = Mock()
+        grabador._hilo = Mock()
+        grabador._articulaciones = tuple(motor.RANGO_BRAZO)
+        grabador._orden = dict.fromkeys(grabador._articulaciones, 0.0)
+        grabador._fase = "pausado" if estado == "pausado" else "listo"
+        grabador._alcanzando = estado == "alcanzando"
+        grabador._primer_envio = grabador._alcanzando
+        grabador._agarre = 0.0
+        if estado in (motor.AUTONOMO, motor.SOSTENIDO, "abriendo"):
+            grabador._mando = (
+                motor.SOSTENIDO if estado == motor.SOSTENIDO else motor.AUTONOMO
+            )
+            grabador._limite_piloto = math.inf
+            if estado == "abriendo":
+                grabador._orden[motor.PINZA] = 25.0
+            grabador._piloto = iter(_tramo(grabador._orden, CODO, 40))
+        return grabador
+
+    def _ciclo(self, grabador, postura):
+        ahora = time.monotonic()
+        anterior = grabador._orden
+        leader = dict.fromkeys(grabador._articulaciones, 0.0)
+        leader[CODO] = self.codo_leader
+        grabador._observacion = postura
+        grabador._postura_nueva = False
+        grabador._ultima_lectura = dict.fromkeys(grabador._ultima_lectura, ahora)
+        grabador._anotar_postura(ahora)
+        if grabador._fase == "pausado":
+            with suppress(motor.OrdenNoPermitida):
+                grabador.activar_seguimiento()
+        grabador._dirigir(leader, ahora)
+        enviar = grabador._cliente.send_action
+        margen = (
+            motor.MARGEN_RETENCION
+            if grabador._fase == "pausado"
+            else motor.CAMBIO_MAXIMO
+        )
+        for llamada in enviar.call_args_list:
+            orden = _brazo(llamada.args[0])
+            for clave, (minimo, maximo) in motor.RANGO_BRAZO.items():
+                if clave != motor.PINZA:
+                    cambio = abs(orden[clave] - anterior[clave])
+                    self.assertLessEqual(cambio, margen + 1e-9)
+                self.assertTrue(minimo <= orden[clave] <= maximo)
+            self.assertLessEqual(orden[motor.PINZA], anterior[motor.PINZA])
+            anterior = orden
+        self.assertEqual(grabador._orden, anterior)
+        enviar.reset_mock()
+
+    def _rafaga(self, estado, duracion):
+        grabador = self._preparar_motor(estado)
+        self.codo_leader = 20.0 if estado == "alcanzando" else 0.0
+        clave = self.azar.choice(grabador._articulaciones)
+        minimo, maximo = motor.RANGO_BRAZO[clave]
+        valor = self.azar.uniform(minimo, maximo)
+        if self.azar.choice((True, False)):
+            valor = self.azar.choice((minimo - 1, maximo + 1, math.nan, math.inf))
+        for _ in range(duracion):
+            self._ciclo(grabador, grabador._orden | {clave: valor})
+        self._ciclo(grabador, grabador._orden)
+        self._ciclo(grabador, grabador._orden)
+
+    def test_cambio_de_medida_entre_p_y_el_primer_envio(self):
+        grabador = self._preparar_motor("pausado")
+        self._ciclo(grabador, grabador._orden)
+        grabador.activar_seguimiento()
+        self._ciclo(grabador, grabador._orden | {HOMBRO: 30.0})
+        self.assertEqual(grabador._orden[HOMBRO], 0.0)
+
+    def _reconectar_en(self, codo):
+        grabador = self._preparar_motor("pausado")
+        with patch.object(motor, "conectar_cliente", return_value=Mock()):
+            grabador._reabrir_cliente()
+        self.lejos = dict.fromkeys(grabador._articulaciones, 0.0) | {CODO: codo}
+        self._ver(grabador, self.lejos)
+        return grabador
+
+    def _ver(self, grabador, postura):
+        ahora = time.monotonic()
+        grabador._observacion = postura
+        grabador._ultima_lectura = dict.fromkeys(grabador._ultima_lectura, ahora)
+        grabador._anotar_postura(ahora)
+        grabador._dirigir(self.lejos, ahora)
+
+    def _esperar_quieto(self, grabador, postura):
+        limite = time.monotonic() + motor.ESTABILIDAD_S + 0.1
+        while time.monotonic() < limite:
+            time.sleep(0.03)
+            self._ver(grabador, postura)
+
+    def test_tras_reconectar_p_sale_de_donde_quedo_el_brazo(self):
+        grabador = self._reconectar_en(codo=40.0)
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "quieto"):
+            grabador.activar_seguimiento()
+        limite = time.monotonic() + motor.ESTABILIDAD_S + 0.1
+        while time.monotonic() < limite:
+            time.sleep(0.03)
+            self._ver(grabador, self.lejos)
+        grabador.activar_seguimiento()
+        self._ver(grabador, self.lejos)
+        self.assertEqual(grabador._orden[CODO], 40.0)
+
+    def test_tras_reconectar_no_bastan_dos_lecturas_separadas(self):
+        grabador = self._reconectar_en(codo=80.0)
+        time.sleep(motor.ESTABILIDAD_S + 0.05)
+        self._ver(grabador, self.lejos)
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "quieto"):
+            grabador.activar_seguimiento()
+
+    def test_tras_reconectar_va_al_leader_poco_a_poco(self):
+        grabador = self._reconectar_en(codo=0.0)
+        medida = self.lejos
+        self.lejos = medida | {CODO: 29.0, motor.PINZA: 29.0}
+        limite = time.monotonic() + motor.ESTABILIDAD_S + 0.1
+        while time.monotonic() < limite:
+            time.sleep(0.03)
+            self._ver(grabador, medida)
+        grabador.activar_seguimiento()
+        self._ver(grabador, medida)
+        self.assertLessEqual(max(grabador._orden.values()), motor.VELOCIDAD_BRAZO)
+
+    def test_si_falla_la_retencion_p_y_pausa_no_reabren_la_pinza(self):
+        grabador = self._preparar_motor("abriendo")
+        self.lejos = dict.fromkeys(grabador._articulaciones, 0.0)
+        frenada = self.lejos | {motor.PINZA: PIEZA_ESTRECHA}
+        grabador._cliente.send_action.side_effect = zmq.Again
+        grabador._pausa_pendiente = True
+        self._ver(grabador, frenada)
+        self.assertEqual(grabador._fase, "pausado")
+        grabador._cliente.send_action.side_effect = None
+        grabador._cliente.send_action.reset_mock()
+        grabador._cortes.clear()
+        self._ver(grabador, frenada)
+        grabador.activar_seguimiento()
+        grabador.pausar_seguimiento()
+        self._ver(grabador, frenada)
+        for llamada in grabador._cliente.send_action.call_args_list:
+            self.assertEqual(llamada.args[0][motor.PINZA], 0.0)
+
+    def test_si_falla_un_envio_al_abrir_p_y_pausa_no_reabren_la_pinza(self):
+        grabador = self._preparar_motor("abriendo")
+        self.lejos = dict.fromkeys(grabador._articulaciones, 0.0)
+        frenada = self.lejos | {motor.PINZA: PIEZA_ESTRECHA}
+        grabador._orden[motor.PINZA] = 10.0
+        grabador._piloto = iter([grabador._orden | {motor.PINZA: 10.8}])
+        grabador._cliente.send_action.side_effect = zmq.Again
+        self._ver(grabador, frenada)
+        self.assertEqual(grabador._fase, "pausado")
+        grabador._cliente.send_action.side_effect = None
+        grabador._cliente.send_action.reset_mock()
+        grabador._cortes.clear()
+        self._ver(grabador, frenada)
+        grabador.activar_seguimiento()
+        grabador.pausar_seguimiento()
+        self._ver(grabador, frenada)
+        for llamada in grabador._cliente.send_action.call_args_list:
+            self.assertEqual(llamada.args[0][motor.PINZA], 0.0)
+
+    def test_si_se_rechaza_la_primera_p_no_se_recuerda_una_orden_sin_enviar(self):
+        grabador = self._reconectar_en(codo=0.0)
+        self._esperar_quieto(grabador, self.lejos)
+        grabador.activar_seguimiento()
+        medida, self.lejos = self.lejos, self.lejos | {CODO: 40.0}
+        self._ver(grabador, medida)
+        self.assertEqual(grabador._fase, "pausado")
+        grabador._cliente.send_action.assert_not_called()
+        self._esperar_quieto(grabador, self.lejos)
+        grabador.activar_seguimiento()
+        self._ver(grabador, self.lejos)
+        self.assertEqual(grabador._orden[CODO], 40.0)
+
+    def test_tras_reconectar_una_lectura_suelta_no_vale(self):
+        grabador = self._reconectar_en(codo=40.0)
+        for _ in range(12):
+            time.sleep(0.03)
+            self._ver(grabador, self.lejos | {CODO: 0.0})
+        self._ver(grabador, self.lejos)
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "quieto"):
+            grabador.activar_seguimiento()
+
+    def test_p_se_acepta_con_el_brazo_frenado_por_la_mesa(self):
+        grabador = self._preparar_motor("pausado")
+        grabador._orden[CODO] = 15.0
+        self.lejos = dict(grabador._orden)
+        self._ver(grabador, self.lejos | {CODO: 0.0})
+        grabador.activar_seguimiento()
+        self._ver(grabador, self.lejos | {CODO: 0.0})
+        self.assertEqual(grabador._orden[CODO], 15.0)
+
+    def test_p_compara_el_leader_con_la_orden_incluso_con_medida_cercana(self):
+        grabador = self._preparar_motor("pausado")
+        self._ciclo(grabador, grabador._orden | {CODO: 8.0})
+        grabador._dirigir(grabador._orden | {CODO: 35.0}, time.monotonic())
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "elbow_flex.*35"):
+            grabador.activar_seguimiento()
+
+    def test_lecturas_malas_aisladas_y_en_rafagas(self):
+        self.azar = random.Random(8715)
+        for estado in (
+            "pausado",
+            motor.LEADER,
+            "alcanzando",
+            motor.AUTONOMO,
+            "abriendo",
+            motor.SOSTENIDO,
+        ):
+            for _ in range(50):
+                self._rafaga(estado, 1)
+                self._rafaga(estado, self.azar.randint(2, 20))
 
 
 class PruebasBrazoSolo(unittest.TestCase):
@@ -1175,7 +1401,7 @@ class PruebasBrazoSolo(unittest.TestCase):
         self._conducir(destino=40, clave=motor.PINZA)
         self._movimiento("fallo")
         ordenada = max(orden[motor.PINZA] for orden in self.enviadas)
-        self._comprobar_quieto(pinza=2.0)
+        self._comprobar_quieto()
         self.assertLess(ordenada, 2 + motor.RETRASO_MAXIMO + 3)
 
     def test_una_pieza_en_la_pinza_no_es_un_choque(self):
@@ -1323,7 +1549,145 @@ class PruebasBrazoSolo(unittest.TestCase):
         self.host.topes[HOMBRO] = (30.0, 90.0)
         _esperar(lambda: self.grabador.lectura_brazo().fase == "fallo")
         ultima = self._comprobar_fallo("no llega.*shoulder_lift")
-        self.assertEqual(ultima[HOMBRO], 30)
+        self.assertEqual(ultima[HOMBRO], motor.MARGEN_RETENCION)
+        self.host.topes.pop(HOMBRO)
+        self._volver_al_leader()
+
+    def test_dos_lecturas_seguidas_no_se_acumulan(self):
+        for signo in (1, -1):
+            with self.subTest(signo):
+                self._conducir(destino=4)
+                self._movimiento("hecho")
+                self.host.topes[HOMBRO] = (signo * 10,) * 2
+                _esperar(
+                    lambda valor=signo * 10: self.grabador._postura[HOMBRO] == valor
+                )
+                self.host.topes[HOMBRO] = (signo * 20,) * 2
+                _esperar(lambda: self.grabador.lectura_brazo().fase == "fallo")
+                ultima = self._comprobar_fallo("no llega.*shoulder_lift")
+                self.assertLessEqual(abs(ultima[HOMBRO]), motor.MARGEN_RETENCION)
+                self.host.topes.pop(HOMBRO)
+                self._volver_al_leader()
+                _esperar(lambda: self.enviadas[-1][HOMBRO] == 0)
+
+    @contextmanager
+    def _falsear_medida(self, clave, valor):
+        leer = self.grabador._cliente.get_observation
+
+        def _leer():
+            imagen = leer()
+            if imagen is None or imagen is self.grabador._observacion:
+                return imagen
+            return imagen | {clave: valor}
+
+        with patch.object(self.grabador._cliente, "get_observation", _leer):
+            yield
+
+    def test_p_tras_corte_rechaza_leader_y_medida_lejanos_iguales(self):
+        self._conducir(destino=4)
+        self._movimiento("hecho")
+        self.host.activo = False
+        _fase(self.grabador, "pausado")
+        self.host.maestro.postura["elbow_flex"] = 80.0
+        cantidad = len(self.enviadas)
+        with self._falsear_medida(CODO, 80.0):
+            self.host.activo = True
+            _esperar(
+                lambda: self.grabador._postura and self.grabador._postura[CODO] == 80
+            )
+            with self.assertRaisesRegex(motor.OrdenNoPermitida, "elbow_flex"):
+                self.grabador.activar_seguimiento()
+        self.host.maestro.postura["elbow_flex"] = 0.0
+        _esperar(lambda: self.grabador._postura[CODO] < 5)
+        self.assertEqual(len(self.enviadas), cantidad)
+        self._volver_al_leader()
+        self.assertLessEqual(abs(self.enviadas[cantidad][CODO] - 4), PASO)
+
+    def test_cancelar_abriendo_con_lectura_falsa_conserva_el_agarre(self):
+        self._abrir_con_pieza_frenada(30)
+        _esperar(lambda: self.enviadas[-1][motor.PINZA] > 9)
+        with self._falsear_medida(motor.PINZA, 12.0):
+            _esperar(lambda: self.grabador._postura[motor.PINZA] == 12)
+            self.grabador.parar_movimiento()
+            self._comprobar_quieto()
+        self.assertEqual(self.host.postura[motor.PINZA], PIEZA_ESTRECHA)
+
+    def test_lectura_corrupta_en_rango_no_manda_postura_lejana(self):
+        for modo, destino, lectura in (
+            ("autonomo", 60, -95.0),
+            ("sostenido", 4, -95.0),
+            ("salto_unico", 60, -14.2),
+        ):
+            with self.subTest(modo):
+                self._conducir(destino=destino)
+                if modo == "sostenido":
+                    self._movimiento("hecho")
+                else:
+                    _esperar(lambda: self.enviadas[-1][CODO] > 4)
+                self.host.topes[CODO] = (lectura, lectura)
+                _esperar(lambda: self.grabador.lectura_brazo().fase == "fallo")
+                ultima = self._comprobar_fallo("no llega.*elbow_flex")
+                antes = self.enviadas[-2][CODO]
+                self.assertLessEqual(abs(ultima[CODO] - antes), motor.MARGEN_RETENCION)
+                self.host.topes.pop(CODO)
+                _esperar(
+                    lambda: (
+                        self.grabador.estado()["diferencia_maxima_grados"]
+                        < motor.DIFERENCIA_LIMITE
+                    )
+                )
+                self._volver_al_leader()
+
+    def test_pieza_que_cae_abriendo_llega_a_hecho(self):
+        self.host.topes[motor.PINZA] = (PIEZA_ESTRECHA, PIEZA_ESTRECHA)
+        _esperar(lambda: self.grabador.lectura_brazo().pinza == PIEZA_ESTRECHA)
+        self._conducir(destino=15, clave=motor.PINZA)
+        _esperar(lambda: self.enviadas[-1][motor.PINZA] >= 14.5)
+        self.host.topes.pop(motor.PINZA)
+        self.host.postura[motor.PINZA] = 15.0
+        self._movimiento("hecho")
+
+    def test_corte_y_pausa_tras_p_no_reabren_la_pinza(self):
+        self._abrir_con_pieza_frenada(30)
+        _esperar(lambda: self.enviadas[-1][motor.PINZA] > 10)
+        self.host.activo = False
+        self._movimiento("fallo")
+        self._comprobar_quieto()
+        self.host.activo = True
+        _esperar(lambda: "recuperados" in self.grabador.estado()["mensaje"])
+        with _retener_lectura(self.host.maestro):
+            self.grabador.activar_seguimiento()
+            self.grabador.pausar_seguimiento()
+        self._comprobar_quieto()
+
+    def test_corte_de_envio_y_lectura_corrupta_no_dejan_activar_p(self):
+        enviar = self.grabador._cliente.send_action
+        fallado = threading.Event()
+
+        def _fallar_una_vez(orden):
+            if not fallado.is_set():
+                fallado.set()
+                raise zmq.Again
+            return enviar(orden)
+
+        self.host.topes[CODO] = (-500.0, -500.0)
+        with patch.object(self.grabador._cliente, "send_action", _fallar_una_vez):
+            _fase(self.grabador, "pausado")
+        _esperar(lambda: not self.grabador._cortes)
+        self.host.maestro.postura["elbow_flex"] = 80.0
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Faltan datos"):
+            self.grabador.activar_seguimiento()
+        self.assertNotIn(80.0, [orden[CODO] for orden in self.enviadas])
+
+    def test_no_ensena_mientras_alcanza_al_leader(self):
+        self._conducir(destino=4)
+        self._movimiento("hecho")
+        self.host.maestro.postura["gripper"] = 25.0
+        _esperar(lambda: self.grabador.estado()["diferencia_maxima_grados"] == 25)
+        with _retener_lectura(self.host.maestro):
+            self.grabador.activar_seguimiento()
+            with self.assertRaisesRegex(motor.OrdenNoPermitida, "alcance al leader"):
+                self.grabador.escuchar_brazo(lambda *_: None)
 
     def test_una_lectura_invalida_no_mueve_el_brazo(self):
         self.host.maestro.falla = True

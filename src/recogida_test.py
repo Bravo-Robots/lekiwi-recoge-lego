@@ -731,6 +731,49 @@ def test_si_no_dejan_de_moverlo_ante_la_caja_se_rinde():
     assert mundo.viajes.count(DEPOSITO) == 3
 
 
+def test_no_suelta_con_postura_estimada_y_acaba_si_no_vuelve_el_aruco():
+    mundo = _Mundo((CERCA,)).iniciar()
+    mundo.hasta(lambda: mundo.paso.progreso["fase"] == "soltando")
+    with pytest.raises(FinViaje, match="ArUco del robot"):
+        for _ in range(int(PLAZO_DATOS_S / CICLO_S) + 5):
+            mundo.ahora += CICLO_S
+            lectura = replace(mundo._lectura(), seguimiento=Seguimiento(estimado=True))
+            assert mundo.paso.actualizar(lectura, mundo.ahora) == PARADA
+    assert mundo.brazo.ordenes == ["coger"]
+
+
+@pytest.mark.parametrize("alternar", [False, True])
+def test_el_parpadeo_de_pinza_y_aruco_no_prorroga_el_deposito(alternar):
+    mundo = _Mundo((CERCA,)).iniciar()
+    mundo.hasta(lambda: mundo.paso.progreso["fase"] == "soltando")
+    inicio = mundo.ahora
+    with pytest.raises(FinViaje, match="ArUco del robot"):
+        for ciclo in range(int(PLAZO_DATOS_S / CICLO_S) + 2):
+            mundo.ahora += CICLO_S
+            pieza = ciclo % 8 != 0
+            mundo.brazo.actual.lleva_pieza = pieza
+            lectura = mundo._lectura()
+            if pieza or not alternar:
+                lectura = replace(lectura, seguimiento=Seguimiento(estimado=True))
+            assert mundo.paso.actualizar(lectura, mundo.ahora) == PARADA
+    assert mundo.ahora - inicio == pytest.approx(PLAZO_DATOS_S, abs=CICLO_S)
+    assert mundo.brazo.ordenes == ["coger"]
+
+
+def test_espera_a_ver_el_aruco_y_vuelve_si_se_movio_ante_la_caja():
+    mundo = _Mundo((CERCA,)).iniciar()
+    mundo.hasta(lambda: mundo.paso.progreso["fase"] == "soltando")
+    for _ in range(2):
+        mundo.ahora += CICLO_S
+        lectura = replace(mundo._lectura(), seguimiento=Seguimiento(estimado=True))
+        assert mundo.paso.actualizar(lectura, mundo.ahora) == PARADA
+    assert mundo.brazo.ordenes == ["coger"]
+    mundo.robot = ROBOT
+    mundo.hasta(lambda: "soltar" in mundo.brazo.ordenes)
+    assert mundo.robot == CAJA
+    assert mundo.viajes.count(DEPOSITO) == 2
+
+
 def test_sin_agarre_da_igual_como_este_la_pinza():
     mundo = _Mundo((CERCA,))
     mundo.brazo.entrenado = False
