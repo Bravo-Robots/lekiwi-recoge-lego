@@ -8,9 +8,9 @@ from statistics import fmean
 
 import malla_vista
 from malla import Postura
-from navegacion import EDAD_MAXIMA_S, VUELTA_GRADOS
 from piezas_malla import ordenar_por_distancia
 from plan_ordenes import LADOS_PANTALLA
+from viaje import EDAD_MAXIMA_S, VUELTA_GRADOS
 
 # --- Constantes ---
 
