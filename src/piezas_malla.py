@@ -52,13 +52,15 @@ class PiezaSituada:
 
 def _elegir_numero(piezas, pedida):
     numero = pedida["numero"]
-    for pieza in piezas:
-        if pieza.numero != numero:
-            continue
-        if pieza.cumple(pedida):
-            return pieza
-        raise PiezaNoVista(f"La {numero} es {pieza.etiqueta}.")
-    raise PiezaNoVista(f"No veo la pieza {numero} en la malla.")
+    coincidencias = [pieza for pieza in piezas if pieza.numero == numero]
+    if not coincidencias:
+        raise PiezaNoVista(f"No veo la pieza {numero} en la malla.")
+    if len(coincidencias) > 1:
+        raise PiezaNoVista(f"Hay más de una pieza con el número {numero} en la malla.")
+    pieza = coincidencias[0]
+    if pieza.cumple(pedida):
+        return pieza
+    raise PiezaNoVista(f"La {numero} es {pieza.etiqueta}.")
 
 
 # --- API pública ---

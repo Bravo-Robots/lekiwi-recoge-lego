@@ -80,3 +80,13 @@
 - Ahora, si la orden manda a una casilla donde la cámara ve una pieza, el robot se queda delante de esa pieza, mirándola. Vale también si se dice la casilla. No cambian el depósito, los clics ni las órdenes que piden llegar con un rumbo o girando.
 - La IA recibe además cuál es la casilla del centro de la malla.
 - Las ruedas cuentan de más al girar: la base gira de verdad unas 0,75 veces lo que dicen. En 193° sin ver el ArUco, el error fue de 10° y 4,5 cm.
+
+### Recoger y depositar, números de pieza y puntos cardinales
+
+- **Orden «recoger»:** la IA entiende «recoge y deposita una por una las piezas moradas», dicho como sea, y el código hace el ciclo: elegir pieza, ir, coger, llevarla a la caja, soltar, comprobar que ya no está donde estaba y pasar a la siguiente. Se rinde tras varios fallos seguidos y dice cuántas ha dejado. Hasta tener el modelo de agarre hace el recorrido sin coger.
+- **Soltar sin dataset:** es un gesto fijo que se enseña una vez con el leader y se repite solo. Se enseña, se prueba y se corta desde la app.
+- **Sujetar el brazo:** al parar, el brazo se queda en la última orden enviada y no en la última medida, para que no ceda ni se abra la pinza con una pieza dentro. P compara el leader con esa orden y va hacia él poco a poco. Tras reconectar no hay orden fiable: hay que esperar a que el brazo esté quieto.
+- **Número propio por pieza,** visible en la vista del trípode, para pedir una en concreto. Si el número se repite o en su sitio aparece otra pieza, no la coge. Límite conocido: si alguien cambia a mano dos piezas pegadas e iguales mientras el robot las tapa, puede coger la otra.
+- **Norte, sur, este y oeste** rotulados en la malla: norte es la fila 13 y este, la letra M. Sirven para moverse, girar y elegir pieza.
+- **Entrenamiento del agarre** en el GX10, con las 116 demos buenas: pi0.5 y VLA-JEPA, que sustituye a GR00T. Lanzado hoy.
+- Pendiente: todo lo anterior con el robot. Nada de esta sección se ha probado aún fuera de la simulación.

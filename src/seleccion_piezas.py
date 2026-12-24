@@ -5,7 +5,7 @@ import math
 import malla_vista
 from numeros_pieza import MISMA_PIEZA_CM, MISMO_SITIO_CM
 from piezas_malla import MEMORIA_S, PiezaNoVista, elegir_pieza, ordenar_por_distancia
-from plan_ordenes import DEPOSITO_DESTINO, LADOS_PANTALLA
+from plan_ordenes import DEPOSITO_DESTINO, LADOS_PANTALLA, PUNTOS_CARDINALES
 from viaje import DESFASE_CAJA_GRADOS, punto_de, separacion_al_tramo
 
 # --- Constantes ---
@@ -37,7 +37,12 @@ def _en_caja(pieza, caja):
 
 
 def _extrema(piezas, paso, malla):
-    rumbo = malla_vista.rumbo_derecha(malla) + LADOS_PANTALLA[paso["lado"]]
+    lado = paso["lado"]
+    rumbo = (
+        PUNTOS_CARDINALES[lado]
+        if lado in PUNTOS_CARDINALES
+        else malla_vista.rumbo_derecha(malla) + LADOS_PANTALLA[lado]
+    )
     angulo = math.radians(rumbo)
     eje_x, eje_y = round(math.cos(angulo)), round(math.sin(angulo))
     centro_x, centro_y = (
@@ -54,11 +59,17 @@ def _extrema(piezas, paso, malla):
     return extrema
 
 
-def _misma(pieza, otra, margen=MISMA_PIEZA_CM):
+def _cerca(pieza, otra, margen=MISMA_PIEZA_CM):
     # YOLO confunde el tamaño o el color, pero en el mismo sitio no caben dos.
     if pieza.etiqueta != otra.etiqueta:
         margen = MISMO_SITIO_CM
     return math.dist(pieza.punto, otra.punto) <= margen
+
+
+def _misma(pieza, otra, margen=MISMA_PIEZA_CM):
+    if pieza.numero != otra.numero:
+        return False
+    return _cerca(pieza, otra, margen)
 
 
 def _cercanas(piezas, objetivo, margen):
@@ -89,10 +100,11 @@ class MemoriaSuelo:
         self._ausente_desde = {}
 
     def completar(self, suelo, lectura, ahora):
-        _, conocidas = emparejar(suelo, tuple(self._ausente_desde))
+        nuevas, conocidas = emparejar(suelo, tuple(self._ausente_desde))
         actuales = dict.fromkeys(suelo)
         for pieza, desde in zip(conocidas, self._ausente_desde.values(), strict=True):
-            if pieza in actuales:
+            sustituida = any(_cerca(nueva, pieza) for nueva in nuevas)
+            if pieza in actuales or sustituida:
                 continue
             if _tapada(pieza, lectura):
                 actuales[pieza] = None
@@ -146,6 +158,8 @@ def seleccionar(piezas, paso, lectura):
     try:
         return elegir_pieza(piezas, paso, origen(paso, lectura))
     except PiezaNoVista:
+        if "numero" in paso:
+            raise
         return None
 
 
@@ -155,14 +169,18 @@ def vecinas(piezas, objetivo):
     return [
         pieza
         for pieza in piezas
-        if pieza is not objetivo and _misma(pieza, objetivo, margen)
+        if pieza is not objetivo and _cerca(pieza, objetivo, margen)
     ]
 
 
 def localizar(piezas, objetivo, entorno=None):
     """Sin entorno se confirma la llegada. Tras el agarre se descuenta el entorno previo."""
     if entorno is not None:
-        piezas, _ = emparejar(piezas, entorno, objetivo)
-    margen = MISMA_PIEZA_CM if entorno is None else EMPUJE_CM
-    cercanas = _cercanas(piezas, objetivo, margen)
-    return cercanas[0] if cercanas else None
+        # Lo que quede en su sitio es la misma pieza aunque le hayan cambiado el número.
+        libres, _ = emparejar(piezas, entorno, objetivo)
+        restos = [pieza for pieza in libres if _cerca(pieza, objetivo, EMPUJE_CM)]
+        return next(iter(ordenar_por_distancia(restos, objetivo.punto)), None)
+    iguales = [pieza for pieza in piezas if pieza.numero == objetivo.numero]
+    if objetivo.numero is not None and len(iguales) > 1:
+        return None
+    return next(iter(_cercanas(piezas, objetivo, MISMA_PIEZA_CM)), None)

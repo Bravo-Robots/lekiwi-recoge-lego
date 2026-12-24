@@ -34,6 +34,7 @@ TAMANOS_PIEZA = tuple(PIEZAS_EXISTENTES)
 COLORES_PIEZA = ("azul", "amarillo", "naranja", "verde", "morado", "blanco")
 CUAL_POR_DEFECTO = "cercana"
 CUALES_PIEZA = (CUAL_POR_DEFECTO, "lejana")
+NUMERO_PIEZA_MINIMO = 1
 CUANTAS_MINIMO = 1
 CUANTAS_MAXIMO = 20
 CUANTAS_TODAS = "todas"
@@ -51,7 +52,20 @@ LADOS_PANTALLA = {
     "abajo": 270,
     "abajo derecha": 315,
 }
+# Rumbos fijos de la malla: este hacia la letra M (0°), norte hacia la fila 13 (90°).
+PUNTOS_CARDINALES = {
+    "este": 0,
+    "noreste": 45,
+    "norte": 90,
+    "noroeste": 135,
+    "oeste": 180,
+    "suroeste": 225,
+    "sur": 270,
+    "sureste": 315,
+}
 LADOS_ROBOT = {"delante": 0, "tu izquierda": 90, "atras": 180, "tu derecha": 270}
+DIRECCIONES_ABSOLUTAS = (*LADOS_PANTALLA, *PUNTOS_CARDINALES)
+DIRECCIONES_MOVER = (*DIRECCIONES_ABSOLUTAS, *LADOS_ROBOT)
 TEXTOS_LADO_ROBOT = {
     "delante": "Avanzar {} cm",
     "tu izquierda": "Mover {} cm a la izquierda del robot",
@@ -79,7 +93,7 @@ ACCIONES_PLAN = frozenset(
 CLAVES_IR = frozenset({"accion", "casilla", "giro", "rumbo"})
 CLAVES_GIRAR = frozenset({"accion", "grados"})
 CLAVES_ORIENTAR = frozenset({"accion", "rumbo", "hacia"})
-CLAVES_PIEZA = frozenset({"cual", "color", "tamano", "respecto", "lado"})
+CLAVES_PIEZA = frozenset({"numero", "cual", "color", "tamano", "respecto", "lado"})
 CLAVES_ACERCARSE = CLAVES_PIEZA | {"accion"}
 CLAVES_RECOGER = CLAVES_PIEZA | {"accion", "cuantas", "depositar"}
 CLAVES_MIRAR = CLAVES_PIEZA | {"accion", "casilla"}
@@ -160,8 +174,7 @@ def _validar_paso_ir(paso: dict[str, Any]) -> dict[str, Any]:
 
 def _validar_paso_mover(paso: dict[str, Any]) -> dict[str, Any]:
     _exigir_claves(paso, CLAVES_MOVER)
-    direcciones = (*LADOS_PANTALLA, *LADOS_ROBOT)
-    hacia = _validar_opcion(paso.get("hacia"), direcciones, "hacia")
+    hacia = _validar_opcion(paso.get("hacia"), DIRECCIONES_MOVER, "hacia")
     recorrido = _validar_entero_rango(
         paso.get("cm"),
         (RECORRIDO_MINIMO_CM, RECORRIDO_MAXIMO_CM),
@@ -176,7 +189,7 @@ def _validar_paso_orientar(paso: dict[str, Any]) -> dict[str, Any]:
         return {"accion": "orientar", "rumbo": _validar_rumbo(paso.get("rumbo"))}
     if "rumbo" in paso:
         raise ValueError("Un paso «orientar» lleva rumbo o hacia, no ambos.")
-    hacia = _validar_opcion(paso["hacia"], tuple(LADOS_PANTALLA), "hacia")
+    hacia = _validar_opcion(paso["hacia"], DIRECCIONES_ABSOLUTAS, "hacia")
     return {"accion": "orientar", "hacia": hacia}
 
 
@@ -187,12 +200,24 @@ def _validar_opcion(valor: Any, opciones: tuple[str, ...], nombre_campo: str) ->
     return valor
 
 
+def _validar_numero_pieza(valor: Any) -> int:
+    if not _es_entero_estricto(valor) or valor < NUMERO_PIEZA_MINIMO:
+        raise ValueError(
+            f"El campo numero debe ser un entero mayor o igual que {NUMERO_PIEZA_MINIMO}."
+        )
+    return valor
+
+
 def _validar_criterio_pieza(paso: dict[str, Any]) -> dict[str, Any]:
-    """Cuál de las que cumplen: por su lado de la pantalla o por distancia."""
+    """Cuál de las que cumplen: por número, por lado o por distancia."""
+    if "numero" in paso:
+        if {"cual", "respecto", "lado"} & set(paso):
+            raise ValueError("Una pieza con numero no admite cual, respecto ni lado.")
+        return {"numero": _validar_numero_pieza(paso["numero"])}
     if "lado" in paso:
         if {"cual", "respecto"} & set(paso):
             raise ValueError("Una pieza se elige con lado, o con cual y respecto.")
-        lado = _validar_opcion(paso["lado"], tuple(LADOS_PANTALLA), "lado")
+        lado = _validar_opcion(paso["lado"], DIRECCIONES_ABSOLUTAS, "lado")
         return {"lado": lado}
     cual = _validar_opcion(paso.get("cual", CUAL_POR_DEFECTO), CUALES_PIEZA, "cual")
     if "respecto" not in paso:
@@ -235,6 +260,10 @@ def _validar_paso_recoger(paso: dict[str, Any]) -> dict[str, Any]:
     if cuantas != CUANTAS_POR_DEFECTO and not depositar:
         raise ValueError(
             "Solo puedo llevar una pieza en la pinza: si son varias, tengo que dejarlas en la caja."
+        )
+    if "numero" in paso and cuantas != CUANTAS_POR_DEFECTO:
+        raise ValueError(
+            "Un número señala una sola pieza: no puede ir con varias ni «todas»."
         )
     return {
         "accion": "recoger",
@@ -327,7 +356,18 @@ def _resumen_mover(paso: dict[str, Any]) -> str:
     hacia, recorrido = paso["hacia"], paso["cm"]
     if hacia in TEXTOS_LADO_ROBOT:
         return TEXTOS_LADO_ROBOT[hacia].format(recorrido)
+    if hacia in PUNTOS_CARDINALES:
+        return f"Mover {recorrido} cm al {hacia}"
     return f"Mover {recorrido} cm {_lado_texto(hacia)} en la pantalla"
+
+
+def _resumen_orientar(paso: dict[str, Any]) -> str:
+    if "hacia" not in paso:
+        return f"Orientar a {paso['rumbo']}°"
+    hacia = paso["hacia"]
+    if hacia in PUNTOS_CARDINALES:
+        return f"Mirar al {hacia}"
+    return f"Mirar {_lado_texto(hacia)} en la pantalla"
 
 
 def _destino_texto(casilla: str) -> str:
@@ -344,13 +384,22 @@ def _color_femenino(color: str, plural: bool = False) -> str:
 
 
 def _criterio_lado(lado: str) -> str:
+    if lado in PUNTOS_CARDINALES:
+        return f"del {lado}"
     return f"de {_lado_texto(lado).removeprefix('a ')}"
+
+
+def _criterio_pieza(paso: dict[str, Any]) -> str:
+    if "numero" in paso:
+        return str(paso["numero"])
+    if "lado" in paso:
+        return _criterio_lado(paso["lado"])
+    return f"más {paso['cual']}"
 
 
 def _descripcion_pieza(paso: dict[str, Any]) -> str:
     color = _color_femenino(paso.get("color", ""))
-    criterio = _criterio_lado(paso["lado"]) if "lado" in paso else f"más {paso['cual']}"
-    partes = ["pieza", paso.get("tamano", ""), color, criterio]
+    partes = ["pieza", paso.get("tamano", ""), color, _criterio_pieza(paso)]
     if "respecto" in paso:
         partes.append(_destino_texto(paso["respecto"]))
     return " ".join(parte for parte in partes if parte)
@@ -404,10 +453,8 @@ def _resumen_paso(paso: dict[str, Any]) -> str:
     if accion == "girar":
         grados = paso["grados"]
         return f"Girar {abs(grados)}° a la {_sentido_texto(grados)}"
-    if accion == "orientar" and "hacia" in paso:
-        return f"Mirar {_lado_texto(paso['hacia'])} en la pantalla"
     if accion == "orientar":
-        return f"Orientar a {paso['rumbo']}°"
+        return _resumen_orientar(paso)
     if accion == "mirar":
         return f"Mirar {_destino_texto(paso['casilla'])}"
     if accion == "mover":

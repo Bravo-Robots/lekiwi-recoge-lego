@@ -13,8 +13,8 @@ from tripode import LecturaNavegacion
 
 ROBOT = Postura(65, 65, -90)
 CAJA = Postura(119, 69, 88)
-LEJOS = PiezaSituada("2x4 morado", "B2", 15, 15)
-CERCA = PiezaSituada("2x2 azul", "G5", 65, 45)
+LEJOS = PiezaSituada("2x4 morado", "B2", 15, 15, 4)
+CERCA = PiezaSituada("2x2 azul", "G5", 65, 45, 1)
 PLAN = [{"accion": "girar", "grados": 90}]
 
 
@@ -61,8 +61,8 @@ def test_la_ia_recibe_todo_lo_necesario_para_moverse():
         },
         "deposito": "L7",
         "piezas": [
-            {"pieza": "2x2 azul", "casilla": "G5", "distancia_cm": 20},
-            {"pieza": "2x4 morado", "casilla": "B2", "distancia_cm": 71},
+            {"numero": 1, "pieza": "2x2 azul", "casilla": "G5", "distancia_cm": 20},
+            {"numero": 4, "pieza": "2x4 morado", "casilla": "B2", "distancia_cm": 71},
         ],
     }
 
@@ -75,7 +75,19 @@ def test_no_ver_la_malla_no_es_lo_mismo_que_no_ver_piezas(piezas, esperado):
 def test_sin_ver_el_robot_las_piezas_van_sin_distancia():
     situacion, _, _ = _situacion(robot=None, caja=None)
     assert situacion["casilla"] is situacion["rumbo"] is situacion["deposito"] is None
-    assert situacion["piezas"][0] == {"pieza": "2x4 morado", "casilla": "B2"}
+    assert situacion["piezas"][0] == {
+        "numero": 4,
+        "pieza": "2x4 morado",
+        "casilla": "B2",
+    }
+
+
+def test_pieza_sin_numero_expone_none():
+    sin_numero = PiezaSituada("2x4 verde", "E3", 45, 25)
+    situacion, _, _ = _situacion(piezas=(sin_numero,))
+    assert situacion["piezas"] == [
+        {"numero": None, "pieza": "2x4 verde", "casilla": "E3", "distancia_cm": 45}
+    ]
 
 
 @pytest.mark.parametrize("sin_tripode", [True, False])

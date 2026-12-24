@@ -1030,3 +1030,121 @@ def test_caja_recordada_no_acumula_alertas():
         assert mundo.paso.actualizar(lectura, mundo.ahora) == PARADA
     assert not mundo.viajes
     assert mundo.terminar() == "He dejado 1 pieza morada en la caja."
+
+
+def test_recoger_numero_no_agarra_vecina_contigua_si_desaparece():
+    pieza_cuatro = replace(CERCA, numero=4)
+    pieza_cinco = replace(CONTIGUA, numero=5)
+    orden = {"accion": "recoger", "numero": 4, "color": "morado", "depositar": False}
+    mundo = _Mundo((pieza_cuatro, pieza_cinco)).iniciar(orden)
+    mundo.ciclo()
+    assert mundo.viajes == [pieza_cuatro]
+    mundo.visibles = (pieza_cinco,)
+    mensaje = mundo.terminar()
+    assert not mundo.brazo.ordenes
+    assert not mundo.retiradas
+    assert "4" in mensaje and "0 piezas" in mensaje
+
+
+def test_recoger_numero_no_agarra_si_cambia_de_numero():
+    pieza_cuatro = replace(CERCA, numero=4)
+    orden = {"accion": "recoger", "numero": 4, "color": "morado", "depositar": False}
+    mundo = _Mundo((pieza_cuatro,)).iniciar(orden)
+    mundo.ciclo()
+    mundo.visibles = (replace(CERCA, numero=5),)
+    mensaje = mundo.terminar()
+    assert not mundo.brazo.ordenes
+    assert "4" in mensaje and "0 piezas" in mensaje
+
+
+def test_recoger_numero_no_agarra_si_aparece_duplicado_en_marcha():
+    pieza_cuatro = replace(CERCA, numero=4)
+    duplicada = replace(LEJOS, numero=4)
+    orden = {"accion": "recoger", "numero": 4, "color": "morado", "depositar": False}
+    mundo = _Mundo((pieza_cuatro,)).iniciar(orden)
+    mundo.ciclo()
+    mundo.visibles = (pieza_cuatro, duplicada)
+    mensaje = mundo.terminar()
+    assert not mundo.brazo.ordenes
+    assert mundo.viajes == [pieza_cuatro]
+    assert "4" in mensaje and "0 piezas" in mensaje
+
+
+def test_recoger_numero_inexistente_o_color_distinto_dice_el_numero():
+    pieza_cuatro = replace(CERCA, numero=4)
+    mundo_ausente = _Mundo((pieza_cuatro,)).iniciar(
+        {"accion": "recoger", "numero": 9, "color": "morado"}
+    )
+    assert "No veo la pieza 9" in mundo_ausente.terminar()
+    assert not mundo_ausente.viajes
+    mundo_color = _Mundo((pieza_cuatro,)).iniciar(
+        {"accion": "recoger", "numero": 4, "color": "verde"}
+    )
+    assert mundo_color.terminar() == "La 4 es 2x4 morado."
+    assert not mundo_color.viajes
+
+
+def test_recoger_numero_duplicado_no_mueve_y_dice_el_numero():
+    piezas = (replace(CERCA, numero=4), replace(LEJOS, numero=4))
+    mundo = _Mundo(piezas).iniciar({"accion": "recoger", "numero": 4})
+    mensaje = mundo.terminar()
+    assert not mundo.viajes and not mundo.brazo.ordenes
+    assert "4" in mensaje
+
+
+@pytest.mark.parametrize("otra", [CONTIGUA, CERCA])
+def test_recordar_la_pieza_tapada_no_vale_si_en_su_sitio_hay_otra(otra):
+    pieza_cuatro = replace(CERCA, numero=4)
+    orden = {"accion": "recoger", "numero": 4, "color": "morado", "depositar": False}
+    mundo = _Mundo((pieza_cuatro,)).iniciar(orden)
+    mundo.ciclo()
+    mundo.robot = replace(ROBOT, x=pieza_cuatro.x, y=pieza_cuatro.y - 30)
+    mundo.visibles = (replace(otra, numero=5),)
+    mensaje = mundo.terminar()
+    assert not mundo.brazo.ordenes
+    assert "4" in mensaje and "0 piezas" in mensaje
+
+
+def test_un_numero_duplicado_al_comprobar_no_cuenta_como_cogida():
+    pieza_cuatro = replace(CERCA, numero=4)
+    mundo = _Mundo((pieza_cuatro,)).iniciar({"accion": "recoger", "numero": 4})
+    mundo.brazo.resultados.extend(["falsa"] * 3)
+    mundo.hasta(lambda: mundo.brazo.ordenes)
+    mundo.visibles = (pieza_cuatro, replace(LEJOS, numero=4))
+    mensaje = mundo.terminar()
+    assert "He dejado 0 piezas" in mensaje and "4" in mensaje
+    assert not mundo.retiradas
+
+
+def test_una_pieza_sustituida_no_se_recupera_de_la_memoria():
+    pieza_cuatro = replace(CERCA, numero=4)
+    orden = {"accion": "recoger", "numero": 4, "color": "morado", "depositar": False}
+    mundo = _Mundo((pieza_cuatro,)).iniciar(orden)
+    mundo.ciclo()
+    mundo.robot = TAPANDO
+    vistas = iter([(replace(CERCA, numero=5),)])
+    mundo.piezas = lambda: next(vistas, ())
+    mensaje = mundo.terminar()
+    assert not mundo.brazo.ordenes
+    assert "4" in mensaje and "0 piezas" in mensaje
+
+
+def test_por_color_da_igual_que_cambie_el_numero():
+    orden = {"accion": "recoger", "color": "morado", "depositar": False, "cuantas": 1}
+    mundo = _Mundo((replace(CERCA, numero=4),)).iniciar(orden)
+    mundo.ciclo()
+    mundo.visibles = (replace(CERCA, numero=5),)
+    assert mundo.terminar() == "He cogido 1 pieza morada."
+    assert len(mundo.viajes) == 1
+
+
+@pytest.mark.parametrize("numero", [{}, {"numero": 4}])
+def test_coge_la_tapada_aunque_se_vea_su_vecina_pegada(numero):
+    orden = {"accion": "recoger", "color": "morado", "depositar": False, "cuantas": 1}
+    pegada = replace(CONTIGUA, numero=5)
+    mundo = _Mundo((replace(CERCA, numero=4), pegada)).iniciar(orden | numero)
+    mundo.ciclo()
+    mundo.robot = TAPANDO
+    mundo.piezas = lambda: (pegada,)
+    mundo.hasta(lambda: mundo.brazo.ordenes)
+    assert mundo.brazo.ordenes == ["coger"]

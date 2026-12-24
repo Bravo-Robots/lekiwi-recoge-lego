@@ -20,18 +20,25 @@ DATOS_CAMARA = ("casilla", "rumbo", "inicio", "malla", "deposito", "piezas")
 # --- Internas ---
 
 
+def _describir_pieza(pieza, origen=None):
+    datos = {
+        "numero": pieza.numero,
+        "pieza": pieza.etiqueta,
+        "casilla": pieza.casilla,
+    }
+    if origen is not None:
+        datos["distancia_cm"] = round(math.dist(pieza.punto, origen))
+    return datos
+
+
 def _describir_piezas(piezas, robot):
     if piezas is None:
         return None
     if robot is None:
-        return [{"pieza": pieza.etiqueta, "casilla": pieza.casilla} for pieza in piezas]
+        return [_describir_pieza(pieza) for pieza in piezas]
     origen = robot.x, robot.y
     return [
-        {
-            "pieza": pieza.etiqueta,
-            "casilla": pieza.casilla,
-            "distancia_cm": round(math.dist(pieza.punto, origen)),
-        }
+        _describir_pieza(pieza, origen)
         for pieza in ordenar_por_distancia(piezas, origen)
     ]
 

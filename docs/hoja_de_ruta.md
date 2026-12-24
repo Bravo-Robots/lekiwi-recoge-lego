@@ -42,7 +42,7 @@
 ## 4 · Aprender el agarre ⬜
 - ~20–25 demostraciones por tamaño desde la postura de llegada (variando ángulos, ligeros desplazamientos y todos los colores).
 - Revisar las demos antes de entrenar y descartar las malas.
-- Políticas: pi0.5, GR00T y una tercera (ver decisiones pendientes). SmolVLA y ACT descartadas: en proyectos anteriores no distinguían colores (SmolVLA) ni aprendían con pocas demos (ACT).
+- Políticas: pi0.5, VLA-JEPA (sustituye a GR00T) y quizá una tercera (ver decisiones pendientes). SmolVLA y ACT descartadas: en proyectos anteriores no distinguían colores (SmolVLA) ni aprendían con pocas demos (ACT).
 - Todas con el mismo dataset, entrenadas en el GX10, y probadas igual: mismas casillas de la malla, posiciones y cuenta de aciertos con el vídeo del trípode.
 - **Hecho cuando:** coge la pieza desde la postura de llegada en 8 de cada 10 intentos y la deja lista para llevar a la caja.
 

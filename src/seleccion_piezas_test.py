@@ -6,7 +6,7 @@ import pytest
 
 from malla import Postura
 from malla_test import _malla_real
-from piezas_malla import PiezaSituada
+from piezas_malla import PiezaNoVista, PiezaSituada
 from seleccion_piezas import (
     MemoriaSuelo,
     emparejar,
@@ -44,6 +44,21 @@ def test_derecha_de_pantalla(camara, esperada):
     piezas = [OBJETIVO, ARRIBA, DERECHA]
     assert seleccionar(piezas, PASO, lectura) == esperada
     assert seleccionar([esperada], dict(PASO, lado="izquierda"), lectura) is None
+
+
+@pytest.mark.parametrize(
+    "camara",
+    [(50, -165, 134), (295, 60, 134), (65, 295, 134), (-165, 60, 134)],
+)
+def test_puntos_cardinales_no_dependen_de_la_camara(camara):
+    lectura = LecturaNavegacion(0, _malla_real(camara), ROBOT)
+    piezas = [OBJETIVO, ARRIBA, DERECHA]
+    assert seleccionar(piezas, {"lado": "este"}, lectura) == DERECHA
+    assert seleccionar(piezas, {"lado": "norte"}, lectura) == ARRIBA
+    assert seleccionar(piezas, {"lado": "sureste"}, lectura) == DERECHA
+    assert (
+        seleccionar([OBJETIVO], {"cuantas": "todas", "lado": "este"}, lectura) is None
+    )
 
 
 def test_emparejamiento_uno_a_uno_con_ruido():
@@ -105,3 +120,22 @@ def test_lo_que_se_quita_a_la_vista_no_reaparece_al_taparlo():
     assert memoria.completar([], lejos, 3) == []
     assert memoria.completar([], lejos, 5) == []
     assert memoria.completar([], tapando, 6) == []
+
+
+def test_localizar_respeta_el_numero_y_rechaza_duplicados():
+    cuatro = replace(OBJETIVO, numero=4)
+    cinco = replace(CONTIGUA, numero=5)
+    assert localizar([cinco], cuatro) is None
+    assert localizar([replace(OBJETIVO, numero=5)], cuatro) is None
+    assert localizar([cuatro, replace(ARRIBA, numero=4)], cuatro) is None
+    assert localizar([cuatro, cinco], cuatro) == cuatro
+    assert vecinas([cuatro, cinco], cuatro) == [cinco]
+
+
+def test_seleccionar_por_numero_propaga_motivo_con_numero():
+    lectura = LecturaNavegacion(0, _malla_real(), ROBOT)
+    cuatro = replace(OBJETIVO, numero=4)
+    with pytest.raises(PiezaNoVista, match="No veo la pieza 9"):
+        seleccionar([cuatro], {"numero": 9}, lectura)
+    with pytest.raises(PiezaNoVista, match=r"^La 4 es 2x4 morado\.$"):
+        seleccionar([cuatro], {"numero": 4, "color": "verde"}, lectura)

@@ -2349,3 +2349,94 @@ def test_una_pieza_en_la_caja_no_cambia_el_ir_al_deposito(casilla):
     simulador.control.ejecutar([{"accion": "ir", "casilla": casilla}])
     assert simulador.control.estado()["destino"] == modulo_viaje.DEPOSITO
     simulador.control.cancelar()
+
+
+CAMARAS_CARDINALES = (
+    ((50, -165, 134), 0),
+    ((295, 60, 134), 90),
+    ((50, 285, 134), 180),
+)
+
+
+def _simulador_con_camara(inicio, camara, rumbo_esperado):
+    simulador = Simulador(inicio)
+    simulador.malla = _malla_real(camara)
+    assert malla_vista.rumbo_derecha(simulador.malla) == rumbo_esperado
+    simulador.avanzar(1)
+    return simulador
+
+
+@pytest.mark.parametrize(("camara", "rumbo_pantalla"), CAMARAS_CARDINALES)
+@pytest.mark.parametrize(
+    ("hacia", "casilla_esperada", "punto_esperado"),
+    [
+        ("norte", "G9", (65, 85)),
+        ("este", "I7", (85, 65)),
+    ],
+)
+def test_mover_en_puntos_cardinales_es_fijo_a_la_malla(
+    camara, rumbo_pantalla, hacia, casilla_esperada, punto_esperado
+):
+    simulador = _simulador_con_camara(Postura(65, 65, 0), camara, rumbo_pantalla)
+    _ejecutar(simulador, {"accion": "mover", "hacia": hacia, "cm": 20})
+    _comprobar_postura(simulador, punto_esperado, 0)
+    assert (
+        malla_vista.casilla_de_postura(simulador.malla, simulador.robot)
+        == casilla_esperada
+    )
+
+
+@pytest.mark.parametrize(("camara", "rumbo_pantalla"), CAMARAS_CARDINALES)
+def test_orientar_hacia_sureste_acaba_en_315(camara, rumbo_pantalla):
+    simulador = _simulador_con_camara(Postura(65, 65, 90), camara, rumbo_pantalla)
+    _ejecutar(simulador, {"accion": "orientar", "hacia": "sureste"})
+    _comprobar_postura(simulador, (65, 65), 315)
+
+
+@pytest.mark.parametrize(("camara", "rumbo_pantalla"), CAMARAS_CARDINALES)
+def test_pieza_mas_al_este_es_la_de_mayor_x(camara, rumbo_pantalla):
+    simulador = _simulador_con_camara(Postura(45, 55, 90), camara, rumbo_pantalla)
+    simulador.vistas = (
+        PiezaSituada("2x4 morado", "C10", 25, 95, 1),
+        PiezaSituada("2x4 morado", "G11", 65, 105, 2),
+        PiezaSituada("2x4 morado", "K5", 105, 45, 3),
+    )
+    mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", "lado": "este"})
+    assert mensaje == "Destino alcanzado."
+    _comprobar_ante(simulador, (105, 45))
+
+
+def test_acercarse_por_numero_elige_esa_pieza_aunque_haya_otra_igual_mas_cerca():
+    simulador = Simulador(Postura(65, 35, 90))
+    simulador.vistas = (
+        PiezaSituada("2x4 morado", "G7", 65, 65, 1),
+        PiezaSituada("2x4 morado", "C10", 25, 95, 4),
+    )
+    mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", "numero": 4})
+    assert mensaje == "Destino alcanzado."
+    _comprobar_ante(simulador, (25, 95))
+
+
+def test_numero_inexistente_avisa_y_no_mueve_el_robot():
+    inicio = Postura(65, 35, 90)
+    simulador = Simulador(inicio)
+    simulador.vistas = (PiezaSituada("2x4 morado", "G7", 65, 65, 1),)
+    with pytest.raises(ViajeRechazado, match="No veo la pieza 9 en la malla"):
+        simulador.control.ejecutar([{"accion": "acercarse", "numero": 9}])
+    assert simulador.orden == PARADA
+    assert not simulador.control.estado()["activo"]
+    assert simulador.robot == inicio
+
+
+def test_numero_duplicado_en_acercarse_avisa_y_no_mueve_el_robot():
+    inicio = Postura(65, 35, 90)
+    simulador = Simulador(inicio)
+    simulador.vistas = (
+        PiezaSituada("2x4 morado", "C10", 25, 95, 4),
+        PiezaSituada("2x4 morado", "G7", 65, 65, 4),
+    )
+    with pytest.raises(ViajeRechazado, match="4"):
+        simulador.control.ejecutar([{"accion": "acercarse", "numero": 4}])
+    assert simulador.orden == PARADA
+    assert not simulador.control.estado()["activo"]
+    assert simulador.robot == inicio

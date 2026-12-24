@@ -181,3 +181,9 @@ def test_numero_con_rasgos_distintos_dice_cual_es(rasgo):
 def test_numero_ausente_no_elige_otra_igual():
     with pytest.raises(PiezaNoVista, match="No veo la pieza 4"):
         elegir_pieza((replace(MORADA, numero=3),), {"numero": 4}, ORIGEN)
+
+
+def test_numero_duplicado_se_rechaza_y_dice_el_numero():
+    piezas = (replace(MORADA, numero=4), replace(MORADA_LEJOS, numero=4))
+    with pytest.raises(PiezaNoVista, match="4"):
+        elegir_pieza(piezas, {"numero": 4}, ORIGEN)

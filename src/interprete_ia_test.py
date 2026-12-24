@@ -825,3 +825,125 @@ def test_rechaza_recoger_y_depositar_invalidos_del_modelo(
     assert resultado["accion"] == "ninguna"
     assert resultado["pasos"] == []
     assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
+
+
+# --- Pruebas de números de pieza y puntos cardinales ---
+
+
+def test_prompt_incluye_numeros_cardinales_y_ve_a_coger() -> None:
+    for texto in (
+        "ve a por la pieza 1",
+        "la naranja 1",
+        "recoge la 4",
+        "mira a la 3",
+        "muévete dos casillas al norte",
+        "gira hacia el sureste",
+        "ve a por la pieza que está más al este",
+        "norte",
+        "sureste",
+        '{"accion":"recoger","cuantas":1,"depositar":false,"color":"verde","cual":"cercana"}',
+        '{"accion":"acercarse","cual":"cercana","color":"blanco"}',
+    ):
+        assert texto in INSTRUCCIONES
+
+
+@pytest.mark.parametrize(
+    ("paso", "esperado"),
+    [
+        (
+            {"accion": "acercarse", "numero": "1"},
+            {"accion": "acercarse", "numero": 1},
+        ),
+        (
+            {"accion": "acercarse", "numero": "uno", "color": "naranjas"},
+            {"accion": "acercarse", "numero": 1, "color": "naranja"},
+        ),
+        (
+            {"accion": "mirar", "numero": 3.0, "casilla": None},
+            {"accion": "mirar", "numero": 3},
+        ),
+        (
+            {"accion": "recoger", "numero": "4"},
+            {"accion": "recoger", "cuantas": 1, "depositar": True, "numero": 4},
+        ),
+        (
+            {"accion": "mover", "hacia": "al norte", "cm": 20},
+            {"accion": "mover", "hacia": "norte", "cm": 20},
+        ),
+        (
+            {"accion": "mover", "hacia": "hacia el Sudeste", "cm": 30},
+            {"accion": "mover", "hacia": "sureste", "cm": 30},
+        ),
+        (
+            {"accion": "mover", "hacia": "nor-oeste", "cm": 15},
+            {"accion": "mover", "hacia": "noroeste", "cm": 15},
+        ),
+        (
+            {"accion": "orientar", "hacia": "sur este"},
+            {"accion": "orientar", "hacia": "sureste"},
+        ),
+        (
+            {"accion": "orientar", "hacia": "SE"},
+            {"accion": "orientar", "hacia": "sureste"},
+        ),
+        (
+            {"accion": "acercarse", "lado": "del este", "cual": "cercana"},
+            {"accion": "acercarse", "lado": "este"},
+        ),
+        (
+            {"accion": "recoger", "lado": "Nordeste", "color": "azules"},
+            {
+                "accion": "recoger",
+                "cuantas": 1,
+                "depositar": True,
+                "lado": "noreste",
+                "color": "azul",
+            },
+        ),
+    ],
+)
+def test_normaliza_numeros_de_pieza_y_cardinales(
+    servidor, paso: dict[str, Any], esperado: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase")
+    assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}
+
+
+@pytest.mark.parametrize(
+    "paso",
+    [
+        {"accion": "acercarse", "numero": 0},
+        {"accion": "acercarse", "numero": True},
+        {"accion": "acercarse", "numero": ""},
+        {"accion": "acercarse", "numero": None},
+        {"accion": "recoger", "numero": ""},
+        {"accion": "recoger", "numero": None},
+        {"accion": "acercarse", "numero": 1, "cual": "cercana"},
+        {"accion": "acercarse", "numero": 1, "cual": "lejana"},
+        {"accion": "acercarse", "numero": 1, "respecto": "C4"},
+        {"accion": "acercarse", "numero": 1, "respecto": "robot"},
+        {"accion": "recoger", "numero": 4, "cual": "cercana"},
+        {"accion": "recoger", "numero": 4, "respecto": "el robot"},
+        {"accion": "acercarse", "numero": 1, "lado": "este"},
+        {"accion": "acercarse", "numero": "-uno"},
+        {"accion": "acercarse", "numero": "4°"},
+        {"accion": "recoger", "numero": "4º"},
+        {"accion": "recoger", "numero": 4, "cuantas": 2},
+        {"accion": "mover", "hacia": "norte sur", "cm": 20},
+        {"accion": "mover", "hacia": "norte de la pantalla", "cm": 20},
+        {"accion": "mover", "hacia": "al norte de la pantalla", "cm": 20},
+        {"accion": "orientar", "hacia": "sureste de la pantalla"},
+        {"accion": "acercarse", "lado": "este de la pantalla"},
+        {"accion": "mover", "hacia": "norte", "cm": "9" * 350},
+        {"accion": "girar", "sentido": "derecha", "grados": "9" * 350},
+    ],
+)
+def test_rechaza_numeros_y_cardinales_invalidos_del_modelo(
+    servidor, paso: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase")
+    assert resultado["accion"] == "ninguna"
+    assert resultado["pasos"] == []
+    assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
