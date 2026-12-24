@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import threading
 import time
@@ -16,6 +17,7 @@ import malla_vista
 import tripode
 from detector_piezas import Deteccion
 from malla_test import _cuadro, _malla_real, _ver
+from odometria import Odometria
 from tripode import ConflictoVideo, Tripode, TripodeNoDisponible
 
 # --- Constantes ---
@@ -236,6 +238,42 @@ def test_postura_al_capturar_sin_mirar_el_video(camara, monkeypatch):
     vistos.clear()
     dispositivo._capturar(camara, gestor)
     assert dispositivo.lectura_navegacion() is None
+
+
+def test_con_el_aruco_tapado_sigue_por_las_ruedas(camara, monkeypatch):
+    escena = malla_vista.construir_escena(_malla_real())
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    ruedas, reloj = Odometria(), Mock(return_value=0.0)
+    dispositivo = Tripode(fuente=camara.abrir, odometria=ruedas)
+    dispositivo._detector = Mock()
+    dispositivo._detector.actualizar.return_value = ()
+    vistos = _vistos_con_robot_y_caja(escena.calculada)
+    monkeypatch.setattr(malla, "detectar", lambda imagen: vistos)
+    monkeypatch.setattr(tripode, "monotonic", reloj)
+    velocidades = {"x.vel": 0.1, "y.vel": 0.0, "theta.vel": 0.0}
+
+    def capturar(imagenes):
+        for _ in range(imagenes):
+            reloj.return_value += 0.1
+            ruedas.anotar(velocidades, reloj.return_value)
+            dispositivo._capturar(camara, gestor)
+        return dispositivo.lectura_navegacion()
+
+    velocidades["x.vel"] = 0.0
+    visto = capturar(4)
+    assert not visto.robot_estimado
+    velocidades["x.vel"] = 0.1
+    del vistos[malla.ID_ROBOT]
+    tapado = capturar(10)
+    assert tapado.robot_estimado
+    recorrido = math.dist(
+        (visto.robot.x, visto.robot.y), (tapado.robot.x, tapado.robot.y)
+    )
+    assert recorrido == pytest.approx(10, abs=0.1)
+    assert dispositivo.postura_robot() == (tapado.robot, tapado.instante)
+    reloj.return_value += 1
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.lectura_navegacion().robot is None
 
 
 def test_robot_recordado_filtra_piezas_sin_pasarse_a_navegacion(camara, monkeypatch):

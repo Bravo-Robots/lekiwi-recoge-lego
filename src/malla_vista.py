@@ -127,6 +127,8 @@ class Escena:
     version: str = field(default_factory=lambda: uuid4().hex)
     robot_para_filtro: malla.Postura | None = field(default=None, init=False)
     filtrar_hasta: float = field(default=0.0, init=False)
+    # Por dónde irá si el brazo tapa su ArUco.
+    robot_estimado: malla.Postura | None = field(default=None, init=False)
 
 
 @dataclass(frozen=True)
@@ -287,6 +289,8 @@ def _posturas(escena, vistos):
         _, altura = medidas
         centro = malla.postura(escena.calculada, esquinas, altura)
         posturas[identificador] = _desplazar(centro, DESVIO_CENTRO_CM.get(nombre, 0.0))
+    if escena.robot_estimado is not None:
+        posturas.setdefault(malla.ID_ROBOT, escena.robot_estimado)
     return posturas
 
 
@@ -302,6 +306,8 @@ def _pintar_marcador(vista, calculada, marcador):
             vista, tuple(frente[0]), tuple(frente[1]), color, GROSOR_FLECHA, cv2.LINE_AA
         )
         texto = f"ROBOT {posicion} {situado.angulo:.0f} grados"
+        if esquinas is None:
+            texto += " (sin ver)"
         limites = np.vstack((contorno, frente))
     else:
         contorno = _a_vista(esquinas)
@@ -327,7 +333,8 @@ def _pintar_vista(escena, imagen, vistos):
     for nombre, i, (_, altura), color in escena.marcadores:
         if i not in posturas:
             continue
-        marcador = (nombre, vistos[i], altura, color, posturas[i])
+        esquinas = None if posturas[i] is escena.robot_estimado else vistos[i]
+        marcador = (nombre, esquinas, altura, color, posturas[i])
         rotulos.append(_pintar_marcador(vista, escena.calculada, marcador))
     return vista, posturas, rotulos
 

@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import fmean, median
 
 import malla
@@ -93,6 +93,8 @@ CAJA_DUDOSA = "No se puede situar con seguridad el ArUco 4 de la caja."
 PARADA = (0.0, 0.0, 0.0)
 PERDIDA_MALLA = "Se perdió la malla."
 PERDIDA_ROBOT = "Se perdió el ArUco del robot."
+HASTA_VERLO = "Gíralo con Z o X hasta que se vea."
+A_CIEGAS = " (sin ver el ArUco, con las ruedas)"
 IMAGEN_CONGELADA = "Imagen del trípode congelada."
 
 
@@ -156,12 +158,22 @@ class _GiroRelativo:
         if abs(incremento) > limite and abs(rumbo - self.rumbo_filtrado) > limite:
             return False
         self.rumbos.append(rumbo)
+        self._medir()
+        return True
+
+    def corregir(self, incremento):
+        """La cámara vuelve a verlo: su rumbo sustituye al contado con las ruedas."""
+        if self.origen is None:
+            self.origen = self.rumbo_filtrado
+        self.rumbos.extend([self.rumbos[-1] + incremento] * LECTURAS_RUMBO)
+        self._medir()
+
+    def _medir(self):
         if len(self.rumbos) == LECTURAS_RUMBO:
             self.rumbo_filtrado = median(self.rumbos)
             if self.origen is None:
                 self.origen = self.rumbo_filtrado
             self.pendiente = self.grados - (self.rumbo_filtrado - self.origen)
-        return True
 
 
 class _GiroHasta(_GiroRelativo):
@@ -224,8 +236,10 @@ def _caja_dudosa(lectura):
 def _validar_salida(lectura, ahora):
     if lectura is None:
         raise ViajeRechazado("No hay malla vigente del trípode.")
-    if lectura.robot is None or not 0 <= ahora - lectura.instante <= EDAD_MAXIMA_S:
-        raise ViajeRechazado("No hay una postura reciente del robot.")
+    if not 0 <= ahora - lectura.instante <= EDAD_MAXIMA_S:
+        raise ViajeRechazado("No hay una imagen reciente del trípode.")
+    if lectura.robot is None:
+        raise ViajeRechazado(f"No se ve el ArUco del robot. {HASTA_VERLO}")
     if not malla_vista.dentro_malla(lectura.calculada, lectura.robot):
         raise ViajeRechazado("El robot está fuera de la malla.")
     if not math.isfinite(lectura.robot.angulo):
@@ -458,6 +472,11 @@ class _Viaje:
         self.alertas_caja = 0
         self.orden = PARADA
         self.marcha = 1.0
+        self.a_ciegas = lectura.robot_estimado
+        if self._falta_verlo(lectura):
+            raise ViajeRechazado(
+                f"Tan cerca del depósito hay que ver el ArUco del robot. {HASTA_VERLO}"
+            )
         self._iniciar_tramo(ahora)
 
     def _planificar(self, lectura, objetivo):
@@ -582,6 +601,13 @@ class _Viaje:
             raise _FinViaje(f"Viaje cancelado. {alerta}")
         return alerta
 
+    def _falta_verlo(self, lectura):
+        """Junto a la caja no basta con contar las ruedas."""
+        if not lectura.robot_estimado:
+            return None
+        limite = SEPARACION_GIRO_CAJA_CM if self.giro else SEPARACION_RAPIDA_CM
+        return PERDIDA_ROBOT if self.ruta.cerca_de_caja(lectura.robot, limite) else None
+
     def _pausar(self, motivo, ahora):
         if self.pausa_desde is None:
             self.pausa_desde = ahora
@@ -609,12 +635,13 @@ class _Viaje:
 
     def _marcha_tramo(self):
         # Los márgenes junto a la caja están calculados para la velocidad normal.
-        junto_a_caja = (
-            self.destino == DEPOSITO
+        con_cuidado = (
+            self.a_ciegas
+            or self.destino == DEPOSITO
             or self.tramo.nombre == SALIDA
             or self.ruta.cerca_de_caja(self.anterior, SEPARACION_RAPIDA_CM)
         )
-        return min(1.0, self.marcha) if junto_a_caja else self.marcha
+        return min(1.0, self.marcha) if con_cuidado else self.marcha
 
     def _orden_tramo(self, robot):
         if self.tramo.nombre == GIRO:
@@ -657,22 +684,44 @@ class _Viaje:
             raise _FinViaje(f"Viaje cancelado por saltos de {tipo}.")
         return PARADA
 
+    def _es_salto(self, lectura):
+        robot = lectura.robot
+        if _distancia(self.anterior, (robot.x, robot.y)) > SALTO_MAXIMO_CM:
+            return "posición"
+        if self.giro:
+            incremento = _error_angular(self.anterior, robot.angulo)
+            intervalo = lectura.instante - self.ultima_valida
+            if not self.giro.aceptar_incremento(incremento, intervalo):
+                return "rumbo"
+        return None
+
+    def _corregir_cuenta(self, robot, ahora):
+        """El salto ya está contrastado: es lo que se desviaron las ruedas."""
+        if self.giro:
+            self.giro.corregir(_error_angular(self.anterior, robot.angulo))
+        self.anterior = robot
+        self.inicio_tramo = _punto(robot)
+        self.mejor = self.referencia = math.inf
+        lejos = _distancia(robot, self.tramo.centro) > RADIO_LLEGADA_CM
+        if lejos and self.tramo.nombre == GIRO and not self.giro:
+            # Llegó sin verse: se coloca bien antes de terminar de girar.
+            self.tramos[:0] = [replace(self.tramo, nombre=MARCHA), self.tramo]
+            self._iniciar_tramo(ahora)
+
     def _nueva_lectura(self, lectura, ahora):
         robot = lectura.robot
         if not malla_vista.dentro_malla(self.ruta.calculada, robot):
             raise _FinViaje("Viaje cancelado. El robot salió de la malla.")
         if not math.isfinite(robot.angulo):
             raise _FinViaje("Viaje cancelado por rumbo inválido.")
-        if _distancia(self.anterior, (robot.x, robot.y)) > SALTO_MAXIMO_CM:
-            return self._rechazar_salto("posición")
-        if self.giro:
-            incremento = _error_angular(self.anterior, robot.angulo)
-            intervalo = lectura.instante - self.ultima_valida
-            if not self.giro.aceptar_incremento(incremento, intervalo):
-                return self._rechazar_salto("rumbo")
+        if self.a_ciegas and not lectura.robot_estimado:
+            self._corregir_cuenta(robot, ahora)
+        elif salto := self._es_salto(lectura):
+            return self._rechazar_salto(salto)
         self.saltos = 0
         self.anterior = robot
         self.ultima_valida = lectura.instante
+        self.a_ciegas = lectura.robot_estimado
         self._vigilar_tramo(robot)
         if self.giro and self.giro.origen is None:
             return PARADA
@@ -682,7 +731,7 @@ class _Viaje:
     def actualizar(self, lectura, ahora):
         if lectura is not None and lectura.calculada is not self.ruta.calculada:
             raise _FinViaje("Viaje cancelado. Cambió la malla.")
-        motivo = _motivo_perdida(lectura, ahora)
+        motivo = _motivo_perdida(lectura, ahora) or self._falta_verlo(lectura)
         if ahora - self.ultima_valida >= PERDIDA_MAXIMA_S:
             raise _FinViaje(
                 f"Viaje cancelado. {motivo or self.perdida or PERDIDA_ROBOT}"
@@ -702,6 +751,7 @@ class _Viaje:
 
 class _Espera:
     casilla = distancia = perdida = None
+    a_ciegas = False
 
     def __init__(self, segundos, ahora):
         self.destino = f"Esperar {segundos} s"
@@ -771,6 +821,13 @@ def calcular_orden(robot, tramo, marcha=1.0):
     )
 
 
+def _narrar(viaje):
+    if viaje.perdida:
+        return f"{viaje.perdida} En espera."
+    nombre = viaje.tramo.nombre
+    return nombre.removesuffix(".") + A_CIEGAS if viaje.a_ciegas else nombre
+
+
 class Navegacion:
     def __init__(self, motor, tripode, reloj=time.monotonic):
         self._motor = motor
@@ -811,11 +868,7 @@ class Navegacion:
                 orden = viaje.actualizar(lectura, self._reloj())
                 self._motor.mover_base(*orden)
                 self._distancia = viaje.distancia
-                self._mensaje = (
-                    f"{viaje.perdida} En espera."
-                    if viaje.perdida
-                    else viaje.tramo.nombre
-                )
+                self._mensaje = _narrar(viaje)
                 return True
         except _Completado as fin:
             mensaje = str(fin)

@@ -1449,13 +1449,18 @@ class RegistroOrdenesTest(unittest.TestCase):
             patch("configuracion_ia.conexion_activa", return_value={"modelo": "m"}),
             patch("interprete_ia.interpretar_con_ia", return_value=respuesta),
         ):
-            interpretar = _crear_interprete_ia(Mock())
+            contexto = Mock()
+            contexto.tripode.resumen_ruedas.return_value = {"escala_giro": 1.1}
+            interpretar = _crear_interprete_ia(contexto)
             self.assertEqual(interpretar("¿qué ves?"), respuesta)
+            contexto.tripode = None
             interpretar("ve a G7")
             lineas = [json.loads(linea) for linea in ruta.read_text().splitlines()]
         self.assertEqual([linea["texto"] for linea in lineas], ["¿qué ves?", "ve a G7"])
         self.assertEqual(lineas[0]["situacion"], situacion)
         self.assertEqual(lineas[0]["respuesta"], respuesta)
+        ruedas = [linea["ruedas"] for linea in lineas]
+        self.assertEqual(ruedas, [{"escala_giro": 1.1}, None])
 
 
 if __name__ == "__main__":

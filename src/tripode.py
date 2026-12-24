@@ -19,6 +19,7 @@ import cv2
 import malla
 import malla_vista
 from detector_piezas import DetectorPiezas
+from odometria import Odometria
 from piezas_malla import MemoriaPiezas, PiezaSituada
 
 # --- Constantes ---
@@ -67,6 +68,7 @@ class LecturaNavegacion:
     caja_recordada: bool = False
     version_malla: str | None = None
     piezas_nuevas: tuple[PiezaSituada, ...] | None = None
+    robot_estimado: bool = False
 
 
 @dataclass
@@ -516,8 +518,9 @@ class _GestorMalla:
 class Tripode:
     """La fuente abre un contexto con read() de OpenCV. Las órdenes esperan al hilo de captura."""
 
-    def __init__(self, carpeta=CARPETA_VIDEOS, fuente=None):
+    def __init__(self, carpeta=CARPETA_VIDEOS, fuente=None, odometria=None):
         self._carpeta = Path(carpeta)
+        self._odometria = odometria or Odometria()
         self._fuente = fuente or malla_vista.abrir_camara
         self._bloqueo = threading.Lock()
         self._bloqueo_video = threading.Lock()
@@ -592,6 +595,20 @@ class Tripode:
         self._ultima_deteccion = piezas
         return malla_vista.situar_piezas(escena, posturas, piezas)
 
+    def resumen_ruedas(self):
+        return self._odometria.resumen()
+
+    def _estimar_robot(self, escena, instante):
+        if escena is not None:
+            escena.robot_estimado = self._odometria.estimar(instante, escena.calculada)
+
+    def _leer_robot(self, escena, posturas, instante):
+        vista = posturas.get(malla.ID_ROBOT)
+        if vista is escena.robot_estimado:
+            vista = None
+        robot, estimado = self._odometria.elegir(vista, instante, escena.calculada)
+        return {"robot": robot, "robot_estimado": estimado}
+
     def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)
         instante = monotonic()
@@ -602,6 +619,7 @@ class Tripode:
             return
         estado_malla = gestor.actualizar(vistos)
         piezas = self._detector.actualizar(imagen, gestor.escena)
+        self._estimar_robot(gestor.escena, instante)
         jpeg, posturas = malla_vista.vista_con_posturas(
             gestor.escena, imagen, (vistos, piezas or [])
         )
@@ -610,11 +628,11 @@ class Tripode:
             lectura = LecturaNavegacion(
                 instante,
                 gestor.escena.calculada,
-                posturas.get(malla.ID_ROBOT),
-                posturas.get(malla.ID_CAJA),
+                caja=posturas.get(malla.ID_CAJA),
                 version_malla=gestor.escena.version,
                 caja_dudosa=malla.ID_CAJA in vistos and malla.ID_CAJA not in posturas,
                 piezas_nuevas=self._situar_nuevas(gestor.escena, posturas, piezas),
+                **self._leer_robot(gestor.escena, posturas, instante),
             )
         with self._bloqueo_video:
             if not gestor.parada.is_set():

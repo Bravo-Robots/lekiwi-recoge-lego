@@ -27,6 +27,7 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 import grabacion_dataset
 import grabacion_motor as motor
 from grabacion_dataset import CAMARAS, FICHAS, REPOSITORIO
+from malla import Postura
 
 # --- Constantes ---
 
@@ -81,6 +82,7 @@ class Host:
         self.contexto = zmq.Context()
         self.hilo = threading.Thread(target=self._ejecutar)
         self.rutas = {ORDENES: ORDENES, OBSERVACIONES: OBSERVACIONES}
+        self.velocidades = motor.BASE_QUIETA
 
     def _ejecutar(self):
         with (
@@ -109,7 +111,7 @@ class Host:
             return
         cabecera = {f"arm_{nombre}.pos": 0.0 for nombre in ARTICULACIONES}
         cabecera.update(
-            {"_cams": CAMARAS, "arm_shoulder_pan.pos": 1.0, **motor.BASE_QUIETA}
+            {"_cams": CAMARAS, "arm_shoulder_pan.pos": 1.0, **self.velocidades}
         )
         # LeKiwi Host entrega matrices RGB directamente a imencode.
         imagen = np.full(FORMA, COLORES_RGB["front"], np.uint8)
@@ -314,6 +316,18 @@ class PruebasMotor(unittest.TestCase):
         grabador.cerrar()
         grabador.cerrar()
         self.assertRaises(motor.OrdenNoPermitida, grabador.activar_seguimiento)
+
+    def test_la_odometria_cuenta_lo_que_dicen_las_ruedas(self):
+        grabador, host = self.enterContext(_sesion(self.carpeta))
+        ruedas, calculada = grabador.odometria, object()
+        host.velocidades = {"x.vel": 0.1, "y.vel": 0.0, "theta.vel": 0.0}
+        inicio = Postura(50.0, 50.0, 90.0)
+        _esperar(lambda: ruedas.situar(inicio, time.monotonic(), calculada))
+        time.sleep(0.5)
+        estimada = ruedas.estimar(time.monotonic(), calculada)
+        self.assertAlmostEqual(estimada.x, 50, delta=0.1)
+        self.assertAlmostEqual(estimada.y, 55, delta=2)
+        self.assertAlmostEqual(estimada.angulo, 90)
 
     def test_pausa_en_marcha(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))

@@ -95,6 +95,19 @@ class MallaVistaTest(unittest.TestCase):
         self.assertTrue(_hay_color(vista, malla_vista.NARANJA))
         self.assertFalse(_hay_color(vista, malla_vista.ROJO))
 
+    def test_si_no_se_ve_dibuja_donde_dicen_las_ruedas(self):
+        escena, vistos = _escena_y_vistos()
+        imagen = np.full((malla.ALTO_IMAGEN, malla.ANCHO_IMAGEN, 3), 190, np.uint8)
+        escena.robot_estimado = malla.Postura(60.0, 30.0, 270.0)
+        _, posturas, rotulos = malla_vista._pintar_vista(escena, imagen, vistos)
+        self.assertIsNot(posturas[malla.ID_ROBOT], escena.robot_estimado)
+        self.assertNotIn("sin ver", rotulos[0][0])
+        del vistos[malla.ID_ROBOT]
+        vista, posturas, rotulos = malla_vista._pintar_vista(escena, imagen, vistos)
+        self.assertIs(posturas[malla.ID_ROBOT], escena.robot_estimado)
+        self.assertIn("270 grados (sin ver)", rotulos[0][0])
+        self.assertTrue(_hay_color(vista, malla_vista.NARANJA))
+
     def test_el_centro_del_robot_queda_delante_del_marcador(self):
         centro = malla_vista._desplazar(malla.Postura(60.0, 30.0, 90.0), 5.5)
         self.assertAlmostEqual(centro.x, 60.0)

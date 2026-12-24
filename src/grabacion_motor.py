@@ -29,6 +29,7 @@ from grabacion_dataset import (
     Archivo,
     Escritura,
 )
+from odometria import Odometria
 from reconexion import CanalHost, explicar_fallo
 
 # --- Constantes ---
@@ -177,6 +178,7 @@ class MotorGrabacion:
         self._medida = _Medida()
         self._escritura = None
         self._conteo = {tamano: dict.fromkeys(COLORES, 0) for tamano in TAMANOS}
+        self.odometria = Odometria()
         self._ultimo = None
         self._guardados = 0
 
@@ -425,6 +427,7 @@ class MotorGrabacion:
             if nueva and ahora - instante <= CADUCIDAD_DATOS:
                 self._observacion, self._imagenes = observacion, imagenes
                 self._recibir(IMAGEN, instante)
+                self.odometria.anotar(observacion, instante)
             if brazo is None:
                 self._saltar_lectura(ahora)
                 return

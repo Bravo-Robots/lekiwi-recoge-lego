@@ -884,7 +884,15 @@ def _crear_interprete_ia(
             raise ErrorInterprete("No hay ninguna IA activa en Configuración.")
         situacion = describir_situacion(contexto.tripode, contexto.navegacion)
         respuesta = interpretar_con_ia(conexion, texto, situacion)
-        _anotar_orden({"texto": texto, "situacion": situacion, "respuesta": respuesta})
+        tripode = contexto.tripode
+        _anotar_orden(
+            {
+                "texto": texto,
+                "situacion": situacion,
+                "respuesta": respuesta,
+                "ruedas": tripode.resumen_ruedas() if tripode else None,
+            }
+        )
         return respuesta
 
     return _interpretar
@@ -1104,7 +1112,8 @@ def main(argumentos: list[str] | None = None) -> int:
             gestionar_motor=True,
             clase_ficha=clase_ficha,
         )
-        return arrancar_servidor(motor, configuracion, Tripode(opciones.carpeta_videos))
+        tripode = Tripode(opciones.carpeta_videos, odometria=motor.odometria)
+        return arrancar_servidor(motor, configuracion, tripode)
     except KeyboardInterrupt:
         return 0
     except Exception as error:  # noqa: BLE001

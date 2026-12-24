@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import replace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 import malla_vista
@@ -14,6 +15,7 @@ import navegacion
 from malla import Postura
 from malla_test import _malla_real
 from navegacion import PARADA, Navegacion, ViajeRechazado, calcular_orden
+from odometria import Odometria
 from piezas_malla import PiezaSituada
 from tripode import LecturaNavegacion, _MemoriaCaja
 
@@ -61,6 +63,21 @@ GIRO_IZQUIERDA = 90
 MEDIA_VUELTA = 180
 SALTOS_RUMBO = (-MEDIA_VUELTA, GIRO_DERECHA, GIRO_IZQUIERDA, MEDIA_VUELTA)
 GIRO_COMPLETADO = "Giro completado."
+# Mirando a la cámara, el brazo tapa el ArUco.
+RUMBO_TAPADO = 270
+MARGEN_TAPADO_GRADOS = 50
+PASOS_POR_LECTURA_RUEDAS = 5
+# Paradas dan ±50 en casi la mitad de las lecturas de las demos.
+RESOLUCION_RUEDAS = 50
+TEMBLOR_PASOS = 0.7
+ANGULOS_RUEDAS = np.radians([150, -90, 30])
+# Pasos/s de cada rueda según la velocidad de la base (m/s, m/s, rad/s), como en LeRobot.
+MATRIZ_RUEDAS = (
+    np.c_[np.cos(ANGULOS_RUEDAS), np.sin(ANGULOS_RUEDAS), np.full(3, 0.125)]
+    / 0.05
+    * 4096
+    / math.tau
+)
 
 
 # --- Tipos ---
@@ -90,6 +107,8 @@ class Simulador:
         self.orden = PARADA
         self.vence = 0
         self.recorrido = 0.0
+        self.ruedas = None
+        self.escala_giro = 1.0
         self.lectura = self.memoria.actualizar(self._captura(-RETRASO_S))
         self.pendientes = deque(
             self._captura(paso / PASOS_POR_SEGUNDO)
@@ -97,6 +116,34 @@ class Simulador:
         )
         self.control = Navegacion(self, self, self.reloj)
         self.control._lanzar = Mock()
+
+    def _tapado(self):
+        error = math.remainder(self.robot.angulo - RUMBO_TAPADO, 360)
+        return self.ruedas is not None and abs(error) < MARGEN_TAPADO_GRADOS
+
+    def _anotar_ruedas(self):
+        avance, lateral, giro = self.orden
+        metros_s = VELOCIDAD_CM_S / 100
+        velocidad = (
+            avance * metros_s,
+            lateral * metros_s,
+            math.radians(giro * GIRO_GRADOS_S / self.escala_giro),
+        )
+        pasos = MATRIZ_RUEDAS @ velocidad / RESOLUCION_RUEDAS
+        contados = [round(rueda + self.azar.gauss(0, TEMBLOR_PASOS)) for rueda in pasos]
+        medida = np.array(contados) * RESOLUCION_RUEDAS
+        x, y, angular = np.linalg.solve(MATRIZ_RUEDAS, medida)
+        observacion = {"x.vel": x, "y.vel": y, "theta.vel": math.degrees(angular)}
+        self.ruedas.anotar(observacion, self.reloj())
+
+    def _completar(self, lectura):
+        """Como el trípode: si no se ve el ArUco, cuentan las ruedas."""
+        if self.ruedas is None:
+            return lectura
+        robot, estimado = self.ruedas.elegir(
+            lectura.robot, lectura.instante, lectura.calculada
+        )
+        return replace(lectura, robot=robot, robot_estimado=estimado)
 
     def _medir(self, postura, error_rumbo=0):
         ruido = self.azar.uniform
@@ -121,7 +168,10 @@ class Simulador:
         elif caja:
             caja = self._medir(caja)
         return LecturaNavegacion(
-            instante, self.malla, postura if self.visible else None, caja
+            instante,
+            self.malla,
+            postura if self.visible and not self._tapado() else None,
+            caja,
         )
 
     def _rodar(self):
@@ -165,10 +215,13 @@ class Simulador:
         for _ in range(round(segundos * PASOS_POR_SEGUNDO)):
             self._rodar()
             self.paso += 1
+            if self.ruedas and self.paso % PASOS_POR_LECTURA_RUEDAS == 0:
+                self._anotar_ruedas()
             if (self.paso + PASOS_RETRASO) % PASOS_POR_IMAGEN == 0:
                 self.pendientes.append(self._captura(self.reloj()))
             if self.paso % PASOS_POR_IMAGEN == 0:
-                self.lectura = self.memoria.actualizar(self.pendientes.popleft())
+                lectura = self._completar(self.pendientes.popleft())
+                self.lectura = self.memoria.actualizar(lectura)
             if self.paso % PASOS_POR_ORDEN == 0 and self.control._viaje is not None:
                 self.control._paso(self.control._viaje)
 
@@ -645,7 +698,7 @@ def test_cancelacion_por_malla_o_excepcion(fallo, motivo):
         ("N1", {}, "no existe"),
         ("A1", {}, "ArUco 3"),
         ("B1", {"robot": Postura(17, 5, 0)}, "ArUco 3"),
-        (DESTINO, {"robot": None}, "reciente"),
+        (DESTINO, {"robot": None}, "No se ve el ArUco"),
         (DESTINO, {"robot": Postura(-1, 60, 90)}, "fuera"),
         (DESTINO, {"caja": Postura(64, 80, 0)}, "ArUco 4"),
         (DESTINO, {"caja_dudosa": True}, "ArUco 4"),
@@ -1574,6 +1627,87 @@ def test_giro_pausa_por_perdida_del_robot_y_reanuda_o_cancela(recupera):
     else:
         assert navegacion.PERDIDA_ROBOT in simulador.terminar()
     assert simulador.orden == PARADA
+
+
+def _con_ruedas(inicio, escala=1.0, caja=None):
+    simulador = Simulador(inicio, caja=caja)
+    simulador.ruedas, simulador.escala_giro = Odometria(), escala
+    simulador.avanzar(1)
+    return simulador
+
+
+def _error_rumbo(simulador, rumbo):
+    return abs(math.remainder(simulador.robot.angulo - rumbo, 360))
+
+
+def test_sin_contar_las_ruedas_se_quedaba_a_medio_giro():
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    simulador.ruedas.estimar = Mock(return_value=None)
+    simulador.control.girar(GIRO_DERECHA)
+    assert navegacion.PERDIDA_ROBOT in simulador.terminar()
+    assert _error_rumbo(simulador, 270) > 30
+
+
+@pytest.mark.parametrize("escala", [0.85, 1.0, 1.15])
+@pytest.mark.parametrize("velocidad", [5, 10, 15])
+@pytest.mark.parametrize("inicio, grados", [(0, -90), (180, 90), (-20, -90)])
+def test_termina_el_giro_con_el_aruco_tapado(escala, velocidad, inicio, grados):
+    simulador = _con_ruedas(Postura(65, 65, inicio), escala)
+    simulador.control.fijar_velocidad(velocidad)
+    simulador.control.girar(grados)
+    assert simulador.terminar() == GIRO_COMPLETADO
+    assert simulador.lectura.robot_estimado
+    assert _error_rumbo(simulador, inicio + grados) < 10
+
+
+@pytest.mark.parametrize("escala", [0.85, 1.0, 1.15, 1.4])
+@pytest.mark.parametrize("velocidad", [5, 10, 15])
+@pytest.mark.parametrize("inicio, grados", [(0, 180), (0, -180), (-30, -150)])
+def test_al_volver_a_ver_el_aruco_corrige_el_giro(escala, velocidad, inicio, grados):
+    simulador = _con_ruedas(Postura(65, 65, inicio), escala)
+    simulador.control.fijar_velocidad(velocidad)
+    simulador.control.girar(grados)
+    assert simulador.terminar() == GIRO_COMPLETADO
+    assert not simulador.lectura.robot_estimado
+    assert (
+        _error_rumbo(simulador, inicio + grados)
+        <= navegacion.TOLERANCIA_GIRO_GRADOS + 2
+    )
+
+
+def test_sigue_obedeciendo_despues_con_el_aruco_tapado():
+    simulador = _con_ruedas(Postura(65, 65, 0), escala=1.15)
+    simulador.control.girar(GIRO_DERECHA)
+    simulador.avanzar(6)
+    assert navegacion.A_CIEGAS in simulador.control.estado()["mensaje"]
+    simulador.terminar()
+    _ejecutar(simulador, {"accion": "mover", "hacia": "arriba", "cm": 30})
+    assert _distancia_real(simulador, (65, 95)) < navegacion.RADIO_LLEGADA_CM + 5
+    _ejecutar(simulador, {"accion": "ir", "casilla": "D10", "rumbo": 90})
+    assert not simulador.lectura.robot_estimado
+    _comprobar_postura(simulador, (35, 95), 90)
+
+
+@pytest.mark.parametrize("escala", [0.85, 1.15])
+def test_orientar_desde_tapado_termina_mirando_a_donde_se_pidio(escala):
+    simulador = _con_ruedas(Postura(65, 65, 0), escala)
+    simulador.control.girar(GIRO_DERECHA)
+    simulador.terminar()
+    _ejecutar(simulador, {"accion": "orientar", "rumbo": 90})
+    assert _error_rumbo(simulador, 90) <= navegacion.TOLERANCIA_GIRO_GRADOS + 2
+
+
+def test_a_ciegas_no_corre_ni_se_acerca_a_la_caja():
+    simulador = _con_ruedas(Postura(85, 69, 260), caja=CAJA)
+    simulador.ruedas.situar = Mock()
+    lectura = replace(simulador.lectura, robot=simulador.robot, robot_estimado=True)
+    simulador.ruedas.estimar = Mock(side_effect=lambda *_: simulador.robot)
+    simulador.lectura = lectura
+    simulador.control.fijar_velocidad(navegacion.VELOCIDAD_RAPIDA_CM_S)
+    simulador.control.ejecutar([{"accion": "mover", "hacia": "derecha", "cm": 15}])
+    assert navegacion.PERDIDA_ROBOT in simulador.terminar()
+    distancia = _distancia_real(simulador, CENTRO_CAJA)
+    assert distancia > navegacion.SEPARACION_RAPIDA_CM - 5
 
 
 @pytest.mark.parametrize("velocidad", [5, 10, 15])
