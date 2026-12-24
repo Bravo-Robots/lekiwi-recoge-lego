@@ -14,8 +14,9 @@ import pytest
 import malla_vista
 from malla import Postura
 from navegacion_test import CAJA, CENTRO_CAJA, MALLA, OrdenNoPermitida, Simulador
+from numeros_pieza import MISMA_PIEZA_CM
 from odometria import Odometria
-from piezas_malla import MISMA_PIEZA_CM, MemoriaPiezas, PiezaSituada
+from piezas_malla import MemoriaPiezas, PiezaSituada
 from plan_ordenes import validar_plan
 from seleccion_piezas import ALTURA_ROBOT_CM
 from viaje import (

@@ -3,14 +3,8 @@
 import math
 
 import malla_vista
-from piezas_malla import (
-    MEMORIA_S,
-    MISMA_PIEZA_CM,
-    MISMO_SITIO_CM,
-    PiezaNoVista,
-    elegir_pieza,
-    ordenar_por_distancia,
-)
+from numeros_pieza import MISMA_PIEZA_CM, MISMO_SITIO_CM
+from piezas_malla import MEMORIA_S, PiezaNoVista, elegir_pieza, ordenar_por_distancia
 from plan_ordenes import DEPOSITO_DESTINO, LADOS_PANTALLA
 from viaje import DESFASE_CAJA_GRADOS, punto_de, separacion_al_tramo
 
