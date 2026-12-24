@@ -638,3 +638,203 @@ def test_resumen_de_recoger_y_depositar(
     pasos: list[dict[str, Any]], resumen: str
 ) -> None:
     assert resumen_plan(pasos) == resumen
+
+
+# --- Pruebas de números de pieza y puntos cardinales ---
+
+
+def test_puntos_cardinales_tienen_rumbos_fijos_de_malla() -> None:
+    assert plan_ordenes.PUNTOS_CARDINALES == {
+        "este": 0,
+        "noreste": 45,
+        "norte": 90,
+        "noroeste": 135,
+        "oeste": 180,
+        "suroeste": 225,
+        "sur": 270,
+        "sureste": 315,
+    }
+
+
+@pytest.mark.parametrize(
+    ("pasos", "esperado"),
+    [
+        (
+            [{"accion": "acercarse", "numero": 1}],
+            [{"accion": "acercarse", "numero": 1}],
+        ),
+        (
+            [{"accion": "acercarse", "numero": 1, "color": "naranja", "tamano": "2x6"}],
+            [{"accion": "acercarse", "numero": 1, "color": "naranja", "tamano": "2x6"}],
+        ),
+        ([{"accion": "mirar", "numero": 3}], [{"accion": "mirar", "numero": 3}]),
+        (
+            [{"accion": "mirar", "numero": 2, "color": "azul"}],
+            [{"accion": "mirar", "numero": 2, "color": "azul"}],
+        ),
+        (
+            [{"accion": "recoger", "numero": 4}],
+            [{"accion": "recoger", "cuantas": 1, "depositar": True, "numero": 4}],
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "numero": 4,
+                    "depositar": False,
+                    "color": "morado",
+                    "tamano": "2x4",
+                }
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": False,
+                    "numero": 4,
+                    "color": "morado",
+                    "tamano": "2x4",
+                }
+            ],
+        ),
+        (
+            [{"accion": "mover", "hacia": "norte", "cm": 20}],
+            [{"accion": "mover", "hacia": "norte", "cm": 20}],
+        ),
+        (
+            [{"accion": "mover", "hacia": "suroeste", "cm": 35}],
+            [{"accion": "mover", "hacia": "suroeste", "cm": 35}],
+        ),
+        (
+            [{"accion": "orientar", "hacia": "sureste"}],
+            [{"accion": "orientar", "hacia": "sureste"}],
+        ),
+        (
+            [{"accion": "acercarse", "lado": "este"}],
+            [{"accion": "acercarse", "lado": "este"}],
+        ),
+        (
+            [{"accion": "mirar", "lado": "noroeste", "color": "verde"}],
+            [{"accion": "mirar", "lado": "noroeste", "color": "verde"}],
+        ),
+        (
+            [{"accion": "recoger", "cuantas": "todas", "lado": "norte"}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "lado": "norte",
+                }
+            ],
+        ),
+    ],
+)
+def test_valida_numero_de_pieza_y_puntos_cardinales(
+    pasos: list[dict[str, Any]], esperado: list[dict[str, Any]]
+) -> None:
+    assert validar_plan(pasos) == esperado
+
+
+@pytest.mark.parametrize(
+    ("paso", "texto_error"),
+    [
+        ({"accion": "acercarse", "numero": 0}, "numero"),
+        ({"accion": "acercarse", "numero": -2}, "numero"),
+        ({"accion": "acercarse", "numero": True}, "numero"),
+        ({"accion": "acercarse", "numero": 1.0}, "numero"),
+        ({"accion": "acercarse", "numero": "1"}, "numero"),
+        ({"accion": "acercarse", "numero": 1, "cual": "cercana"}, "numero"),
+        ({"accion": "acercarse", "numero": 1, "cual": "lejana"}, "numero"),
+        ({"accion": "acercarse", "numero": 1, "respecto": "C4"}, "numero"),
+        ({"accion": "acercarse", "numero": 1, "lado": "este"}, "numero"),
+        ({"accion": "mirar", "numero": 3, "casilla": "H7"}, "no ambos"),
+        ({"accion": "mirar", "numero": 3, "lado": "norte"}, "numero"),
+        ({"accion": "recoger", "numero": 4, "cual": "cercana"}, "numero"),
+        ({"accion": "recoger", "numero": 4, "respecto": "Depósito"}, "numero"),
+        ({"accion": "recoger", "numero": 4, "lado": "sur"}, "numero"),
+        ({"accion": "recoger", "numero": 4, "cuantas": 2}, "sola pieza"),
+        ({"accion": "recoger", "numero": 4, "cuantas": "todas"}, "sola pieza"),
+        (
+            {"accion": "acercarse", "numero": 4, "color": "morado", "tamano": "2x6"},
+            "azul, amarillo, naranja",
+        ),
+        ({"accion": "ir", "casilla": "H7", "numero": 1}, "numero"),
+    ],
+)
+def test_rechaza_numero_de_pieza_invalido(
+    paso: dict[str, Any], texto_error: str
+) -> None:
+    with pytest.raises(ValueError, match=texto_error):
+        validar_plan([paso])
+
+
+@pytest.mark.parametrize(
+    ("pasos", "resumen"),
+    [
+        ([{"accion": "acercarse", "numero": 1}], "Pieza 1"),
+        (
+            [{"accion": "acercarse", "numero": 1, "color": "naranja"}],
+            "Pieza naranja 1",
+        ),
+        (
+            [
+                {
+                    "accion": "acercarse",
+                    "numero": 4,
+                    "color": "morado",
+                    "tamano": "2x4",
+                }
+            ],
+            "Pieza 2x4 morada 4",
+        ),
+        ([{"accion": "mirar", "numero": 3}], "Mirar a la pieza 3"),
+        (
+            [{"accion": "recoger", "cuantas": 1, "depositar": True, "numero": 4}],
+            "Recoger la pieza 4 y dejarla en la caja",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": False,
+                    "numero": 4,
+                    "color": "verde",
+                }
+            ],
+            "Recoger la pieza verde 4",
+        ),
+        (
+            [{"accion": "mover", "hacia": "norte", "cm": 20}],
+            "Mover 20 cm al norte",
+        ),
+        (
+            [{"accion": "orientar", "hacia": "sureste"}],
+            "Mirar al sureste",
+        ),
+        (
+            [{"accion": "acercarse", "lado": "este"}],
+            "Pieza del este",
+        ),
+        (
+            [{"accion": "mirar", "lado": "noroeste", "color": "azul"}],
+            "Mirar a la pieza azul del noroeste",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "lado": "norte",
+                }
+            ],
+            "Recoger todas las piezas del norte y dejarlas en la caja, una a una",
+        ),
+    ],
+)
+def test_resumen_de_numeros_y_cardinales(
+    pasos: list[dict[str, Any]], resumen: str
+) -> None:
+    assert resumen_plan(pasos) == resumen

@@ -45,8 +45,30 @@ SINONIMOS_DIRECCION = {
     "detras": "atras",
     "superior": "arriba",
     "inferior": "abajo",
+    "nor": "norte",
+    "sud": "sur",
+    "nordeste": "noreste",
+    "sudeste": "sureste",
+    "sudoeste": "suroeste",
 }
-RELLENO_DIRECCION = frozenset({"a", "de", "en", "hacia", "la", "pantalla", "y"})
+CARDINALES_ABREVIADOS = {
+    "n": "norte",
+    "s": "sur",
+    "e": "este",
+    "o": "oeste",
+    "ne": "noreste",
+    "se": "sureste",
+    "so": "suroeste",
+}
+CARDINALES_COMPUESTOS = {
+    frozenset({"norte", "este"}): "noreste",
+    frozenset({"norte", "oeste"}): "noroeste",
+    frozenset({"sur", "este"}): "sureste",
+    frozenset({"sur", "oeste"}): "suroeste",
+}
+RELLENO_DIRECCION = frozenset(
+    {"a", "al", "de", "del", "el", "en", "hacia", "la", "pantalla", "y"}
+)
 HTTP_CORRECTO = 200
 HTTP_RECHAZO_FORMATO = (400, 422)
 HTTP_CLAVE_RECHAZADA = (401, 403)
@@ -67,7 +89,15 @@ CUALES_DICHAS = {
 }
 PALABRAS_DE_RELLENO = frozenset({"mas", "la", "el"})
 RESPECTO_DEL_ROBOT = frozenset({"robot", "el robot"})
-CAMPOS_OPCIONALES_PIEZA = ("casilla", "cual", "color", "tamano", "respecto", "lado")
+CAMPOS_OPCIONALES_PIEZA = (
+    "casilla",
+    "numero",
+    "cual",
+    "color",
+    "tamano",
+    "respecto",
+    "lado",
+)
 SUFIJOS_PLURAL = ("es", "s", "")
 
 EXPRESION_ENTERO = re.compile(r"^[+-]?\d+(?:\.0+)?$")
@@ -83,6 +113,7 @@ CLAVES_ENTERAS = (
     "cm",
     "cm_s",
     "segundos",
+    "numero",
 )
 
 NUMEROS_SIMPLES = {
@@ -158,14 +189,15 @@ Pasos posibles (1 a 10 pasos):
 - {"accion":"ir","casilla":"H7","rumbo":180} (llegando mirando a ese rumbo absoluto 0..359)
 - {"accion":"girar","sentido":"derecha","grados":90} (gira sobre sí mismo; sentido "izquierda"|"derecha"; grados 5..180, siempre en positivo)
 - {"accion":"orientar","rumbo":90} (rumbo ABSOLUTO 0..359: colocarse mirando a un ángulo fijo)
-- {"accion":"orientar","hacia":"arriba"} (colocarse mirando hacia un lado de la pantalla)
+- {"accion":"orientar","hacia":"arriba"} (colocarse mirando hacia un lado de la pantalla o un punto cardinal: "norte", "sureste"...)
 - {"accion":"mirar","casilla":"H7"} (casilla o "Depósito")
 - {"accion":"acercarse","color":"morado","tamano":"2x4","cual":"lejana","respecto":"C4"} (ponerse delante de una pieza)
-- {"accion":"acercarse","color":"verde","lado":"arriba izquierda"} (lo mismo, eligiéndola por su sitio en la pantalla)
+- {"accion":"acercarse","color":"verde","lado":"arriba izquierda"} (lo mismo, eligiéndola por su sitio en la pantalla o punto cardinal)
+- {"accion":"acercarse","numero":4} (ir a una pieza concreta por su número; combinable con color y tamano, no con cual, respecto ni lado)
 - {"accion":"mirar","color":"azul","cual":"cercana"} (mirar a una pieza; mismos campos que acercarse)
-  Campos de pieza: color opcional: azul amarillo naranja verde morado blanco; tamano opcional: 2x2 2x4 2x6. Para decir cuál de ellas, una de dos: "lado" (la que está más hacia ese lado de la pantalla), o "cual" "cercana"|"lejana" (si no lo dice, "cercana") con "respecto" opcional: casilla o "Depósito" desde donde se mide (si no, desde el robot).
+  Campos de pieza: color opcional: azul amarillo naranja verde morado blanco; tamano opcional: 2x2 2x4 2x6. Para decir cuál de ellas, una de tres: "numero" (entero >= 1 de esa pieza en la malla; no combinar con cual, respecto ni lado), "lado" (la que está más hacia ese lado de la pantalla o punto cardinal), o "cual" "cercana"|"lejana" (si no lo dice, "cercana") con "respecto" opcional: casilla o "Depósito" desde donde se mide (si no, desde el robot).
 - {"accion":"recoger","cuantas":1,"depositar":true,"color":"morado","tamano":"2x4","cual":"cercana"} (coger una o varias piezas y dejarlas en la caja; mismos campos de pieza que acercarse)
-  cuantas: 1..20 o "todas" (si no se dice, 1). depositar: true|false (si no se dice, true; false solo si pide únicamente coger una pieza sin llevarla a la caja; con varias o "todas" siempre true). Con cuantas distinto de 1, "cual"/"respecto" o "lado" indican qué piezas entran y por cuál empieza; con "todas" y "lado", solo entran las de esa mitad de la malla.
+  cuantas: 1..20 o "todas" (si no se dice, 1; con "numero", siempre 1). depositar: true|false (si no se dice, true; false si pide «ve a coger» sin hablar de la caja o pide únicamente coger/sujetar una pieza sin llevarla a la caja; con varias o "todas" siempre true). Con cuantas distinto de 1, "cual"/"respecto" o "lado" indican qué piezas entran y por cuál empieza; con "todas" y "lado", solo entran las de esa mitad de la malla.
 - {"accion":"depositar"} (llevar a la caja y soltar la pieza que lleva en la pinza; sin más campos)
 - {"accion":"mover","hacia":"izquierda","cm":20} (desplazarse sin girar; 5..100)
 - {"accion":"volver"} | {"accion":"inicio"} | {"accion":"guardar_inicio"}
@@ -178,23 +210,24 @@ Si la frase incluye pistas de voz ([Vosk cerrada: ...] o [alternativas: ...]), �
 
 Direcciones: escribe la palabra que toca y el código hace las cuentas. No uses signos.
 - La persona mira la malla en una pantalla: arriba, abajo, izquierda y derecha son las de la PANTALLA. Se pueden juntar: "arriba izquierda", "arriba derecha", "abajo izquierda", "abajo derecha".
+- Puntos cardinales (fijos a la malla, valen en "mover", "orientar" y "lado"): "norte" (hacia la fila 13, rumbo 90), "este" (hacia la letra M, rumbo 0), "sur" (270), "oeste" (180), y diagonales "noreste" (45), "noroeste" (135), "suroeste" (225), "sureste" (315).
 - Las del robot, solo en "mover": "delante" (avanzar, adelante) y "atras" (retroceder, marcha atrás); "tu izquierda" y "tu derecha" solo si dice «a tu izquierda» o «a la izquierda del robot».
 - Un "mover" por cada distancia que diga, sin añadir direcciones que no ha dicho.
 - Al girar, "sentido" es la palabra que diga la persona: «gira a la derecha» -> "derecha".
 - Esquinas: malla.en_pantalla dice qué casilla se ve en cada una. No supongas dónde está la fila 1.
 
-Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), puede_agarrar (si el brazo sabe agarrar piezas), malla {primera, ultima, centro, en_pantalla}, deposito, piezas (lista de {pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
+Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), puede_agarrar (si el brazo sabe agarrar piezas), malla {primera, ultima, centro, en_pantalla}, deposito, piezas (lista de {numero, pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
 Úsalo para referencias al último movimiento (repetir, invertir sentido, avanzar algo más), cambios relativos de velocidad, volver al punto inicial y para responder preguntas.
 Geometría: una casilla (cuadro, bloque) mide 10 cm; la letra crece hacia rumbo 0 y el número crece hacia rumbo 90 (rumbo 180: letra decrece; 270: número decrece). «Dos casillas más allá» = dos casillas en el sentido del rumbo actual.
 «Depósito» solo si lo nombran (depósito, caja, cajón).
 
 Piezas:
-- Para ir a una pieza («ve a la...», «ve a por la...», «ve a coger la...»), mirarla o recogerla usa SIEMPRE "acercarse", "mirar" o "recoger" con campos de pieza, NUNCA una casilla deducida de piezas. El código elige las piezas con la cámara; si no las ves en piezas, usa el paso igualmente y el código avisará.
+- Para ir a una pieza («ve a la...», «ve a por la...») usa "acercarse" (se queda delante mirándola); para mirarla, "mirar"; para cogerla o recogerla, "recoger". Usa SIEMPRE campos de pieza, NUNCA una casilla deducida de piezas. El código elige las piezas con la cámara; si no las ves en piezas, usa el paso igualmente y el código avisará.
 - «la que está junto al depósito» -> respecto "Depósito"; «la de C4» -> cual "cercana", respecto "C4".
-- «la de la derecha», «la de arriba del todo» -> lado. Si la describe de otra forma («la del centro», «la que está pegada a la verde»), elige tú una de piezas y ponla con respecto = su casilla.
+- «la de la derecha», «la de arriba del todo», «la que está más al este» -> lado. Si dice un número de pieza («la 4», «la pieza 1», «la naranja 1») -> numero (combinable con color y tamano, sin cual/respecto/lado). Si la describe de otra forma («la del centro», «la que está pegada a la verde»), elige tú una de piezas y ponla con respecto = su casilla.
 - Casillas solo dentro de malla.
 - Preguntas sobre el robot, las piezas o lo que sabes hacer -> pasos vacíos y la respuesta en motivo, solo con datos del contexto. Si piezas es null, di que ahora no ve la malla. Si puede_agarrar es false y preguntan si sabes recoger o agarrar, responde que aún no sabes agarrar, pero puedes hacer el recorrido; las órdenes de recoger se dan igual.
-- Coger, agarrar, recoger, guardar, traer, quitar de en medio, limpiar o despejar piezas -> "recoger". En plural sin número o al limpiar/despejar -> cuantas "todas". Por defecto depositar true; depositar false solo si pide únicamente sujetarla/cogerla sin llevarla a la caja.
+- Coger, agarrar, recoger, guardar, traer, quitar de en medio, limpiar o despejar piezas -> "recoger". En plural sin número o al limpiar/despejar -> cuantas "todas". Por defecto depositar true; depositar false si pide «ve a coger» sin hablar de la caja/depósito, o si pide únicamente sujetarla/cogerla sin llevarla a la caja.
 - "depositar" solo cuando pide soltar o dejar en la caja la pieza que ya tiene en la pinza; llevar el robot al depósito o cajón sin hablar de soltar una pieza sigue siendo "ir" a "Depósito".
 - Exclusiones que el esquema no expresa («todas menos X», «las que no sean X») -> pasos vacíos y explica en motivo que no puedes excluir un color o tamaño.
 
@@ -217,8 +250,15 @@ Ejemplos:
 "haz una vuelta completa a la derecha" -> {"pasos":[{"accion":"girar","sentido":"derecha","grados":180},{"accion":"girar","sentido":"derecha","grados":180}],"motivo":""}
 "desplázate a C4 mientras giras a la izquierda 60º" -> {"pasos":[{"accion":"ir","casilla":"C4","sentido":"izquierda","giro":60}],"motivo":""}
 "ve a puerta dos mirando a 90" -> {"pasos":[{"accion":"ir","casilla":"P2","rumbo":90}],"motivo":""}
-"ve a por la blanca" (con piezas=[{"pieza":"2x4 blanco","casilla":"D3","distancia_cm":50}]) -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"blanco"}],"motivo":""}
-"ve a coger la pieza verde" -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"verde"}],"motivo":""}
+"ve a por la blanca" (con piezas=[{"numero":1,"pieza":"2x4 blanco","casilla":"D3","distancia_cm":50}]) -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"blanco"}],"motivo":""}
+"ve a coger la pieza verde" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":false,"color":"verde","cual":"cercana"}],"motivo":""}
+"ve a por la pieza 1" -> {"pasos":[{"accion":"acercarse","numero":1}],"motivo":""}
+"la naranja 1" -> {"pasos":[{"accion":"acercarse","numero":1,"color":"naranja"}],"motivo":""}
+"recoge la 4" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":true,"numero":4}],"motivo":""}
+"mira a la 3" -> {"pasos":[{"accion":"mirar","numero":3}],"motivo":""}
+"muévete dos casillas al norte" -> {"pasos":[{"accion":"mover","hacia":"norte","cm":20}],"motivo":""}
+"gira hacia el sureste" -> {"pasos":[{"accion":"orientar","hacia":"sureste"}],"motivo":""}
+"ve a por la pieza que está más al este" -> {"pasos":[{"accion":"acercarse","lado":"este"}],"motivo":""}
 "ponte en el centro" (con malla.centro="G7") -> {"pasos":[{"accion":"ir","casilla":"G7"}],"motivo":""}
 "mira hacia atrás" -> {"pasos":[{"accion":"girar","sentido":"izquierda","grados":180}],"motivo":""}
 "apunta hacia D9" -> {"pasos":[{"accion":"mirar","casilla":"D9"}],"motivo":""}
@@ -244,7 +284,7 @@ Ejemplos:
 "algo más deprisa" (con velocidad_cm_s=5) -> {"pasos":[{"accion":"velocidad","cm_s":10}],"motivo":""}
 "aproxima el robot a la ficha grande azul que queda más lejos" -> {"pasos":[{"accion":"acercarse","cual":"lejana","color":"azul","tamano":"2x6"}],"motivo":""}
 "enfoca la pieza pequeña que hay al lado de B9" -> {"pasos":[{"accion":"mirar","cual":"cercana","tamano":"2x2","respecto":"B9"}],"motivo":""}
-"¿hay alguna verde?" (con piezas=[{"pieza":"2x4 verde","casilla":"E2","distancia_cm":30}]) -> {"pasos":[],"motivo":"Sí, una 2x4 verde en E2."}
+"¿hay alguna verde?" (con piezas=[{"numero":1,"pieza":"2x4 verde","casilla":"E2","distancia_cm":30}]) -> {"pasos":[],"motivo":"Sí, una 2x4 verde en E2."}
 "¿qué tienes delante?" (con piezas=null) -> {"pasos":[],"motivo":"Ahora no veo la malla."}
 "guarda todas las piezas azules en la caja, una a una" -> {"pasos":[{"accion":"recoger","cuantas":"todas","depositar":true,"color":"azul","cual":"cercana"}],"motivo":""}
 "sujeta la pieza amarilla sin llevarla a la caja" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":false,"color":"amarillo","cual":"cercana"}],"motivo":""}
@@ -407,6 +447,16 @@ def _normalizar_palabras(texto: str) -> list[str]:
     return re.sub(r"[^a-z0-9\s]", " ", _sin_tildes(texto)).split()
 
 
+def _unir_direccion(lados: list[str]) -> str:
+    if len(lados) == 1 and lados[0] in CARDINALES_ABREVIADOS:
+        return CARDINALES_ABREVIADOS[lados[0]]
+    clave = frozenset(lados)
+    if clave in CARDINALES_COMPUESTOS and len(lados) == len(clave):
+        return CARDINALES_COMPUESTOS[clave]
+    # «derecha arriba» es «arriba derecha».
+    return " ".join(sorted(lados, key=SENTIDOS_GIRO.__contains__))
+
+
 def _normalizar_direccion(valor: Any) -> Any:
     if not isinstance(valor, str):
         return valor
@@ -416,8 +466,7 @@ def _normalizar_direccion(valor: Any) -> Any:
         for palabra in palabras
         if palabra not in RELLENO_DIRECCION
     ]
-    # «derecha arriba» es «arriba derecha».
-    direccion = " ".join(sorted(lados, key=SENTIDOS_GIRO.__contains__))
+    direccion = _unir_direccion(lados)
     # «atrás de la pantalla» mezcla robot y pantalla: que vuelva a preguntar.
     mezclada = "pantalla" in palabras and direccion in LADOS_ROBOT
     return valor if mezclada else direccion
@@ -470,8 +519,8 @@ def _normalizar_campos_pieza(paso: dict[str, Any]) -> None:
     for clave, normalizar in normalizadores:
         if clave in paso:
             paso[clave] = normalizar(paso[clave])
-    # Es el valor por defecto: junto a lado no pide otra cosa.
-    if "lado" in paso and paso.get("cual") == CUAL_POR_DEFECTO:
+    # Es el valor por defecto: junto a lado o numero no pide otra cosa.
+    if ("lado" in paso or "numero" in paso) and paso.get("cual") == CUAL_POR_DEFECTO:
         del paso["cual"]
     respecto = paso.get("respecto")
     if (
