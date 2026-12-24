@@ -44,7 +44,8 @@ class MotorFalso:
         self.oyente = oyente
 
     def dejar_de_escuchar(self):
-        self.oyente = None
+        escuchando, self.oyente = self.oyente is not None, None
+        return escuchando
 
     def conducir(self, planificar):
         self.planificar = planificar
@@ -138,21 +139,21 @@ def test_agarrar_todavia_no(motor_falso, ruta):
 
 
 @pytest.mark.parametrize(
-    ("pinza", "ordenada", "lleva"),
+    "caso",
     [
         (None, None, False),
-        (1.5, None, False),
+        (8.5, None, False),
         (3.6, 3.3, False),
         (4.6, 4.4, False),
         (19.1, 19.7, False),
         (2.5, 0.0, False),
         (5.0, 1.3, True),
         (8.5, 1.1, True),
-        (8.5, None, True),
         (35.0, 35.0, False),
     ],
 )
-def test_sabe_si_lleva_pieza(motor_falso, ruta, pinza, ordenada, lleva):
+def test_sabe_si_lleva_pieza(motor_falso, ruta, caso):
+    pinza, ordenada, lleva = caso
     motor_falso.lectura = LecturaBrazo(pinza=pinza, pinza_ordenada=ordenada)
     assert Brazo(motor_falso, ruta).estado().lleva_pieza is lleva
 
@@ -190,7 +191,7 @@ def test_soltar_empieza_moviendo_y_cancelar_llega_al_motor(motor_falso, aprendid
 
 def test_lejos_de_la_natural_es_una_orden_no_permitida(motor_falso, aprendido):
     lejos = dict.fromkeys(gesto_soltar.ARTICULACIONES, 0.0)
-    motor_falso.conducir = lambda planificar: planificar(lejos)
+    motor_falso.conducir = lambda planificar: planificar(lejos, dict)
     with pytest.raises(OrdenNoPermitida, match="lejos"):
         aprendido.soltar()
 
@@ -266,6 +267,16 @@ def test_una_pausa_descarta_la_ensenanza_y_pide_repetirla(motor_falso, aprendido
     assert not aprendido.panel()["ensenando"]
     aprendido.ensenar()
     assert aprendido.panel()["mensaje"] == ENSENANDO
+
+
+def test_corte_al_retirar_el_oyente_no_guarda(motor_falso, aprendido, ruta):
+    antes = ruta.read_bytes()
+    aprendido.ensenar()
+    _dar_ensenanza(motor_falso, _ensenanza())
+    motor_falso.dejar_de_escuchar = lambda: False
+    with pytest.raises(ValueError, match="Repite el gesto entero"):
+        aprendido.guardar()
+    assert ruta.read_bytes() == antes
 
 
 def test_el_panel_cuenta_como_acabo(motor_falso, aprendido):

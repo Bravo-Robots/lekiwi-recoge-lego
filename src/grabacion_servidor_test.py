@@ -13,7 +13,6 @@ import unittest
 from contextlib import contextmanager
 from dataclasses import replace
 from importlib.util import find_spec
-from inspect import signature
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,7 +61,7 @@ from grabacion_servidor import (
 )
 from malla import Postura
 from malla_test import _malla_real
-from navegacion import PARADA, Navegacion
+from navegacion import PARADA
 from tripode import LecturaNavegacion, Tripode
 
 # --- Constantes ---
@@ -242,27 +241,7 @@ class BrazoEspia:
         }
 
 
-class NavegacionConBrazo(Navegacion):
-    def __init__(self, motor, tripode, brazo=None):
-        super().__init__(motor, tripode)
-
-
-# --- Estado ---
-
-navegacion_del_contrato = patch("grabacion_servidor.Navegacion", NavegacionConBrazo)
-
 # --- Internas ---
-
-
-def setUpModule():
-    # Hasta unir los bloques, la Navegacion de esta copia no admite `brazo`.
-    if "brazo" not in signature(Navegacion).parameters:
-        navegacion_del_contrato.start()
-
-
-def tearDownModule():
-    if "brazo" not in signature(Navegacion).parameters:
-        navegacion_del_contrato.stop()
 
 
 def _buscar_puerto_libre() -> int:
