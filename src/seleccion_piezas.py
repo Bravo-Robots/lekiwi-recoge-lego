@@ -5,7 +5,7 @@ import math
 import malla_vista
 from numeros_pieza import MISMA_PIEZA_CM, MISMO_SITIO_CM
 from piezas_malla import MEMORIA_S, PiezaNoVista, elegir_pieza, ordenar_por_distancia
-from plan_ordenes import DEPOSITO_DESTINO, LADOS_PANTALLA
+from plan_ordenes import DEPOSITO_DESTINO, LADOS_PANTALLA, PUNTOS_CARDINALES
 from viaje import DESFASE_CAJA_GRADOS, punto_de, separacion_al_tramo
 
 # --- Constantes ---
@@ -37,7 +37,12 @@ def _en_caja(pieza, caja):
 
 
 def _extrema(piezas, paso, malla):
-    rumbo = malla_vista.rumbo_derecha(malla) + LADOS_PANTALLA[paso["lado"]]
+    lado = paso["lado"]
+    rumbo = (
+        PUNTOS_CARDINALES[lado]
+        if lado in PUNTOS_CARDINALES
+        else malla_vista.rumbo_derecha(malla) + LADOS_PANTALLA[lado]
+    )
     angulo = math.radians(rumbo)
     eje_x, eje_y = round(math.cos(angulo)), round(math.sin(angulo))
     centro_x, centro_y = (

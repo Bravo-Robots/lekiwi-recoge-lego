@@ -11,7 +11,7 @@ from typing import Any
 
 import malla_vista
 from piezas_malla import PiezaNoVista, elegir_pieza
-from plan_ordenes import LADOS_PANTALLA, LADOS_ROBOT
+from plan_ordenes import LADOS_PANTALLA, LADOS_ROBOT, PUNTOS_CARDINALES
 from recogida import IR_A_CAJA, MIRAR_A_CAJA, Recogida
 from viaje import (
     DEPOSITO,
@@ -80,9 +80,11 @@ def _centro_destino(lectura, casilla):
 
 
 def _rumbo_dicho(direccion, lectura):
-    """«derecha» es la de la pantalla y «tu derecha», la del robot."""
+    """«derecha» es la de la pantalla, «tu derecha» la del robot y los cardinales de la malla."""
     if direccion in LADOS_ROBOT:
         return lectura.robot.angulo + LADOS_ROBOT[direccion]
+    if direccion in PUNTOS_CARDINALES:
+        return PUNTOS_CARDINALES[direccion]
     return malla_vista.rumbo_derecha(lectura.calculada) + LADOS_PANTALLA[direccion]
 
 

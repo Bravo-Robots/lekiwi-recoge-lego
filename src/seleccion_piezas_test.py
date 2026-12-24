@@ -46,6 +46,21 @@ def test_derecha_de_pantalla(camara, esperada):
     assert seleccionar([esperada], dict(PASO, lado="izquierda"), lectura) is None
 
 
+@pytest.mark.parametrize(
+    "camara",
+    [(50, -165, 134), (295, 60, 134), (65, 295, 134), (-165, 60, 134)],
+)
+def test_puntos_cardinales_no_dependen_de_la_camara(camara):
+    lectura = LecturaNavegacion(0, _malla_real(camara), ROBOT)
+    piezas = [OBJETIVO, ARRIBA, DERECHA]
+    assert seleccionar(piezas, {"lado": "este"}, lectura) == DERECHA
+    assert seleccionar(piezas, {"lado": "norte"}, lectura) == ARRIBA
+    assert seleccionar(piezas, {"lado": "sureste"}, lectura) == DERECHA
+    assert (
+        seleccionar([OBJETIVO], {"cuantas": "todas", "lado": "este"}, lectura) is None
+    )
+
+
 def test_emparejamiento_uno_a_uno_con_ruido():
     conocidas = [OBJETIVO, CONTIGUA]
     actuales = [replace(pieza, x=pieza.x - 1) for pieza in conocidas]
