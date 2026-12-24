@@ -20,7 +20,7 @@ import malla
 import malla_vista
 from detector_piezas import DetectorPiezas
 from odometria import Odometria, Seguimiento
-from piezas_malla import MemoriaPiezas, PiezaSituada
+from piezas_malla import MEMORIA_S, MemoriaPiezas, PiezaSituada
 
 # --- Constantes ---
 
@@ -537,6 +537,11 @@ class Tripode:
         self._memoria_caja = _MemoriaCaja()
         self._memoria_piezas = MemoriaPiezas()
         self._ultima_deteccion = None
+        self._cajas = {}
+        self._fuera = []
+        self._confirmadas = None
+        self._publicadas = None
+        self._vigencia_piezas = 0.0
         self._estado = self._resumen(_estado_malla("sin_malla"))
 
     def _resumen(self, estado_malla, error=None):
@@ -588,12 +593,44 @@ class Tripode:
             raise
         return respuesta
 
-    def _situar_nuevas(self, escena, posturas, piezas):
-        """Cada resultado de YOLO cuenta una vez, aunque dure varias imágenes."""
+    def _situar_nuevas(self, escena, robot, piezas):
         if piezas is self._ultima_deteccion:
             return None
         self._ultima_deteccion = piezas
-        return malla_vista.situar_piezas(escena, posturas, piezas)
+        self._fuera = []
+        if piezas is None or isinstance(piezas, str):
+            return None
+        dentro = []
+        for pieza, caja in malla_vista.situar_visibles(escena, robot, piezas):
+            if pieza.casilla == malla_vista.FUERA:
+                self._fuera.append(malla_vista.PiezaRotulada(pieza, caja))
+            else:
+                dentro.append((pieza, caja))
+        return dentro
+
+    def _numerar(self, escena, lectura, piezas):
+        nuevas = self._situar_nuevas(escena, lectura.robot, piezas)
+        if nuevas is not None:
+            lectura = replace(
+                lectura, piezas_nuevas=tuple(pieza for pieza, _ in nuevas)
+            )
+        numeros = self._memoria_piezas.anotar(
+            lectura, lambda pieza: malla_vista.tapada_por_robot(escena, pieza)
+        )
+        if nuevas is not None:
+            self._cajas.update(
+                (numero, caja)
+                for numero, (_, caja) in zip(numeros, nuevas, strict=True)
+                if numero is not None
+            )
+        self._confirmadas = self._memoria_piezas.confirmadas(lectura.instante)
+        if piezas is None or isinstance(piezas, str):
+            return lectura, piezas
+        rotuladas = [
+            malla_vista.PiezaRotulada(pieza, self._cajas[pieza.numero])
+            for pieza in self._confirmadas or ()
+        ]
+        return lectura, rotuladas + self._fuera
 
     def resumen_ruedas(self):
         return self._odometria.resumen()
@@ -620,9 +657,8 @@ class Tripode:
         estado_malla = gestor.actualizar(vistos)
         piezas = self._detector.actualizar(imagen, gestor.escena)
         self._estimar_robot(gestor.escena, instante)
-        jpeg, posturas = malla_vista.vista_con_posturas(
-            gestor.escena, imagen, (vistos, piezas or [])
-        )
+        preparada = malla_vista.preparar_vista(gestor.escena, imagen, vistos)
+        posturas = preparada[1]
         lectura = None
         if posturas is not None and estado_malla["estado"] in ESTADOS_MALLA_VIGENTE:
             lectura = LecturaNavegacion(
@@ -631,9 +667,10 @@ class Tripode:
                 caja=posturas.get(malla.ID_CAJA),
                 version_malla=gestor.escena.version,
                 caja_dudosa=malla.ID_CAJA in vistos and malla.ID_CAJA not in posturas,
-                piezas_nuevas=self._situar_nuevas(gestor.escena, posturas, piezas),
                 **self._leer_robot(gestor.escena, posturas, instante),
             )
+            lectura, piezas = self._numerar(gestor.escena, lectura, piezas)
+        jpeg = malla_vista.terminar_vista(gestor.escena, preparada, piezas)
         with self._bloqueo_video:
             if not gestor.parada.is_set():
                 self._grabar_y_publicar(imagen, (jpeg, estado_malla, lectura))
@@ -651,12 +688,17 @@ class Tripode:
             self._jpeg = jpeg
             self._lectura = self._memoria_caja.actualizar(lectura)
             if lectura is not None:
-                self._memoria_piezas.anotar(lectura)
+                self._publicadas = self._confirmadas
+                if lectura.piezas_nuevas is not None:
+                    self._vigencia_piezas = lectura.instante + MEMORIA_S
             self._estado = self._resumen(estado_malla)
         if respuesta:
             respuesta.set_result(self._estado)
 
     def _bucle(self, parada):
+        self._memoria_piezas.vaciar()
+        self._ultima_deteccion = None
+        self._cajas.clear()
         self._videos = _listar_videos(self._carpeta)
         with self._bloqueo:
             self._estado = self._resumen(_estado_malla("sin_malla"))
@@ -691,7 +733,7 @@ class Tripode:
             self._jpeg = None
             self._lectura = None
             self._memoria_caja = _MemoriaCaja()
-            self._memoria_piezas = MemoriaPiezas()
+            self._publicadas = None
             self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
             while self._ordenes:
                 _, respuesta = self._ordenes.popleft()
@@ -793,7 +835,7 @@ class Tripode:
         with self._bloqueo:
             if self._parada.is_set():
                 return None
-            return self._memoria_piezas.confirmadas(monotonic())
+            return self._publicadas if monotonic() <= self._vigencia_piezas else None
 
     def postura_robot(self) -> tuple[malla.Postura, float] | None:
         lectura = self.lectura_navegacion()

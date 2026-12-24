@@ -39,7 +39,7 @@ def _anotar(memoria, *resultados):
 def test_un_parpadeo_no_borra_la_pieza_ni_una_falsa_la_inventa():
     memoria = MemoriaPiezas()
     ahora = _anotar(memoria, (MORADA,), (), (MORADA, VERDE), (MORADA,))
-    assert memoria.confirmadas(ahora) == (MORADA,)
+    assert memoria.confirmadas(ahora) == (replace(MORADA, numero=1),)
 
 
 def test_etiqueta_y_posicion_de_una_pieza_que_baila():
@@ -47,14 +47,19 @@ def test_etiqueta_y_posicion_de_una_pieza_que_baila():
     dudosa = PiezaSituada("2x2 morado", "B2", 15.4, 15.2)
     ultima = PiezaSituada("2x4 morado", "B2", 15.6, 15.1)
     ahora = _anotar(memoria, (MORADA,), (dudosa,), (ultima,))
-    assert memoria.confirmadas(ahora) == (replace(dudosa, etiqueta="2x4 morado"),)
+    assert memoria.confirmadas(ahora) == (
+        replace(dudosa, etiqueta="2x4 morado", numero=1),
+    )
 
 
 def test_piezas_iguales_pegadas_siguen_siendo_dos():
     memoria = MemoriaPiezas()
     vecina = PiezaSituada("2x4 morado", "B2", 15, 16.6)
     ahora = _anotar(memoria, *[(MORADA, vecina)] * 3)
-    assert memoria.confirmadas(ahora) == (MORADA, vecina)
+    assert memoria.confirmadas(ahora) == (
+        replace(MORADA, numero=1),
+        replace(vecina, numero=2),
+    )
 
 
 def test_una_pieza_vista_doble_en_una_sola_imagen_no_cuenta_dos_veces():
@@ -77,7 +82,7 @@ def test_un_salto_del_centro_no_parte_la_pieza_en_dos():
     vuelta = PiezaSituada("2x4 morado", "B2", 14.8, 15)
     resultados = [(MORADA,)] * 3 + [(saltada,), ()] + [(vuelta,)] * 4
     (pieza,) = memoria.confirmadas(_anotar(memoria, *resultados))
-    assert pieza in (MORADA, vuelta)
+    assert pieza in (replace(MORADA, numero=1), replace(vuelta, numero=1))
 
 
 def test_dos_piezas_juntas_que_parpadean_siguen_siendo_dos():
@@ -86,7 +91,10 @@ def test_dos_piezas_juntas_que_parpadean_siguen_siendo_dos():
     morada = PiezaSituada("2x2 morado", "B2", 17, 15)
     resultados = (azul,), (morada,), (azul, morada), (azul, morada), (morada,)
     ahora = _anotar(memoria, *resultados)
-    assert set(memoria.confirmadas(ahora)) == {azul, morada}
+    assert set(memoria.confirmadas(ahora)) == {
+        replace(azul, numero=1),
+        replace(morada, numero=2),
+    }
 
 
 @pytest.mark.parametrize("turno", [0, 4, 8])
@@ -108,7 +116,7 @@ def test_yolo_atascado_no_mantiene_vivas_las_piezas():
     memoria = MemoriaPiezas()
     _anotar(memoria, (MORADA,))
     memoria.anotar(_lectura(MEMORIA_S, None))
-    assert memoria.confirmadas(MEMORIA_S) == (MORADA,)
+    assert memoria.confirmadas(MEMORIA_S) == (replace(MORADA, numero=1),)
     assert memoria.confirmadas(MEMORIA_S + PERIODO_S) is None
 
 
@@ -155,3 +163,21 @@ def test_no_elige_otra_si_no_ve_la_pedida(pedida, motivo):
 def test_sin_ninguna_pieza():
     with pytest.raises(PiezaNoVista, match="No veo ninguna pieza en la malla."):
         elegir_pieza((), {"cual": "cercana"}, ORIGEN)
+
+
+def test_numero_con_tamano_y_color_tiene_prioridad_sobre_distancia():
+    pedida = replace(MORADA_LEJOS, numero=4)
+    paso = {"numero": 4, "color": "morado", "tamano": "2x2"}
+    assert elegir_pieza((replace(MORADA, numero=1), pedida), paso, ORIGEN) is pedida
+
+
+@pytest.mark.parametrize("rasgo", [{"color": "verde"}, {"tamano": "2x6"}])
+def test_numero_con_rasgos_distintos_dice_cual_es(rasgo):
+    piezas = (replace(MORADA, numero=4), replace(VERDE, numero=2))
+    with pytest.raises(PiezaNoVista, match=r"^La 4 es 2x4 morado\.$"):
+        elegir_pieza(piezas, {"numero": 4, **rasgo}, ORIGEN)
+
+
+def test_numero_ausente_no_elige_otra_igual():
+    with pytest.raises(PiezaNoVista, match="No veo la pieza 4"):
+        elegir_pieza((replace(MORADA, numero=3),), {"numero": 4}, ORIGEN)

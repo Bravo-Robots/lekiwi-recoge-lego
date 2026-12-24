@@ -36,6 +36,12 @@ REINTENTO_PRUEBA_S = 10.0
 IMAGENES_VIDEO_RECALIBRACION = 8
 
 
+INICIO_OCULTACION = 20
+ENTRADA_CON_ROBOT = 40
+FIN_OCULTACION = 50
+TURNOS_ENTRADA = 70
+FRECUENCIA_ENTRADA = 10
+RUIDO_ENTRADA_CM = 0.4
 PIEZA = Deteccion("2x4 verde", 0.9, (100, 100, 140, 120))
 
 
@@ -179,7 +185,78 @@ def _vistos_con_robot_y_caja(calculada):
     return vistos
 
 
+def _deteccion_en(calculada, punto):
+    forma = (2, malla_vista.ALTURA_PIEZA_CM / 2)
+    esquinas = calculada.a_pixel(_cuadro(punto, 0, forma))
+    return replace(PIEZA, caja=(*esquinas.min(axis=0), *esquinas.max(axis=0)))
+
+
+def _captura_numerada(camara, monkeypatch):
+    escena = malla_vista.construir_escena(_malla_real())
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    dispositivo = Tripode(fuente=camara.abrir)
+    dispositivo._detector = Mock()
+    vistos = _ver(escena.calculada)
+    monkeypatch.setattr(malla, "detectar", lambda imagen: vistos)
+    return dispositivo, gestor
+
+
 # --- Pruebas ---
+
+
+def test_rotulos_estables_con_orden_inverso_parpadeo_y_resultado_repetido(
+    camara, monkeypatch
+):
+    dispositivo, gestor = _captura_numerada(camara, monkeypatch)
+    izquierda = _deteccion_en(gestor.escena.calculada, (15, 15))
+    derecha = _deteccion_en(gestor.escena.calculada, (95, 45))
+    confundida = replace(derecha, etiqueta="2x6 naranja")
+    repetida = [derecha, izquierda]
+    pintar = Mock()
+    monkeypatch.setattr(malla_vista, "_pintar_carteles", pintar)
+    for piezas in (
+        repetida,
+        repetida,
+        [izquierda, derecha],
+        [confundida, izquierda],
+        [],
+    ):
+        dispositivo._detector.actualizar.return_value = piezas
+        dispositivo._capturar(camara, gestor)
+        rotulos = pintar.call_args.args[1]
+        assert {texto: caja for texto, caja, _ in rotulos} == {
+            "1 · 2x4 verde B2": tuple(malla_vista._a_vista(izquierda.caja)),
+            "2 · 2x4 verde J5": tuple(malla_vista._a_vista(derecha.caja)),
+        }
+        assert {pieza.numero: pieza.casilla for pieza in dispositivo.piezas()} == {
+            1: "B2",
+            2: "J5",
+        }
+
+
+def test_consultas_concurrentes_no_asignan_numeros(camara, monkeypatch):
+    dispositivo, gestor = _captura_numerada(camara, monkeypatch)
+    primera = _deteccion_en(gestor.escena.calculada, (95, 45))
+    segunda = _deteccion_en(gestor.escena.calculada, (15, 15))
+    dispositivo._detector.actualizar.return_value = [primera]
+    dispositivo._capturar(camara, gestor)
+    lecturas = []
+
+    def consultar():
+        lecturas.extend(dispositivo.piezas() for _ in range(100))
+
+    hilo = threading.Thread(target=consultar)
+    hilo.start()
+    consultar()
+    hilo.join()
+    assert all(lectura is lecturas[0] for lectura in lecturas)
+    gestor.escena = malla_vista.construir_escena(gestor.escena.calculada)
+    dispositivo._detector.actualizar.return_value = [segunda, primera]
+    dispositivo._capturar(camara, gestor)
+    assert {pieza.casilla: pieza.numero for pieza in dispositivo.piezas()} == {
+        "J5": 1,
+        "B2": 2,
+    }
 
 
 def test_memoria_de_caja_solo_bajo_la_base_y_con_la_misma_malla():
@@ -316,6 +393,7 @@ def test_piezas_situadas_y_sin_datos_no_es_cero_piezas(camara, monkeypatch, sin_
     dispositivo._detector.actualizar.return_value = detecciones
     dispositivo._capturar(camara, gestor)
     (pieza,) = dispositivo.piezas()
+    assert pieza.numero == 1
     assert (pieza.etiqueta, pieza.casilla) == ("2x4 verde", "J5")
     assert pieza.punto == pytest.approx((95, 45), abs=1.5)
     dispositivo._capturar(camara, gestor)
@@ -1043,3 +1121,53 @@ def test_memoria_con_ocultacion_oblicua_se_limita_a_45_cm(distancia):
     robot = malla.Postura(caja.x - distancia, caja.y, 0)
     tapada = replace(visible, instante=2, robot=robot, caja=None)
     assert memoria.actualizar(tapada).caja == (caja if distancia <= 45 else None)
+
+
+def test_fuera_se_rotula_sin_numero_y_no_entra_en_la_memoria(camara, monkeypatch):
+    dispositivo, gestor = _captura_numerada(camara, monkeypatch)
+    dentro = _deteccion_en(gestor.escena.calculada, (15, 15))
+    fuera = _deteccion_en(gestor.escena.calculada, (-15, 45))
+    dispositivo._detector.actualizar.return_value = [fuera, dentro]
+    pintar = Mock()
+    monkeypatch.setattr(malla_vista, "_pintar_carteles", pintar)
+    for _ in range(2):
+        dispositivo._capturar(camara, gestor)
+        textos = {texto for texto, _, _ in pintar.call_args.args[1]}
+        assert textos == {"1 · 2x4 verde B2", "2x4 verde fuera"}
+        assert [pieza.numero for pieza in dispositivo.piezas()] == [1]
+
+
+def _centros_entrada(turno, tapada):
+    centros = [] if turno == INICIO_OCULTACION else [(25, 25)]
+    if turno >= (ENTRADA_CON_ROBOT if tapada else INICIO_OCULTACION):
+        centros.append((75, 75))
+    return centros
+
+
+@pytest.mark.parametrize("tapada", [False, True])
+def test_simulacion_entrada_igual_con_parpadeo_o_robot(camara, monkeypatch, tapada):
+    dispositivo, gestor = _captura_numerada(camara, monkeypatch)
+    escena = gestor.escena
+    reloj = Mock()
+    monkeypatch.setattr(malla_vista, "time", reloj)
+    azar = np.random.default_rng(194)
+    cambios = 0
+    for turno in range(TURNOS_ENTRADA):
+        instante = turno / FRECUENCIA_ENTRADA
+        reloj.monotonic.return_value = instante
+        encima = tapada and INICIO_OCULTACION <= turno < FIN_OCULTACION
+        robot = malla.Postura(25, 25, 0) if encima else malla.Postura(105, 105, 0)
+        lectura = tripode.LecturaNavegacion(instante, escena.calculada, robot)
+        centros = _centros_entrada(turno, tapada)
+        azar.shuffle(centros)
+        ruido = azar.uniform(-RUIDO_ENTRADA_CM, RUIDO_ENTRADA_CM, (len(centros), 2))
+        piezas = [
+            _deteccion_en(escena.calculada, centro + error)
+            for centro, error in zip(centros, ruido, strict=True)
+        ]
+        _, rotuladas = dispositivo._numerar(escena, lectura, piezas)
+        for vista in rotuladas:
+            cambios += vista.pieza.numero != {"C3": 1, "H8": 2}[vista.pieza.casilla]
+    print(f"Robot tapando={tapada}, {cambios} asignaciones indebidas")
+    assert cambios == 0
+    assert {vista.pieza.numero for vista in rotuladas} == {1, 2}

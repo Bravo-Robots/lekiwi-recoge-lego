@@ -1,18 +1,16 @@
 """Qué piezas hay sobre la malla, dónde están y cuál pide una orden."""
 
 import math
-from collections import Counter, deque
-from dataclasses import dataclass, replace
-from statistics import median
+from collections import deque
+from dataclasses import dataclass
+
+from numeros_pieza import Numerador
 
 # --- Constantes ---
 
 MEMORIA_S = 1.5
-# Media pieza 2x6: lo que se mueve su centro si solo se ve un trozo.
-MISMA_PIEZA_CM = 2.5
-# Dos piezas pegadas distan 1,6 cm: más cerca, es la misma con el color confundido.
-MISMO_SITIO_CM = 1.2
 RESULTADOS_MAXIMOS = 100
+VISTAS_MINIMAS = 2
 PRESENCIA_MINIMA = 0.5
 LEJANA = "lejana"
 
@@ -30,6 +28,7 @@ class PiezaSituada:
     casilla: str
     x: float
     y: float
+    numero: int | None = None
 
     @property
     def punto(self):
@@ -40,6 +39,8 @@ class PiezaSituada:
         return self.etiqueta.partition(" ")[2]
 
     def cumple(self, pedida):
+        if pedida.get("numero", self.numero) != self.numero:
+            return False
         tamano = self.etiqueta.partition(" ")[0]
         return pedida.get("tamano", tamano) == tamano and (
             pedida.get("color", self.color) == self.color
@@ -49,40 +50,15 @@ class PiezaSituada:
 # --- Internas ---
 
 
-def _representante(grupo):
-    etiquetas = Counter(pieza.etiqueta for pieza in grupo)
-    centro = median(pieza.x for pieza in grupo), median(pieza.y for pieza in grupo)
-    central = min(grupo, key=lambda pieza: math.dist(pieza.punto, centro))
-    return replace(central, etiqueta=etiquetas.most_common(1)[0][0])
-
-
-def _emparejar(grupos, piezas):
-    """Cada pieza con su grupo: dos de una misma imagen nunca son la misma."""
-    centros = [_representante(grupo) for grupo in grupos]
-    # Primero las del mismo color y, entre ellas, las más cercanas.
-    candidatas = sorted(
-        (centro.color != pieza.color, math.dist(centro.punto, pieza.punto), numero, i)
-        for numero, centro in enumerate(centros)
-        for i, pieza in enumerate(piezas)
-    )
-    parejas = {}
-    for otro_color, distancia, numero, indice in candidatas:
-        libres = indice not in parejas and numero not in parejas.values()
-        if libres and distancia <= (MISMO_SITIO_CM if otro_color else MISMA_PIEZA_CM):
-            parejas[indice] = numero
-    return parejas
-
-
-def _agrupar(resultados):
-    grupos = []
-    for piezas in resultados:
-        parejas = _emparejar(grupos, piezas)
-        for indice, pieza in enumerate(piezas):
-            if indice in parejas:
-                grupos[parejas[indice]].append(pieza)
-            else:
-                grupos.append([pieza])
-    return grupos
+def _elegir_numero(piezas, pedida):
+    numero = pedida["numero"]
+    for pieza in piezas:
+        if pieza.numero != numero:
+            continue
+        if pieza.cumple(pedida):
+            return pieza
+        raise PiezaNoVista(f"La {numero} es {pieza.etiqueta}.")
+    raise PiezaNoVista(f"No veo la pieza {numero} en la malla.")
 
 
 # --- API pública ---
@@ -93,24 +69,38 @@ class MemoriaPiezas:
 
     def __init__(self):
         self._malla = None
-        self._resultados = deque(maxlen=RESULTADOS_MAXIMOS)
+        self._instantes = deque(maxlen=RESULTADOS_MAXIMOS)
+        self._numerador = Numerador()
 
-    def anotar(self, lectura):
+    def _recortar(self, ahora):
+        while self._instantes and ahora - self._instantes[0] > MEMORIA_S:
+            self._instantes.popleft()
+        self._numerador.recortar(len(self._instantes))
+
+    def vaciar(self):
+        self._instantes.clear()
+        self._numerador.recortar(0)
+
+    def anotar(self, lectura, tapada=None):
+        """Devuelve los números en el orden de YOLO, con None para las pendientes."""
         if lectura.version_malla != self._malla:
             self._malla = lectura.version_malla
-            self._resultados.clear()
-        if lectura.piezas_nuevas is not None:
-            self._resultados.append((lectura.instante, lectura.piezas_nuevas))
+            self.vaciar()
+        if lectura.piezas_nuevas is None:
+            return
+        self._recortar(lectura.instante)
+        self._instantes.append(lectura.instante)
+        cantidad = len(self._instantes)
+        # Al arrancar, el primer resultado es toda la ventana disponible.
+        minimo = max(min(VISTAS_MINIMAS, cantidad), PRESENCIA_MINIMA * cantidad)
+        return self._numerador.anotar(lectura, minimo, tapada)
 
     def confirmadas(self, ahora):
         """None si no hay resultados recientes: no es lo mismo que no ver ninguna pieza."""
-        while self._resultados and ahora - self._resultados[0][0] > MEMORIA_S:
-            self._resultados.popleft()
-        if not self._resultados:
+        self._recortar(ahora)
+        if not self._instantes:
             return None
-        minimo = PRESENCIA_MINIMA * len(self._resultados)
-        grupos = _agrupar(piezas for _, piezas in self._resultados)
-        return tuple(_representante(grupo) for grupo in grupos if len(grupo) >= minimo)
+        return self._numerador.confirmadas(PRESENCIA_MINIMA * len(self._instantes))
 
 
 def ordenar_por_distancia(piezas, origen):
@@ -118,7 +108,9 @@ def ordenar_por_distancia(piezas, origen):
 
 
 def elegir_pieza(piezas, pedida, origen):
-    """La más cercana o la más lejana a `origen` con el color y el tamaño pedidos, si los hay."""
+    """Por número o por distancia a `origen` con el color y el tamaño pedidos, si los hay."""
+    if "numero" in pedida:
+        return _elegir_numero(piezas, pedida)
     candidatas = [pieza for pieza in piezas if pieza.cumple(pedida)]
     if not candidatas:
         rasgos = " ".join(filter(None, (pedida.get("tamano"), pedida.get("color"))))

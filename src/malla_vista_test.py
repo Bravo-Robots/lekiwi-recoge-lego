@@ -432,7 +432,7 @@ class TableroTest(unittest.TestCase):
         escena = malla_vista.construir_escena(escena.calculada, ALTURA_ROBOT_PRUEBA)
         columnas, filas = malla_vista._tablero(escena.calculada)
         self.assertEqual(len(escena.ejes), columnas + filas)
-        cajas = [caja for _, caja in escena.ejes]
+        cajas = [caja for _, caja in escena.ejes + escena.cardinales]
         for indice, caja in enumerate(cajas):
             self.assertFalse(any(area(interseccion(caja, c)) for c in cajas[:indice]))
         piezas = [
@@ -448,6 +448,38 @@ class TableroTest(unittest.TestCase):
 
 
 class PantallaTest(unittest.TestCase):
+    def test_cardinales_fijos_al_suelo_con_la_camara_a_cada_lado(self):
+        for camara in (
+            (50, -165, 134),
+            (285, 60, 134),
+            (80, 285, 134),
+            (-165, 60, 134),
+        ):
+            calculada = _malla_real(camara)
+            escena = malla_vista.construir_escena(calculada)
+            self.assertEqual({letra for letra, _ in escena.cardinales}, set("NSEO"))
+            centros = [
+                ((x + fin) / 2, (y + abajo) / 2)
+                for _, (x, y, fin, abajo) in escena.cardinales
+            ]
+            suelo = dict(
+                zip(
+                    (letra for letra, _ in escena.cardinales),
+                    calculada.a_suelo(centros, 0),
+                    strict=True,
+                )
+            )
+            ancho, fondo = malla_vista._medidas_suelo(calculada)
+            margen = malla_vista.MARGEN_CARDINAL_CM
+            esperados = {
+                "N": (ancho / 2, fondo - margen),
+                "S": (ancho / 2, margen),
+                "E": (ancho - margen, fondo / 2),
+                "O": (margen, fondo / 2),
+            }
+            for letra, esperado in esperados.items():
+                np.testing.assert_allclose(suelo[letra], esperado, atol=1)
+
     def test_derecha_y_esquinas_segun_donde_este_la_camara(self):
         casos = (
             ((50, -165, 134), 0, "M13"),
@@ -465,6 +497,13 @@ class PantallaTest(unittest.TestCase):
 
 
 class CartelesTest(unittest.TestCase):
+    def test_punto_medio_dibujado_sin_interrogaciones_de_hershey(self):
+        vista = np.zeros((60, 400, 3), np.uint8)
+        with mock.patch.object(malla_vista.cv2, "putText") as pintar:
+            malla_vista._pintar_cartel(vista, "4 · 2x6 naranja B12", (0, 0, 300, 40))
+        self.assertEqual(pintar.call_args.args[1], "4   2x6 naranja B12")
+        self.assertTrue(vista.any())
+
     def test_carteles_legibles_en_bordes_y_monton(self):
         vista = np.full((480, 640, 3), 127, np.uint8)
         centros = [(0, 0), (615, 455), (300, 240), (325, 240), (310, 265)]

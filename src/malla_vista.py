@@ -46,6 +46,9 @@ COLUMNAS = string.ascii_uppercase
 TOLERANCIA_BORDE_CM = 3
 FUERA = "fuera"
 SEPARACION_EJE_CM = 5
+MARGEN_CARDINAL_CM = 3
+SEPARADOR_NUMERO = " · "
+RADIO_PUNTO = 2
 ESCALA_EJE = 0.55
 MARGEN_EJE = 3
 PUNTOS_POR_LINEA = 30
@@ -124,11 +127,22 @@ class Escena:
     marcadores: tuple
     anclas_piezas: tuple = ()
     ejes: tuple = ()
+    cardinales: tuple = field(default=(), kw_only=True)
     version: str = field(default_factory=lambda: uuid4().hex)
     robot_para_filtro: malla.Postura | None = field(default=None, init=False)
     filtrar_hasta: float = field(default=0.0, init=False)
     # Por dónde irá si el brazo tapa su ArUco.
     robot_estimado: malla.Postura | None = field(default=None, init=False)
+
+
+@dataclass(frozen=True)
+class PiezaRotulada:
+    pieza: PiezaSituada
+    caja: tuple
+
+    @property
+    def etiqueta(self):
+        return self.pieza.etiqueta
 
 
 @dataclass(frozen=True)
@@ -220,12 +234,32 @@ def _ejes(calculada):
     return tuple(ejes)
 
 
+def _cardinales(calculada):
+    ancho, fondo = _medidas_suelo(calculada)
+    margen = MARGEN_CARDINAL_CM
+    puntos = [
+        (ancho / 2, fondo - margen, 0),
+        (ancho / 2, margen, 0),
+        (ancho - margen, fondo / 2, 0),
+        (margen, fondo / 2, 0),
+    ]
+    centros = _a_vista(calculada.a_pixel(np.array(puntos)))
+    cardinales = []
+    for letra, (x, y) in zip("NSEO", centros, strict=True):
+        ancho, alto = _tamano_eje(letra)
+        izquierda, arriba = int(x) - ancho // 2, int(y) - alto // 2
+        cardinales.append(
+            (letra, (izquierda, arriba, izquierda + ancho, arriba + alto))
+        )
+    return tuple(cardinales)
+
+
 def _tamano_eje(texto):
     (ancho, alto), _ = cv2.getTextSize(texto, FUENTE, ESCALA_EJE, GROSOR_CARTEL)
     return ancho + 2 * MARGEN_EJE, alto + 2 * MARGEN_EJE
 
 
-def _pintar_ejes(vista, ejes):
+def _pintar_ejes(vista, ejes, color=AMARILLO):
     for texto, (x, y, derecha, abajo) in ejes:
         cv2.rectangle(vista, (x, y), (derecha - 1, abajo - 1), NEGRO, cv2.FILLED)
         origen = (x + MARGEN_EJE, abajo - MARGEN_EJE)
@@ -235,7 +269,7 @@ def _pintar_ejes(vista, ejes):
             origen,
             FUENTE,
             ESCALA_EJE,
-            AMARILLO,
+            color,
             GROSOR_CARTEL,
             cv2.LINE_AA,
         )
@@ -326,6 +360,7 @@ def _pintar_vista(escena, imagen, vistos):
         return vista, None, []
     cv2.polylines(vista, escena.lineas, False, AMARILLO, GROSOR_MALLA, cv2.LINE_AA)
     _pintar_ejes(vista, escena.ejes)
+    _pintar_ejes(vista, escena.cardinales, BLANCO)
     posturas = _posturas(escena, vistos)
     if posturas is None:
         return vista, None, []
@@ -353,14 +388,18 @@ def _filtrar_robot(escena, robot, piezas):
         escena.robot_para_filtro = None
     if escena.robot_para_filtro is None or not piezas or isinstance(piezas, str):
         return piezas
-    base = _base_robot(escena.robot_para_filtro)
-    cilindro = np.vstack((base, base + (0, 0, ALTURA_FILTRO_ROBOT_CM)))
-    zona = cv2.convexHull(escena.calculada.a_pixel(cilindro).astype(np.float32))
+    zona = _zona_robot(escena)
     return [
         pieza
         for pieza in piezas
         if cv2.pointPolygonTest(zona, _centro_caja(pieza.caja), False) < 0
     ]
+
+
+def _zona_robot(escena):
+    base = _base_robot(escena.robot_para_filtro)
+    cilindro = np.vstack((base, base + (0, 0, ALTURA_FILTRO_ROBOT_CM)))
+    return cv2.convexHull(escena.calculada.a_pixel(cilindro).astype(np.float32))
 
 
 def _situar(piezas, calculada):
@@ -376,6 +415,13 @@ def _situar(piezas, calculada):
 
 
 def _textos_piezas(piezas, calculada):
+    if piezas and isinstance(piezas[0], PiezaRotulada):
+        return [
+            f"{vista.pieza.numero}{SEPARADOR_NUMERO}{vista.etiqueta} {vista.pieza.casilla}"
+            if vista.pieza.numero is not None
+            else f"{vista.etiqueta} {vista.pieza.casilla}"
+            for vista in piezas
+        ]
     if calculada is None:
         return [pieza.etiqueta for pieza in piezas]
     return [f"{pieza.etiqueta} {pieza.casilla}" for pieza in _situar(piezas, calculada)]
@@ -383,7 +429,9 @@ def _textos_piezas(piezas, calculada):
 
 @lru_cache(maxsize=CACHE_MEDIDAS)
 def _tamano_cartel(texto):
-    (ancho, alto), base = cv2.getTextSize(texto, FUENTE, ESCALA_CARTEL, GROSOR_CARTEL)
+    (ancho, alto), base = cv2.getTextSize(
+        texto.replace(SEPARADOR_NUMERO, "   "), FUENTE, ESCALA_CARTEL, GROSOR_CARTEL
+    )
     return ancho + 2 * MARGEN_CARTEL, alto + base + 2 * MARGEN_CARTEL, base
 
 
@@ -453,6 +501,16 @@ def _pintar_cartel(vista, texto, cartel):
     x, y, derecha, abajo = cartel
     cv2.rectangle(vista, (x, y), (derecha - 1, abajo - 1), NEGRO, cv2.FILLED)
     origen = (x + MARGEN_CARTEL, abajo - MARGEN_CARTEL - _tamano_cartel(texto)[2])
+    # Hershey solo admite ASCII. El punto medio ocupa el espacio central.
+    numero, separador, resto = texto.partition(SEPARADOR_NUMERO)
+    if separador:
+        ancho, alto = cv2.getTextSize(
+            numero + " ", FUENTE, ESCALA_CARTEL, GROSOR_CARTEL
+        )[0]
+        espacio = cv2.getTextSize(" ", FUENTE, ESCALA_CARTEL, GROSOR_CARTEL)[0][0]
+        centro = (origen[0] + ancho + espacio // 2, origen[1] - alto // 2)
+        cv2.circle(vista, centro, RADIO_PUNTO, BLANCO, cv2.FILLED, cv2.LINE_AA)
+        texto = f"{numero}   {resto}"
     cv2.putText(
         vista, texto, origen, FUENTE, ESCALA_CARTEL, BLANCO, GROSOR_CARTEL, cv2.LINE_AA
     )
@@ -750,13 +808,34 @@ def casilla_esquina(calculada, rumbo):
     return f"{columna}{filas if np.sin(angulo) > 0 else 1}"
 
 
+def tapada_por_robot(escena, pieza):
+    if escena.robot_para_filtro is None:
+        return False
+    centro = escena.calculada.a_pixel(
+        np.array([[pieza.x, pieza.y, ALTURA_PIEZA_CM / 2]])
+    )[0]
+    return (
+        cv2.pointPolygonTest(_zona_robot(escena), tuple(map(float, centro)), False) >= 0
+    )
+
+
+def situar_visibles(escena, robot, piezas):
+    visibles = _filtrar_robot(escena, robot, piezas)
+    situadas = _situar(visibles, escena.calculada)
+    return [
+        (pieza, vista.caja) for pieza, vista in zip(situadas, visibles, strict=True)
+    ]
+
+
 def situar_piezas(escena, posturas, piezas):
     """Piezas sobre la malla, sin las que caen en el robot. None si YOLO no da datos."""
     if piezas is None or isinstance(piezas, str):
         return None
-    visibles = _filtrar_robot(escena, posturas.get(malla.ID_ROBOT), piezas)
-    situadas = _situar(visibles, escena.calculada)
-    return tuple(pieza for pieza in situadas if pieza.casilla != FUERA)
+    return tuple(
+        pieza
+        for pieza, _ in situar_visibles(escena, posturas.get(malla.ID_ROBOT), piezas)
+        if pieza.casilla != FUERA
+    )
 
 
 def normalizar_casilla(casilla):
@@ -827,7 +906,13 @@ def construir_escena(calculada, altura_robot=ALTURA_ROBOT_CM):
         ("robot", malla.ID_ROBOT, (malla.LADO_ROBOT_CM, altura_robot), NARANJA),
         ("caja", malla.ID_CAJA, (malla.LADO_SUELO_CM, 0.0), AZUL),
     )
-    return Escena(calculada, lineas, marcadores, ejes=_ejes(calculada))
+    return Escena(
+        calculada,
+        lineas,
+        marcadores,
+        ejes=_ejes(calculada),
+        cardinales=_cardinales(calculada),
+    )
 
 
 def preparar_escena(altura_robot):
@@ -856,7 +941,16 @@ def vista_jpeg(escena, imagen, vistos=None, piezas=()):
 def vista_con_posturas(escena, imagen, detecciones):
     """Devuelve el JPEG y sus posturas por ArUco, o None si la malla no es vigente."""
     vistos, piezas = detecciones
-    vista, posturas, rotulos = _pintar_vista(escena, imagen, vistos)
+    preparada = preparar_vista(escena, imagen, vistos)
+    return terminar_vista(escena, preparada, piezas), preparada[1]
+
+
+def preparar_vista(escena, imagen, vistos):
+    return _pintar_vista(escena, imagen, vistos)
+
+
+def terminar_vista(escena, preparada, piezas):
+    vista, posturas, rotulos = preparada
     vigente = posturas is not None
     if vigente:
         piezas = _filtrar_robot(escena, posturas.get(malla.ID_ROBOT), piezas)
@@ -867,9 +961,9 @@ def vista_con_posturas(escena, imagen, detecciones):
     elif piezas:
         etiquetas = _pintar_piezas(vista, piezas, escena.calculada if vigente else None)
     rotulos.extend(_anclar_rotulos(etiquetas, escena))
-    ejes = escena.ejes if escena is not None else ()
+    ejes = escena.ejes + escena.cardinales if escena is not None else ()
     _pintar_carteles(vista, rotulos, Reservas(tuple(avisos), ejes))
-    return _codificar_jpeg(vista), posturas
+    return _codificar_jpeg(vista)
 
 
 # --- Punto de entrada ---
