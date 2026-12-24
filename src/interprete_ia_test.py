@@ -714,3 +714,114 @@ def test_null_o_vacio_en_pasos_de_pieza_equivale_a_ausente(
     _responder(servidor, json.dumps({"pasos": [paso]}))
     resultado = interpretar_con_ia(_conexion(servidor), "frase")
     assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}
+
+
+# --- Pruebas de recoger y depositar ---
+
+
+def test_prompt_incluye_recoger_y_depositar_y_quita_no_sabe() -> None:
+    for texto in (
+        '"accion":"recoger"',
+        '"accion":"depositar"',
+        "cuantas",
+        "depositar",
+        "puede_agarrar=false",
+        "puede_agarrar=true",
+        "mitad de la malla",
+    ):
+        assert texto in INSTRUCCIONES
+    assert "todavía no sabe" not in INSTRUCCIONES.lower()
+    assert "todavía no sé recoger" not in INSTRUCCIONES.lower()
+
+
+@pytest.mark.parametrize(
+    ("paso", "esperado"),
+    [
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "Todas",
+                "depositar": "true",
+                "color": "moradas",
+                "tamano": None,
+                "respecto": "",
+            },
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "color": "morado",
+            },
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "dos",
+                "color": "verdes",
+                "lado": "a la izquierda",
+                "cual": "cercana",
+            },
+            {
+                "accion": "recoger",
+                "cuantas": 2,
+                "depositar": True,
+                "lado": "izquierda",
+                "color": "verde",
+            },
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "1",
+                "depositar": "false",
+                "color": "blanca",
+            },
+            {
+                "accion": "recoger",
+                "cuantas": 1,
+                "depositar": False,
+                "cual": "cercana",
+                "color": "blanco",
+            },
+        ),
+        (
+            {"accion": "recoger", "cuantas": "", "depositar": None},
+            {
+                "accion": "recoger",
+                "cuantas": 1,
+                "depositar": True,
+                "cual": "cercana",
+            },
+        ),
+        (
+            {"accion": "depositar", "casilla": None},
+            {"accion": "depositar"},
+        ),
+    ],
+)
+def test_normaliza_pasos_de_recoger_y_depositar(
+    servidor, paso: dict[str, Any], esperado: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "recoge las piezas")
+    assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}
+
+
+@pytest.mark.parametrize(
+    "paso",
+    [
+        {"accion": "recoger", "cuantas": 2, "depositar": False},
+        {"accion": "recoger", "cuantas": "todas", "depositar": False},
+        {"accion": "recoger", "cuantas": 25},
+        {"accion": "depositar", "casilla": "Depósito"},
+    ],
+)
+def test_rechaza_recoger_y_depositar_invalidos_del_modelo(
+    servidor, paso: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase")
+    assert resultado["accion"] == "ninguna"
+    assert resultado["pasos"] == []
+    assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")

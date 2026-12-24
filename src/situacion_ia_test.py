@@ -47,6 +47,7 @@ def test_la_ia_recibe_todo_lo_necesario_para_moverse():
         "inicio": "A1",
         "ultimo_plan": PLAN,
         "ultimo_mensaje": "Destino alcanzado.",
+        "puede_agarrar": False,
         "malla": {
             "primera": "A1",
             "ultima": "M13",
@@ -115,3 +116,13 @@ def test_lo_que_esta_fuera_de_la_malla_no_tiene_casilla():
     fuera = Postura(-20, 65, 0)
     situacion, _, _ = _situacion(robot=fuera, caja=fuera)
     assert situacion["casilla"] is situacion["deposito"] is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "esperado"),
+    [({}, False), ({"puede_agarrar": False}, False), ({"puede_agarrar": True}, True)],
+)
+def test_incluye_si_el_brazo_puede_agarrar(extra, esperado):
+    _, tripode, navegacion = _situacion()
+    navegacion.estado.return_value |= extra
+    assert describir_situacion(tripode, navegacion)["puede_agarrar"] is esperado

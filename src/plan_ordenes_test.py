@@ -338,3 +338,303 @@ def test_casillas_dentro_de_la_malla_y_deposito() -> None:
         {"accion": "volver"},
     ]
     plan_ordenes.comprobar_casillas_en_malla(pasos, {"primera": "A1", "ultima": "M13"})
+
+
+# --- Pruebas de recoger y depositar ---
+
+
+@pytest.mark.parametrize(
+    ("pasos", "esperado"),
+    [
+        (
+            [{"accion": "recoger"}],
+            [{"accion": "recoger", "cuantas": 1, "depositar": True, "cual": "cercana"}],
+        ),
+        (
+            [{"accion": "recoger", "color": "morado", "tamano": "2x4"}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "morado",
+                    "tamano": "2x4",
+                }
+            ],
+        ),
+        (
+            [{"accion": "recoger", "depositar": False, "color": "blanco"}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": False,
+                    "cual": "cercana",
+                    "color": "blanco",
+                }
+            ],
+        ),
+        (
+            [{"accion": "recoger", "cuantas": "todas", "color": "morado"}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "morado",
+                }
+            ],
+        ),
+        (
+            [{"accion": "recoger", "cuantas": 2, "lado": "izquierda"}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 2,
+                    "depositar": True,
+                    "lado": "izquierda",
+                }
+            ],
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 20,
+                    "cual": "lejana",
+                    "respecto": "deposito",
+                }
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 20,
+                    "depositar": True,
+                    "cual": "lejana",
+                    "respecto": DEPOSITO_DESTINO,
+                }
+            ],
+        ),
+        (
+            [{"accion": "recoger", "cuantas": "todas", "lado": "arriba"}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "lado": "arriba",
+                }
+            ],
+        ),
+        ([{"accion": "depositar"}], [{"accion": "depositar"}]),
+        (
+            [
+                {"accion": "recoger", "cuantas": "todas", "color": "azul"},
+                {"accion": "inicio"},
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "azul",
+                },
+                {"accion": "inicio"},
+            ],
+        ),
+    ],
+)
+def test_valida_pasos_de_recoger_y_depositar(
+    pasos: list[dict[str, Any]], esperado: list[dict[str, Any]]
+) -> None:
+    assert validar_plan(pasos) == esperado
+
+
+@pytest.mark.parametrize(
+    ("paso", "texto_error"),
+    [
+        ({"accion": "recoger", "cuantas": 0}, "cuantas"),
+        ({"accion": "recoger", "cuantas": -1}, "cuantas"),
+        ({"accion": "recoger", "cuantas": 21}, "cuantas"),
+        ({"accion": "recoger", "cuantas": True}, "cuantas"),
+        ({"accion": "recoger", "cuantas": 2.0}, "cuantas"),
+        ({"accion": "recoger", "cuantas": "varias"}, "cuantas"),
+        ({"accion": "recoger", "depositar": "si"}, "booleano"),
+        ({"accion": "recoger", "depositar": 1}, "booleano"),
+        (
+            {"accion": "recoger", "cuantas": 2, "depositar": False},
+            "Solo puedo llevar una pieza en la pinza",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "depositar": False},
+            "Solo puedo llevar una pieza en la pinza",
+        ),
+        (
+            {"accion": "recoger", "color": "morado", "tamano": "2x6"},
+            "azul, amarillo, naranja",
+        ),
+        ({"accion": "recoger", "lado": "arriba", "cual": "lejana"}, "lado"),
+        ({"accion": "recoger", "casilla": "C4"}, "casilla"),
+        ({"accion": "depositar", "casilla": "Depósito"}, "casilla"),
+        ({"accion": "depositar", "color": "azul"}, "color"),
+    ],
+)
+def test_rechaza_recoger_y_depositar_invalidos(
+    paso: dict[str, Any], texto_error: str
+) -> None:
+    with pytest.raises(ValueError, match=texto_error):
+        validar_plan([paso])
+
+
+def test_recoger_comprueba_respecto_en_malla() -> None:
+    paso = validar_plan([{"accion": "recoger", "cuantas": 2, "respecto": "Z9"}])[0]
+    with pytest.raises(ValueError, match="Z9"):
+        plan_ordenes.comprobar_casillas_en_malla(
+            [paso], {"primera": "A1", "ultima": "M13"}
+        )
+
+
+@pytest.mark.parametrize(
+    ("pasos", "resumen"),
+    [
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "morado",
+                }
+            ],
+            "Recoger todas las piezas moradas y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                }
+            ],
+            "Recoger todas las piezas y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "lado": "arriba",
+                }
+            ],
+            "Recoger todas las piezas de arriba y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "lejana",
+                    "color": "verde",
+                }
+            ],
+            "Recoger todas las piezas verdes empezando por la más lejana y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "respecto": DEPOSITO_DESTINO,
+                }
+            ],
+            "Recoger todas las piezas empezando por la más cercana al Depósito y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 2,
+                    "depositar": True,
+                    "lado": "izquierda",
+                }
+            ],
+            "Recoger las 2 piezas de la izquierda y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 3,
+                    "depositar": True,
+                    "cual": "lejana",
+                }
+            ],
+            "Recoger las 3 piezas más lejanas y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 2,
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "azul",
+                    "tamano": "2x6",
+                    "respecto": "C4",
+                }
+            ],
+            "Recoger las 2 piezas 2x6 azules más cercanas a C4 y dejarlas en la caja, una a una",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "blanco",
+                }
+            ],
+            "Recoger la pieza blanca más cercana y dejarla en la caja",
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": False,
+                    "cual": "cercana",
+                    "color": "blanco",
+                }
+            ],
+            "Recoger la pieza blanca más cercana",
+        ),
+        ([{"accion": "depositar"}], "Dejar la pieza en la caja"),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "azul",
+                },
+                {"accion": "inicio"},
+            ],
+            "Recoger todas las piezas azules y dejarlas en la caja, una a una → Ir al inicio",
+        ),
+    ],
+)
+def test_resumen_de_recoger_y_depositar(
+    pasos: list[dict[str, Any]], resumen: str
+) -> None:
+    assert resumen_plan(pasos) == resumen
