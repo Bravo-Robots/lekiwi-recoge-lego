@@ -10,7 +10,7 @@ from statistics import fmean, median
 
 import malla
 import malla_vista
-from odometria import COHERENCIA_GRADOS, Seguimiento
+from odometria import Seguimiento
 from piezas_malla import PiezaNoVista, PiezaSituada, elegir_pieza
 from plan_ordenes import LADOS_PANTALLA, LADOS_ROBOT
 from tripode import (
@@ -76,6 +76,8 @@ FIN_CORRECCION_CM = (
     SEPARACION_MINIMA_CM + VELOCIDAD_BASE_CM_S * VELOCIDAD_MAXIMA * EDAD_MAXIMA_S
 )
 PROGRESO_GIRO_GRADOS = 5
+# La lectura que corrige la cuenta puede traer error, y el filtro tarda en quitarlo.
+LECTURAS_ASENTAR = 10
 # Cerca de la media vuelta, el ruido cambia el signo del error.
 UMBRAL_SENTIDO_GRADOS = 150
 GIRO_FORZADO_GRADOS = 179
@@ -450,7 +452,11 @@ class _Ruta:
             with suppress(ViajeRechazado):
                 tramos = self.hasta_punto(robot, _punto(frente), rumbo)
                 if not self._pisa(tramos, pieza):
-                    return [replace(tramo, mira=pieza) for tramo in tramos]
+                    # En el codo, girar puede tapar el ArUco junto a la caja.
+                    return [
+                        tramo if tramo.nombre == CODO else replace(tramo, mira=pieza)
+                        for tramo in tramos
+                    ]
         raise ViajeRechazado(PIEZA_SIN_SITIO)
 
 
@@ -536,7 +542,7 @@ class _Viaje:
         self.distancia = self._distancia_pendiente()
         self.referencia = self.mejor = self._error_pendiente()
         self.avance_visto = None
-        self.retroceso_giro = RETROCESO_GIRO_MAXIMO_GRADOS
+        self.por_asentar = 0
         self.llegadas = 0
 
     def _distancia_pendiente(self):
@@ -549,8 +555,10 @@ class _Viaje:
 
     def _rumbo_tramo(self, robot):
         rumbo = self.tramo.rumbo
-        if self.tramo.mira:
-            rumbo = _rumbo_hacia(robot, self.tramo.mira)
+        mira = self.tramo.mira
+        # Más cerca, un temblor de la lectura cambiaría el rumbo de golpe.
+        if mira and _distancia(robot, mira) >= SEPARACION_SIN_PISAR_CM:
+            rumbo = _rumbo_hacia(robot, mira)
         error = _error_angular(robot, rumbo)
         if self.sentido * error < -UMBRAL_SENTIDO_GRADOS:
             return robot.angulo + self.sentido * GIRO_FORZADO_GRADOS
@@ -569,11 +577,14 @@ class _Viaje:
         self.pausa_acumulada = self._pausa_total(ahora)
         self.pausa_desde = self.perdida = None
         error = self._error_pendiente()
-        self.mejor = min(self.mejor, error)
+        if self.por_asentar:
+            self.por_asentar -= 1
+        else:
+            self.mejor = min(self.mejor, error)
         minimo = PROGRESO_MINIMO_CM
         if self.tramo.nombre == GIRO:
             minimo = PROGRESO_GIRO_GRADOS
-            if self.giro and error > self.mejor + self.retroceso_giro:
+            if self.giro and error > self.mejor + RETROCESO_GIRO_MAXIMO_GRADOS:
                 raise _FinViaje("Giro cancelado. La base gira en sentido contrario.")
         elif error > self.mejor + RETROCESO_MAXIMO_CM:
             raise _FinViaje("Viaje cancelado. El robot se aleja del destino.")
@@ -720,20 +731,21 @@ class _Viaje:
 
     def _corregir_cuenta(self, robot, ahora):
         """El salto ya está contrastado: es lo que se desviaron las ruedas."""
+        contado = self._error_pendiente()
         if self.giro:
             self.giro.corregir(_error_angular(self.anterior, robot.angulo))
         self.anterior = robot
         self.distancia = self._distancia_pendiente()
-        self.mejor = self._error_pendiente()
-        # La lectura que corrige puede traer ese error y darse por buena.
-        self.retroceso_giro = RETROCESO_GIRO_MAXIMO_GRADOS + COHERENCIA_GRADOS
+        error = self._error_pendiente()
+        # Se descuenta el fallo de la cuenta, no lo que haya retrocedido de verdad.
+        self.mejor += max(0, error - contado)
+        self.por_asentar = LECTURAS_ASENTAR
         if self.avance_visto is None:
-            self.referencia = self.mejor
+            self.referencia = error
         else:
             # Lo avanzado según las ruedas no cuenta: puede que solo patinen.
-            self.referencia, self.progreso_desde, self.pausa_acumulada = (
-                self.avance_visto
-            )
+            self.referencia, self.progreso_desde, pausa = self.avance_visto
+            self.pausa_acumulada = max(self.pausa_acumulada, pausa)
         lejos = _distancia(robot, self.tramo.centro) > RADIO_LLEGADA_CM
         if lejos and self.tramo.nombre == GIRO and not (self.giro or self.recolocado):
             # Llegó sin verse: se coloca bien, una vez, antes de terminar de girar.

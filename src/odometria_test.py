@@ -211,7 +211,24 @@ def test_llega_mas_lejos_a_ciegas_cuando_ha_aprendido_a_girar():
             base.mover(AVANCE, 0.5, visto=False)
             avanzado += AVANCE[0] / 2
         recorridos.append(avanzado)
-    assert 40 < recorridos[0] < 65 and 100 < recorridos[1] < 140
+    assert 40 < recorridos[0] < 55 and 75 < recorridos[1] < 100
+
+
+@pytest.mark.parametrize(
+    "velocidad, eje, limite",
+    [
+        pytest.param(AVANCE, 0, 100, id="recto"),
+        pytest.param(GIRO_IZQUIERDA, 2, 360, id="girando"),
+    ],
+)
+def test_a_ciegas_nunca_pasa_de_un_metro_ni_de_una_vuelta(velocidad, eje, limite):
+    base = _Base(escala=1.0)
+    base.mover(GIRO_IZQUIERDA, 60)
+    recorrido = 0
+    while base.estimar() is not None:
+        base.mover(velocidad, 0.5, visto=False)
+        recorrido += velocidad[eje] / 2
+    assert limite / 2 < recorrido <= limite * 1.05
 
 
 def test_parado_y_tapado_no_caduca_por_el_temblor_de_las_ruedas():

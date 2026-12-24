@@ -19,7 +19,10 @@ HUECO_MAXIMO_S = 0.5
 # Sin ver el ArUco se sigue mientras el error posible no pase de aquí.
 ERROR_MAXIMO_CM = 20
 ERROR_MAXIMO_GRADOS = 40
-DUDA_AVANCE = 0.05
+# Y nunca más de una vuelta, por muy bien que parezcan contar las ruedas.
+GIRO_MAXIMO_GRADOS = 360
+# El avance de las ruedas aún no se ha comparado con el real.
+DUDA_AVANCE = 0.15
 DUDA_RUMBO_GRADOS = 3
 # Parte del giro que puede fallar: baja según se compara con la cámara.
 DUDA_GIRO = 0.3
@@ -313,6 +316,7 @@ class Odometria:
             if (
                 self._error_cm > ERROR_MAXIMO_CM
                 or self._error_grados > ERROR_MAXIMO_GRADOS
+                or self._girado > GIRO_MAXIMO_GRADOS
             ):
                 return None
             return _llevar(ultima, marca)

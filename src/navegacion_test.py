@@ -40,6 +40,7 @@ DESVIACION_RUMBO_GRADOS = 0.45
 PROBABILIDAD_PICO_RUMBO = 0.09
 PICO_RUMBO_GRADOS = 5.75
 INTERVALO_GIRO_S = 0.5
+PASO_LECTURA_S = 0.1
 RUIDO_CM = 0.5
 RUIDO_GRADOS = 1
 PICO_BAJO_MARGEN_GRADOS = navegacion.MARGEN_RUMBO_GRADOS - RUIDO_GRADOS
@@ -1682,11 +1683,11 @@ def test_sigue_obedeciendo_despues_con_el_aruco_tapado():
     simulador.avanzar(8)
     assert navegacion.A_CIEGAS in simulador.control.estado()["mensaje"]
     simulador.terminar()
-    _ejecutar(simulador, {"accion": "mover", "hacia": "arriba", "cm": 30})
-    assert _distancia_real(simulador, (65, 95)) < navegacion.RADIO_LLEGADA_CM + 5
-    _ejecutar(simulador, {"accion": "ir", "casilla": "D10", "rumbo": 90})
+    _ejecutar(simulador, {"accion": "mover", "hacia": "arriba", "cm": 20})
+    assert _distancia_real(simulador, (65, 85)) < navegacion.RADIO_LLEGADA_CM + 5
+    _ejecutar(simulador, {"accion": "ir", "casilla": "D9", "rumbo": 90})
     assert not simulador.lectura.seguimiento.estimado
-    _comprobar_postura(simulador, (35, 95), 90)
+    _comprobar_postura(simulador, (35, 85), 90)
 
 
 @pytest.mark.parametrize("escala", [0.85, 1.15])
@@ -2203,3 +2204,75 @@ def test_acercarse_sin_la_pieza_no_mueve_y_dice_por_que(vistas, motivo):
     with pytest.raises(ViajeRechazado, match=motivo):
         simulador.control.ejecutar([paso])
     assert simulador.orden == PARADA
+
+
+@pytest.mark.parametrize("separacion", [2, 6])
+def test_encima_de_la_pieza_se_aparta_sin_cambiar_de_rumbo(separacion):
+    simulador = Simulador(Postura(65, 65 + separacion, -90))
+    viaje = navegacion._Viaje(simulador.lectura, navegacion._Llegada("G10"), 0)
+    viaje.tramo = navegacion._Tramo(navegacion.MARCHA, (65, 95), 40, mira=(65, 65))
+    assert viaje._rumbo_tramo(simulador.robot) == 40
+
+
+def test_en_el_codo_junto_a_la_caja_no_gira_hacia_la_pieza():
+    simulador = _con_ruedas(Postura(95, 98, 0), caja=CAJA)
+    simulador.piezas = lambda: (PiezaSituada("2x2 rojo", "L1", 119, 5),)
+    simulador.control.ejecutar([{"accion": "acercarse", "color": "rojo"}])
+    assert simulador.control._viaje.tramo.nombre == navegacion.CODO
+    simulador.terminar()
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+    _comprobar_ante(simulador, (119, 5))
+
+
+class _Paso:
+    """Un viaje con sus ruedas, lectura a lectura y sin control de por medio."""
+
+    def __init__(self, objetivo):
+        self.ahora = 0.0
+        self.postura = Postura(65, 65, 0)
+        self.ruedas = Odometria()
+        for _ in range(5):
+            self.leer(self.postura)
+        self.viaje = navegacion._Viaje(self.lectura, objetivo, self.ahora)
+        for _ in range(3):
+            self.avanzar(self.postura)
+
+    def leer(self, vista, giro=0.0):
+        self.ahora += PASO_LECTURA_S
+        velocidad = {"x.vel": 0, "y.vel": 0, "theta.vel": giro / PASO_LECTURA_S}
+        self.ruedas.anotar(velocidad, self.ahora)
+        robot, seguimiento = self.ruedas.elegir(vista, self.ahora, MALLA)
+        self.lectura = LecturaNavegacion(
+            self.ahora, MALLA, robot, seguimiento=seguimiento
+        )
+
+    def avanzar(self, vista, giro=0.0):
+        self.leer(vista, giro)
+        return self.viaje.actualizar(self.lectura, self.ahora)
+
+    def girar(self, grados, visto):
+        self.postura = replace(self.postura, angulo=self.postura.angulo + grados)
+        return self.avanzar(self.postura if visto else None, grados)
+
+
+@pytest.mark.parametrize("cada_cuantas", [None, 10])
+def test_girar_al_reves_se_corta_pronto_aunque_parpadee(cada_cuantas):
+    paso = _Paso(navegacion._GiroRelativo(-90))
+    paso.avanzar(replace(paso.postura, angulo=45))
+    with pytest.raises(navegacion._FinViaje, match="sentido contrario"):
+        for lectura in range(100):
+            paso.girar(1, visto=not cada_cuantas or lectura % cada_cuantas == 0)
+    assert paso.postura.angulo <= 1.5 * navegacion.RETROCESO_GIRO_MAXIMO_GRADOS
+
+
+def test_lo_pausado_sin_verlo_no_cuenta_como_falta_de_progreso():
+    paso = _Paso(navegacion._Llegada("K7"))
+    paso.avanzar(None)
+    congelada = paso.lectura
+    for _ in range(10):
+        paso.leer(None)
+        paso.viaje.actualizar(congelada, paso.ahora)
+    paso.avanzar(None)
+    pausado = paso.viaje.pausa_acumulada
+    paso.avanzar(paso.postura)
+    assert paso.viaje.pausa_acumulada >= pausado > 0
