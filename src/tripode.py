@@ -19,6 +19,7 @@ import cv2
 import malla
 import malla_vista
 from detector_piezas import DetectorPiezas
+from piezas_malla import MemoriaPiezas, PiezaSituada
 
 # --- Constantes ---
 
@@ -65,6 +66,7 @@ class LecturaNavegacion:
     caja_dudosa: bool = False
     caja_recordada: bool = False
     version_malla: str | None = None
+    piezas_nuevas: tuple[PiezaSituada, ...] | None = None
 
 
 @dataclass
@@ -250,7 +252,7 @@ class _DetectorEnVivo:
         self._hasta = 0.0
         self._pendiente = None
         self._sesion = None
-        self._piezas = []
+        self._piezas = None
         self._aviso = None
         self.hilo = threading.Thread(
             target=self._ejecutar, name="yolo-tripode", daemon=True
@@ -300,7 +302,7 @@ class _DetectorEnVivo:
     def _vaciar(self):
         self._sesion = None
         self._pendiente = None
-        self._piezas = []
+        self._piezas = None
 
     def mirar(self):
         with self._cambio:
@@ -309,15 +311,16 @@ class _DetectorEnVivo:
             self._hasta = monotonic() + VIGENCIA_VISTA_S
 
     def actualizar(self, imagen, escena):
+        """Piezas, el aviso de avería, o None si aún no ha mirado esta escena."""
         with self._cambio:
             if not self._activo():
                 self._vaciar()
-                return []
+                return None
             if self._aviso:
                 return self._aviso
             if self._sesion is None or escena is not self._sesion.escena:
                 self._sesion = _SesionDetector(escena)
-                self._piezas = []
+                self._piezas = None
             self._pendiente = imagen
             self._cambio.notify()
             return self._piezas
@@ -529,6 +532,8 @@ class Tripode:
         self._jpeg = None
         self._lectura = None
         self._memoria_caja = _MemoriaCaja()
+        self._memoria_piezas = MemoriaPiezas()
+        self._ultima_deteccion = None
         self._estado = self._resumen(_estado_malla("sin_malla"))
 
     def _resumen(self, estado_malla, error=None):
@@ -580,6 +585,13 @@ class Tripode:
             raise
         return respuesta
 
+    def _situar_nuevas(self, escena, posturas, piezas):
+        """Cada resultado de YOLO cuenta una vez, aunque dure varias imágenes."""
+        if piezas is self._ultima_deteccion:
+            return None
+        self._ultima_deteccion = piezas
+        return malla_vista.situar_piezas(escena, posturas, piezas)
+
     def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)
         instante = monotonic()
@@ -591,7 +603,7 @@ class Tripode:
         estado_malla = gestor.actualizar(vistos)
         piezas = self._detector.actualizar(imagen, gestor.escena)
         jpeg, posturas = malla_vista.vista_con_posturas(
-            gestor.escena, imagen, (vistos, piezas)
+            gestor.escena, imagen, (vistos, piezas or [])
         )
         lectura = None
         if posturas is not None and estado_malla["estado"] in ESTADOS_MALLA_VIGENTE:
@@ -602,6 +614,7 @@ class Tripode:
                 posturas.get(malla.ID_CAJA),
                 version_malla=gestor.escena.version,
                 caja_dudosa=malla.ID_CAJA in vistos and malla.ID_CAJA not in posturas,
+                piezas_nuevas=self._situar_nuevas(gestor.escena, posturas, piezas),
             )
         with self._bloqueo_video:
             if not gestor.parada.is_set():
@@ -619,6 +632,8 @@ class Tripode:
         with self._bloqueo:
             self._jpeg = jpeg
             self._lectura = self._memoria_caja.actualizar(lectura)
+            if lectura is not None:
+                self._memoria_piezas.anotar(lectura)
             self._estado = self._resumen(estado_malla)
         if respuesta:
             respuesta.set_result(self._estado)
@@ -658,6 +673,7 @@ class Tripode:
             self._jpeg = None
             self._lectura = None
             self._memoria_caja = _MemoriaCaja()
+            self._memoria_piezas = MemoriaPiezas()
             self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
             while self._ordenes:
                 _, respuesta = self._ordenes.popleft()
@@ -753,6 +769,13 @@ class Tripode:
         """Malla vigente y robot actuales, con la última caja si la tapa la base."""
         with self._bloqueo:
             return None if self._parada.is_set() else self._lectura
+
+    def piezas(self) -> tuple[PiezaSituada, ...] | None:
+        """Piezas vistas de forma estable, o None si la cámara no da datos recientes."""
+        with self._bloqueo:
+            if self._parada.is_set():
+                return None
+            return self._memoria_piezas.confirmadas(monotonic())
 
     def postura_robot(self) -> tuple[malla.Postura, float] | None:
         lectura = self.lectura_navegacion()

@@ -14,6 +14,7 @@ import navegacion
 from malla import Postura
 from malla_test import _malla_real
 from navegacion import PARADA, Navegacion, ViajeRechazado, calcular_orden
+from piezas_malla import PiezaSituada
 from tripode import LecturaNavegacion, _MemoriaCaja
 
 # --- Constantes ---
@@ -81,6 +82,7 @@ class Simulador:
         self.ocultaciones = 0
         self.alcance_ocultacion = OCULTACION_CM
         self.malla = MALLA
+        self.vistas = ()
         self.fase = "listo"
         self.traccion = 1.0
         self.deriva = 0.0
@@ -146,6 +148,9 @@ class Simulador:
 
     def lectura_navegacion(self):
         return self.lectura
+
+    def piezas(self):
+        return self.vistas
 
     def estado(self):
         return {"fase": self.fase}
@@ -1762,3 +1767,125 @@ def test_un_plan_rechazado_no_deja_cambios():
         )
     assert simulador.control.estado()["velocidad_maxima_cm_s"] == 10
     assert simulador.control._inicio is None
+
+
+def _con_piezas(inicio, *piezas, caja=None):
+    simulador = Simulador(inicio, caja=caja)
+    simulador.vistas = tuple(
+        PiezaSituada(etiqueta, "G7", x, y) for etiqueta, x, y in piezas
+    )
+    return simulador
+
+
+def _comprobar_ante(simulador, punto):
+    robot = simulador.robot
+    distancia = math.dist((robot.x, robot.y), punto)
+    assert distancia == pytest.approx(navegacion.SEPARACION_PIEZA_CM, abs=4)
+    rumbo = math.degrees(math.atan2(punto[1] - robot.y, punto[0] - robot.x))
+    assert abs(math.remainder(rumbo - robot.angulo, 360)) <= 14
+
+
+MORADAS = (("2x4 morado", 65, 65), ("2x2 morado", 25, 105), ("2x4 verde", 25, 85))
+
+
+@pytest.mark.parametrize(
+    "pedida, punto",
+    [
+        ({"cual": "cercana", "color": "morado"}, (65, 65)),
+        ({"cual": "lejana", "color": "morado"}, (25, 105)),
+        ({"cual": "lejana", "tamano": "2x4"}, (25, 85)),
+        ({"cual": "cercana", "respecto": "B11"}, (25, 105)),
+    ],
+)
+def test_acercarse_queda_delante_de_la_pieza_pedida(pedida, punto):
+    simulador = _con_piezas(Postura(95, 45, 90), *MORADAS)
+    mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", **pedida})
+    assert mensaje == "Destino alcanzado."
+    _comprobar_ante(simulador, punto)
+
+
+@pytest.mark.parametrize("inicio", [Postura(65, 80, 0), Postura(65, 100, 180)])
+def test_acercarse_desde_muy_cerca_retrocede(inicio):
+    simulador = _con_piezas(inicio, ("2x2 azul", 65, 65))
+    _ejecutar(simulador, {"accion": "acercarse", "cual": "cercana"})
+    _comprobar_ante(simulador, (65, 65))
+
+
+def test_acercarse_rodea_si_de_frente_no_cabe():
+    # Entre el robot y el borde no hay 30 cm: hay que ponerse a un lado de la pieza.
+    simulador = _con_piezas(Postura(65, 8, 90), ("2x2 azul", 65, 25))
+    mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", "cual": "cercana"})
+    assert mensaje == "Destino alcanzado."
+    _comprobar_ante(simulador, (65, 25))
+
+
+def test_acercarse_a_una_pieza_junto_a_la_caja_no_la_toca():
+    simulador = _con_piezas(Postura(75, 25, 0), ("2x2 azul", 105, 55), caja=CAJA)
+    mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", "cual": "cercana"})
+    assert mensaje == "Destino alcanzado."
+    _comprobar_ante(simulador, (105, 55))
+
+
+def _hasta_la_pieza(simulador, punto):
+    """Ejecuta la orden y devuelve lo más cerca que ha pasado de la pieza."""
+    simulador.control.ejecutar([{"accion": "acercarse", "cual": "cercana"}])
+    cerca = math.inf
+    while simulador.control.estado()["activo"]:
+        assert simulador.reloj() < LIMITE_SIMULACION_S
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+        assert malla_vista.dentro_malla(MALLA, simulador.robot)
+        robot = simulador.robot
+        cerca = min(cerca, math.dist((robot.x, robot.y), punto))
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+    return cerca
+
+
+@pytest.mark.parametrize("velocidad", [10, 15])
+@pytest.mark.parametrize(
+    "inicio, pieza, caja",
+    [
+        pytest.param(Postura(125, 40, 0), (105, 35), CAJA, id="codo"),
+        pytest.param(Postura(115, 69, -2), (94, 70), CAJA, id="sale-del-deposito"),
+        pytest.param(Postura(65, 5, -90), (65, 26), None, id="junto-al-borde"),
+        pytest.param(Postura(103, 59.8, 0), (74.6, 43.4), CAJA, id="junto-a-la-caja"),
+    ],
+)
+def test_acercarse_no_pisa_la_pieza_ni_sale_de_la_malla(inicio, pieza, caja, velocidad):
+    simulador = _con_piezas(inicio, ("2x2 azul", *pieza), caja=caja)
+    simulador.control.fijar_velocidad(velocidad)
+    try:
+        cerca = _hasta_la_pieza(simulador, pieza)
+    except ViajeRechazado as rechazo:
+        assert str(rechazo) == navegacion.PIEZA_SIN_SITIO
+        assert simulador.orden == PARADA
+    else:
+        assert cerca > malla_vista.DIAMETRO_BASE_CM / 2 + 2
+        _comprobar_ante(simulador, pieza)
+
+
+def test_mirar_a_una_pieza_no_se_mueve_del_sitio():
+    simulador = _con_piezas(Postura(95, 45, 90), *MORADAS)
+    paso = {"accion": "mirar", "cual": "cercana", "color": "verde"}
+    _ejecutar(simulador, paso)
+    _comprobar_postura(simulador, (95, 45), 150)
+
+
+@pytest.mark.parametrize(
+    "vistas, motivo",
+    [
+        ((), "No veo ninguna pieza 2x4 morado en la malla."),
+        (None, "La cámara no está dando datos de las piezas."),
+    ],
+)
+def test_acercarse_sin_la_pieza_no_mueve_y_dice_por_que(vistas, motivo):
+    simulador = Simulador(Postura(65, 35, 90))
+    simulador.vistas = vistas
+    paso = {
+        "accion": "acercarse",
+        "cual": "lejana",
+        "color": "morado",
+        "tamano": "2x4",
+    }
+    with pytest.raises(ViajeRechazado, match=motivo):
+        simulador.control.ejecutar([paso])
+    assert simulador.orden == PARADA

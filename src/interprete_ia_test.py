@@ -457,3 +457,193 @@ def test_ia_apagada(servidor) -> None:
     conexion = {**_conexion(servidor), "direccion": "http://127.0.0.1:1/v1"}
     with pytest.raises(ErrorInterprete, match="No se ha podido"):
         interpretar_con_ia(conexion, "ve a G11")
+
+
+# --- Pruebas de piezas, malla y segunda oportunidad ---
+
+MALLA = {"primera": "A1", "ultima": "M13"}
+PLAN_J15 = '{"pasos": [{"accion": "ir", "casilla": "J15"}]}'
+PLAN_PIEZA = '{"pasos": [{"accion": "acercarse", "cual": "lejana", "color": "morado"}]}'
+
+
+def _respuesta_bytes(contenido: str) -> bytes:
+    return json.dumps({"choices": [{"message": {"content": contenido}}]}).encode()
+
+
+def test_prompt_explica_piezas_y_contexto_nuevo() -> None:
+    for texto in ("acercarse", "respecto", "piezas", "malla", "NUNCA una casilla"):
+        assert texto in INSTRUCCIONES
+
+
+@pytest.mark.parametrize(
+    ("paso", "esperado"),
+    [
+        (
+            {
+                "accion": "acercarse",
+                "cual": "Más lejana",
+                "color": "Morada",
+                "tamano": "4 x 2",
+                "respecto": "robot",
+            },
+            {
+                "accion": "acercarse",
+                "cual": "lejana",
+                "color": "morado",
+                "tamano": "2x4",
+            },
+        ),
+        (
+            {
+                "accion": "mirar",
+                "cual": "",
+                "color": "azules",
+                "tamano": "",
+                "respecto": "c 4",
+            },
+            {"accion": "mirar", "cual": "cercana", "color": "azul", "respecto": "C4"},
+        ),
+        (
+            {
+                "accion": "acercarse",
+                "color": "blancas",
+                "respecto": "",
+                "tamano": "4x2",
+            },
+            {
+                "accion": "acercarse",
+                "cual": "cercana",
+                "color": "blanco",
+                "tamano": "2x4",
+            },
+        ),
+    ],
+)
+def test_normaliza_campos_de_pieza(
+    servidor, paso: dict[str, Any], esperado: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "ve a la pieza")
+    assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}
+
+
+def test_casilla_fuera_de_malla_repregunta_y_acepta_la_correccion(servidor) -> None:
+    servidor.trozos = None
+    respuestas = [_respuesta_bytes(PLAN_J15), _respuesta_bytes(PLAN_PIEZA)]
+
+    class _Varias(_Atencion):
+        def do_POST(self) -> None:
+            self.server.cuerpo = respuestas.pop(0)
+            super().do_POST()
+
+    servidor.RequestHandlerClass = _Varias
+    contexto = {"casilla": "G4", "rumbo": 90, "malla": MALLA}
+    resultado = interpretar_con_ia(
+        _conexion(servidor), "ve a la morada más lejana", contexto
+    )
+    assert resultado["pasos"] == [
+        {"accion": "acercarse", "cual": "lejana", "color": "morado"}
+    ]
+    mensajes = servidor.recibidos[1][2]["messages"]
+    assert mensajes[2] == {"role": "assistant", "content": PLAN_J15}
+    assert (
+        "La casilla J15 no existe: la malla va de A1 a M13." in mensajes[3]["content"]
+    )
+
+
+def test_si_vuelve_a_fallar_el_motivo_es_el_error(servidor) -> None:
+    _responder(servidor, PLAN_J15)
+    resultado = interpretar_con_ia(_conexion(servidor), "ve a J15", {"malla": MALLA})
+    assert len(servidor.recibidos) == 2
+    assert resultado["accion"] == "ninguna"
+    assert resultado["motivo"].endswith(
+        "La casilla J15 no existe: la malla va de A1 a M13."
+    )
+
+
+def test_no_repregunta_si_ya_han_pasado_4_segundos(servidor, monkeypatch) -> None:
+    _responder(servidor, PLAN_J15)
+    original = interprete_ia._preguntar
+    reloj_real = time.monotonic
+    retraso = [0.0]
+
+    def _preguntar_lento(conexion: Any, mensajes: Any, limite: float) -> bytes:
+        cuerpo = original(conexion, mensajes, limite)
+        retraso[0] = interprete_ia.MARGEN_PARA_REPREGUNTAR_S
+        return cuerpo
+
+    monkeypatch.setattr(interprete_ia, "_preguntar", _preguntar_lento)
+    monkeypatch.setattr(
+        interprete_ia.time, "monotonic", lambda: reloj_real() + retraso[0]
+    )
+    resultado = interpretar_con_ia(_conexion(servidor), "ve a J15", {"malla": MALLA})
+    assert len(servidor.recibidos) == 1
+    assert "J15" in resultado["motivo"]
+
+
+def test_la_repregunta_no_pasa_de_9_segundos(servidor, monkeypatch) -> None:
+    _responder(servidor, PLAN_J15)
+    plazos: list[float] = []
+    original = interprete_ia._preguntar
+
+    def _registrar(conexion: Any, mensajes: Any, limite: float) -> bytes:
+        plazos.append(limite - inicio)
+        return original(conexion, mensajes, limite)
+
+    monkeypatch.setattr(interprete_ia, "_preguntar", _registrar)
+    inicio = time.monotonic()
+    interpretar_con_ia(_conexion(servidor), "ve a J15", {"malla": MALLA})
+    assert len(plazos) == 2
+    plazo_segunda = plazos[1] - plazos[0] + interprete_ia.PLAZO_TOTAL_S
+    assert plazo_segunda == pytest.approx(interprete_ia.PLAZO_CON_REPREGUNTA_S)
+
+
+def test_prompt_explica_geometria_y_contexto_completo() -> None:
+    for texto in (
+        "velocidad_cm_s",
+        "inicio",
+        "ultimo_mensaje",
+        "10 cm",
+        "rumbo 0",
+        "rumbo 90",
+    ):
+        assert texto in INSTRUCCIONES
+    assert "solo si lo nombran" in INSTRUCCIONES
+
+
+@pytest.mark.parametrize(
+    ("paso", "esperado"),
+    [
+        (
+            {
+                "accion": "acercarse",
+                "cual": None,
+                "color": "morado",
+                "tamano": None,
+                "respecto": None,
+            },
+            {"accion": "acercarse", "cual": "cercana", "color": "morado"},
+        ),
+        (
+            {"accion": "mirar", "casilla": None, "color": "azul"},
+            {"accion": "mirar", "cual": "cercana", "color": "azul"},
+        ),
+        (
+            {
+                "accion": "mirar",
+                "casilla": "H7",
+                "cual": None,
+                "color": None,
+                "tamano": "",
+                "respecto": " ",
+            },
+            {"accion": "mirar", "casilla": "H7"},
+        ),
+    ],
+)
+def test_null_o_vacio_en_pasos_de_pieza_equivale_a_ausente(
+    servidor, paso: dict[str, Any], esperado: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase")
+    assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}

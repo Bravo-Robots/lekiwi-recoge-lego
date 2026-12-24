@@ -52,7 +52,6 @@ from grabacion_servidor import (
     _mantener_sesion,
     _ruta_empezar,
     _ruta_salida,
-    _situacion_robot,
     arrancar_servidor,
     crear_aplicacion,
 )
@@ -377,16 +376,6 @@ class NavegacionTest(unittest.TestCase):
                 respuesta = cliente.post(RUTA_VELOCIDAD, json=cuerpo)
                 self.assertEqual(respuesta.status_code, esperado)
             self.assertEqual(navegacion.estado()["velocidad_maxima_cm_s"], 12)
-
-    def test_la_ia_recibe_la_situacion_del_robot(self):
-        with _panel_yolo(self.tripode) as (cliente, _):
-            contexto = cliente.app.state.contexto
-            self.assertEqual(
-                _situacion_robot(contexto),
-                {"casilla": "G7", "rumbo": 0, "ultimo_plan": None},
-            )
-            self.tripode.lectura_navegacion.side_effect = RuntimeError
-            self.assertIsNone(_situacion_robot(contexto)["casilla"])
 
     def test_girar_y_parar(self):
         with _panel_yolo(self.tripode) as (cliente, _):

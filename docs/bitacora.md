@@ -56,3 +56,12 @@
 - **Por qué:** las reglas anteriores rechazaban frases como «gira hasta llegar a los 180º» o «muévete a H7 mientras giras» antes de llegar a la IA. `src/evaluar_ia.py` mide los aciertos del modelo. Pendiente de probar con la IA real y con el robot.
 - **Velocidad:** marchas de 5, 10 y 15 cm/s, que se pueden cambiar en marcha, y velocidad real medida con la cámara. Cerca de la caja nunca pasa de la normal.
 - Todo menos «ir a casilla» está probado solo con el robot simulado. Pendiente: probar con el robot el clic, el depósito, la voz, el giro y la velocidad rápida, soltar la pieza en la caja, entrenar el agarre y unirlo todo en la orden «recoger».
+
+## 24-dic-2026 · La IA conoce las piezas
+- **Fallo:** «ve a la pieza morada más lejana» mandó el robot a una casilla inexistente y «ve a la pieza morada», al depósito. La IA no recibía lo que ve el detector y solo se validaba el formato de la casilla.
+- **Ahora recibe** las piezas con casilla y distancia, el tamaño de la malla, el depósito, la velocidad, la posición inicial y lo último que hizo el robot. Dice qué pieza quiere (color, tamaño, más cercana o lejana) y el código la elige con la cámara. Las casillas fuera de la malla se rechazan.
+- **Paso nuevo `acercarse`:** se queda a 30 cm de la pieza, mirándola. Si de frente no cabe, va por un lado; nunca pasa por encima de ella. Simulación desde 2648 posiciones al azar: ninguna pisa la pieza ni sale de la malla, y en una avisa de que no hay sitio.
+- **Parpadeo del detector:** una pieza cuenta si sale en la mitad de los resultados del último segundo y medio. La posición y el color distinguen dos piezas juntas de una vista dos veces.
+- **Peticiones en forma de pregunta:** «¿puedes ir a D5?» se tomaba como pregunta y el robot no se movía. Ahora es una orden.
+- **Orden de referencia del proyecto:** «recoge y deposita una por una las piezas moradas». Falta entrenar el agarre; mientras tanto, la IA debe responder que aún no sabe recoger.
+- Pendiente: ajustar los 30 cm con el robot y pasar el examen (`src/evaluar_ia.py`) con la IA real.

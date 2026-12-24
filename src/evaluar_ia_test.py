@@ -254,3 +254,49 @@ def test_main_sin_ia_activa_devuelve_error(
     salida = capsys.readouterr()
     assert codigo == 1
     assert "No hay ninguna IA activa" in salida.err
+
+
+def test_corpus_incluye_piezas_y_preguntas() -> None:
+    corpus = cargar_corpus(RUTA_CORPUS_DEFECTO)
+    frases = [caso["frase"] for caso in corpus]
+    assert "ve a la pieza morada mas lejana" in frases
+    de_piezas = [
+        caso
+        for caso in corpus
+        if caso.get("categoria") in ("piezas", "preguntas", "manipular")
+    ]
+    assert len(de_piezas) >= 25
+    for caso in corpus:
+        if "motivo_contiene" in caso:
+            assert caso["pasos"] == []
+
+
+def test_preguntas_comprueban_datos_del_motivo() -> None:
+    caso = {
+        "frase": "¿dónde estás?",
+        "accion": "ninguna",
+        "pasos": [],
+        "motivo_contiene": ["G4"],
+    }
+    servidor, _ = _crear_servidor_falso(
+        {"¿dónde estás?": {"pasos": [], "motivo": "Estoy en G4."}}
+    )
+    conexion = {"direccion": f"http://127.0.0.1:{servidor.server_port}", "modelo": "m"}
+    try:
+        acierto = evaluar_corpus(conexion, [caso])[0].acierto
+        fallo = evaluar_corpus(conexion, [{**caso, "motivo_contiene": ["H9"]}])[
+            0
+        ].acierto
+    finally:
+        servidor.shutdown()
+    assert acierto
+    assert not fallo
+
+
+def test_corpus_incluye_las_frases_que_fallaron_con_contexto_completo() -> None:
+    corpus = {caso["frase"]: caso for caso in cargar_corpus(RUTA_CORPUS_DEFECTO)}
+    for frase in ("ve a la pieza morada mas lejana", "ve a la pieza morada"):
+        contexto = corpus[frase]["contexto"]
+        for clave in ("velocidad_cm_s", "inicio", "ultimo_mensaje", "malla", "piezas"):
+            assert clave in contexto
+        assert corpus[frase]["pasos"][0]["accion"] == "acercarse"

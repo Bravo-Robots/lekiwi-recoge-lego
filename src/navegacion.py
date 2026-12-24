@@ -4,11 +4,13 @@ import math
 import threading
 import time
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
 from statistics import fmean, median
 
 import malla
 import malla_vista
+from piezas_malla import PiezaNoVista, PiezaSituada, elegir_pieza
 from tripode import (
     ALCANCE_OCULTACION_CM,
     DESPLAZAMIENTO_CAJA_MAXIMO_CM,
@@ -44,6 +46,18 @@ VUELTA_GRADOS = 360
 GIRO_MINIMO_GRADOS = 5
 GIRO_MAXIMO_GRADOS = VUELTA_GRADOS // 2
 RETROCESO_GIRO_MAXIMO_GRADOS = 10
+# En las demos la pinza cierra a unos 25 cm del hombro. Falta afinarlo con el robot delante.
+SEPARACION_PIEZA_CM = 30
+# Más de 90° obligaría a pasar por encima de la pieza.
+DESVIOS_PIEZA_GRADOS = (0, 30, -30, 60, -60, 90, -90)
+# Radio de la base (11), media pieza 2x6 (2,4) y error de posición.
+SEPARACION_SIN_PISAR_CM = 16
+# Se para hasta RADIO_LLEGADA_CM antes del punto y desde ahí gira.
+SEPARACION_GIRO_CAJA_CM = SEPARACION_MINIMA_CM + 2 * RADIO_LLEGADA_CM
+MARGEN_BORDE_CM = 5
+PIEZA_SIN_SITIO = (
+    "No hay sitio para ponerse delante de la pieza sin pisarla ni tocar la caja."
+)
 DESFASE_CAJA_GRADOS = -90
 ESPERA_CM = 25
 DERIVA_GIRO_MAXIMA_CM = 10
@@ -386,6 +400,34 @@ class _Ruta:
         marcha = self._hasta(inicio, _Tramo(MARCHA, centro, rumbo))
         return [*salida, *marcha, _Tramo(GIRO, centro, rumbo)]
 
+    def _cabe_ante_pieza(self, frente):
+        return malla_vista.dentro_malla(
+            self.calculada, frente, MARGEN_BORDE_CM
+        ) and not self.cerca_de_caja(frente, SEPARACION_GIRO_CAJA_CM)
+
+    def _pisa(self, tramos, pieza):
+        inicio = self.inicio
+        for tramo in tramos:
+            separacion, se_aleja = _separacion(inicio, tramo.centro, pieza)
+            if separacion < SEPARACION_SIN_PISAR_CM and not se_aleja:
+                return True
+            inicio = tramo.centro
+        return False
+
+    def ante_pieza(self, robot, pieza):
+        """Se queda cerca, mirándola; si de frente no cabe, desde un lado."""
+        directo = _rumbo_hacia(robot, pieza)
+        for desvio in DESVIOS_PIEZA_GRADOS:
+            rumbo = directo + desvio
+            frente = malla.Postura(*_retroceder(pieza, rumbo), rumbo)
+            if not self._cabe_ante_pieza(frente):
+                continue
+            with suppress(ViajeRechazado):
+                tramos = self.hasta_punto(robot, _punto(frente), rumbo)
+                if not self._pisa(tramos, pieza):
+                    return tramos
+        raise ViajeRechazado(PIEZA_SIN_SITIO)
+
 
 def _motivo_perdida(lectura, ahora):
     if lectura is None:
@@ -430,6 +472,10 @@ class _Viaje:
             self.tramos = self.ruta.hasta_punto(
                 lectura.robot, objetivo.punto, objetivo.rumbo
             )
+            return
+        if isinstance(objetivo, PiezaSituada):
+            self.destino, self.casilla = _nombre_pieza(objetivo), objetivo.casilla
+            self.tramos = self.ruta.ante_pieza(lectura.robot, objetivo.punto)
             return
         self.destino = _destino(lectura, objetivo.casilla)
         self.casilla = (
@@ -664,18 +710,29 @@ class _Espera:
         return PARADA
 
 
-def _rumbo_hacia(lectura, casilla):
+def _centro_destino(lectura, casilla):
     destino = _destino(lectura, casilla)
-    centro = (
-        _punto(lectura.caja)
-        if destino == DEPOSITO
-        else _centro(lectura.calculada, destino)
+    if destino == DEPOSITO:
+        return _punto(lectura.caja)
+    return _centro(lectura.calculada, destino)
+
+
+def _rumbo_hacia(robot, punto):
+    if _distancia(robot, punto) <= RADIO_LLEGADA_CM:
+        raise ViajeRechazado("El robot ya está ahí: no puede mirar hacia ese sitio.")
+    return math.degrees(math.atan2(punto[1] - robot.y, punto[0] - robot.x))
+
+
+def _retroceder(punto, rumbo):
+    angulo = math.radians(rumbo)
+    return (
+        punto[0] - SEPARACION_PIEZA_CM * math.cos(angulo),
+        punto[1] - SEPARACION_PIEZA_CM * math.sin(angulo),
     )
-    if _distancia(lectura.robot, centro) <= RADIO_LLEGADA_CM:
-        raise ViajeRechazado(f"El robot ya está en {destino}: no puede mirar hacia él.")
-    return math.degrees(
-        math.atan2(centro[1] - lectura.robot.y, centro[0] - lectura.robot.x)
-    )
+
+
+def _nombre_pieza(pieza):
+    return f"Pieza {pieza.etiqueta} en {pieza.casilla}"
 
 
 def _desplazado(robot, avance, lateral):
@@ -797,6 +854,24 @@ class Navegacion:
             )
         return _Colocacion(nombre, _punto(postura), postura.angulo)
 
+    def _pieza(self, paso, lectura):
+        piezas = self._tripode.piezas()
+        if piezas is None:
+            raise ViajeRechazado("La cámara no está dando datos de las piezas.")
+        origen = _punto(lectura.robot)
+        if "respecto" in paso:
+            origen = _centro_destino(lectura, paso["respecto"])
+        try:
+            return elegir_pieza(piezas, paso, origen)
+        except PiezaNoVista as error:
+            raise ViajeRechazado(str(error)) from error
+
+    def _punto_mirado(self, paso, lectura):
+        if "casilla" in paso:
+            return paso["casilla"], _centro_destino(lectura, paso["casilla"])
+        pieza = self._pieza(paso, lectura)
+        return _nombre_pieza(pieza).lower(), pieza.punto
+
     def _objetivo(self, paso, lectura):
         robot = lectura.robot
         match paso["accion"]:
@@ -810,8 +885,12 @@ class Navegacion:
                 nombre = f"Orientarse a {paso['rumbo']}°"
                 return _GiroHasta(robot, paso["rumbo"], nombre)
             case "mirar":
-                rumbo = _rumbo_hacia(lectura, paso["casilla"])
-                return _GiroHasta(robot, rumbo, f"Mirar a {paso['casilla']}")
+                nombre, punto = self._punto_mirado(paso, lectura)
+                return _GiroHasta(
+                    robot, _rumbo_hacia(robot, punto), f"Mirar a {nombre}"
+                )
+            case "acercarse":
+                return self._pieza(paso, lectura)
             case "mover":
                 punto = _desplazado(robot, paso["avance_cm"], paso["lateral_cm"])
                 return _Colocacion("Desplazamiento", punto)
@@ -925,9 +1004,10 @@ class Navegacion:
         with self._cerrojo:
             self._fijar_velocidad(centimetros_s)
 
-    def ultimo_plan(self):
+    def memoria(self):
+        """Lo que hace falta para entender «repítelo» o «vuelve al inicio»."""
         with self._cerrojo:
-            return self._ultimo_plan
+            return {"ultimo_plan": self._ultimo_plan, "inicio": self._inicio}
 
     def estado(self):
         with self._cerrojo:

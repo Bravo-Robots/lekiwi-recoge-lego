@@ -24,6 +24,7 @@ import numpy as np
 
 import malla
 from detector_piezas import area, interseccion
+from piezas_malla import PiezaSituada
 
 # --- Constantes ---
 
@@ -355,15 +356,22 @@ def _filtrar_robot(escena, robot, piezas):
     ]
 
 
+def _situar(piezas, calculada):
+    if not piezas:
+        return []
+    centros = [_centro_caja(pieza.caja) for pieza in piezas]
+    return [
+        PiezaSituada(pieza.etiqueta, _casilla(calculada, x, y), float(x), float(y))
+        for pieza, (x, y) in zip(
+            piezas, calculada.a_suelo(centros, ALTURA_PIEZA_CM / 2), strict=True
+        )
+    ]
+
+
 def _textos_piezas(piezas, calculada):
     if calculada is None:
         return [pieza.etiqueta for pieza in piezas]
-    centros = [_centro_caja(pieza.caja) for pieza in piezas]
-    posiciones = calculada.a_suelo(centros, ALTURA_PIEZA_CM / 2)
-    return [
-        f"{pieza.etiqueta} {_casilla(calculada, x, y)}"
-        for pieza, (x, y) in zip(piezas, posiciones, strict=True)
-    ]
+    return [f"{pieza.etiqueta} {pieza.casilla}" for pieza in _situar(piezas, calculada)]
 
 
 @lru_cache(maxsize=CACHE_MEDIDAS)
@@ -708,6 +716,21 @@ def pixel_de_postura(calculada, postura):
     return (calculada.a_pixel(suelo)[0] * ESCALA_VISTA).round(1).tolist()
 
 
+def extremos_tablero(calculada):
+    """Primera y última casilla, por ejemplo («A1», «M13»)."""
+    columnas, filas = _tablero(calculada)
+    return f"{COLUMNAS[0]}1", f"{COLUMNAS[columnas - 1]}{filas}"
+
+
+def situar_piezas(escena, posturas, piezas):
+    """Piezas sobre la malla, sin las que caen en el robot. None si YOLO no da datos."""
+    if piezas is None or isinstance(piezas, str):
+        return None
+    visibles = _filtrar_robot(escena, posturas.get(malla.ID_ROBOT), piezas)
+    situadas = _situar(visibles, escena.calculada)
+    return tuple(pieza for pieza in situadas if pieza.casilla != FUERA)
+
+
 def normalizar_casilla(casilla):
     texto = casilla.strip().upper()
     if re.fullmatch(r"[1-9][0-9]*[A-Z]", texto):
@@ -731,10 +754,12 @@ def centro_casilla(calculada, casilla):
     return (columna + 0.5) * PASO_CM, (fila + 0.5) * PASO_CM
 
 
-def dentro_malla(calculada, postura):
+def dentro_malla(calculada, postura, margen=0):
     # La tolerancia del rótulo de la vista no amplía la zona de movimiento.
     ancho, fondo = _medidas_suelo(calculada)
-    return 0 <= postura.x <= ancho and 0 <= postura.y <= fondo
+    return (
+        margen <= postura.x <= ancho - margen and margen <= postura.y <= fondo - margen
+    )
 
 
 @contextmanager

@@ -182,3 +182,134 @@ def test_validar_plan_rechaza_planes_invalidos(pasos: Any) -> None:
 )
 def test_resumen_plan(pasos: list[dict[str, Any]], esperado: str) -> None:
     assert resumen_plan(pasos) == esperado
+
+
+# --- Pruebas de piezas ---
+
+
+def test_piezas_coinciden_con_las_del_servidor() -> None:
+    import grabacion_servidor
+
+    assert plan_ordenes.PIEZAS_EXISTENTES == grabacion_servidor.PIEZAS_REALES
+    assert plan_ordenes.COLORES_PIEZA == grabacion_servidor.COLORES
+
+
+@pytest.mark.parametrize(
+    ("pasos", "esperado"),
+    [
+        (
+            [{"accion": "acercarse"}],
+            [{"accion": "acercarse", "cual": "cercana"}],
+        ),
+        (
+            [
+                {
+                    "accion": "acercarse",
+                    "respecto": "deposito",
+                    "tamano": "2x4",
+                    "color": "morado",
+                    "cual": "lejana",
+                }
+            ],
+            [
+                {
+                    "accion": "acercarse",
+                    "cual": "lejana",
+                    "color": "morado",
+                    "tamano": "2x4",
+                    "respecto": DEPOSITO_DESTINO,
+                }
+            ],
+        ),
+        (
+            [{"accion": "mirar", "color": "azul", "respecto": "c4"}],
+            [{"accion": "mirar", "cual": "cercana", "color": "azul", "respecto": "C4"}],
+        ),
+    ],
+)
+def test_valida_pasos_de_pieza(
+    pasos: list[dict[str, Any]], esperado: list[dict[str, Any]]
+) -> None:
+    assert validar_plan(pasos) == esperado
+
+
+@pytest.mark.parametrize(
+    ("paso", "texto_error"),
+    [
+        ({"accion": "acercarse", "color": "rojo"}, "azul, amarillo"),
+        ({"accion": "acercarse", "tamano": "2x8"}, "2x2, 2x4, 2x6"),
+        ({"accion": "acercarse", "cual": "media"}, "cercana, lejana"),
+        (
+            {"accion": "acercarse", "color": "morado", "tamano": "2x6"},
+            "azul, amarillo, naranja",
+        ),
+        ({"accion": "acercarse", "casilla": "C4"}, "casilla"),
+        ({"accion": "mirar", "casilla": "C4", "color": "azul"}, "no ambos"),
+        ({"accion": "acercarse", "respecto": "C4 y D5"}, "Casilla no válida"),
+    ],
+)
+def test_rechaza_pasos_de_pieza_invalidos(
+    paso: dict[str, Any], texto_error: str
+) -> None:
+    with pytest.raises(ValueError, match=texto_error):
+        validar_plan([paso])
+
+
+@pytest.mark.parametrize(
+    ("paso", "resumen"),
+    [
+        (
+            {
+                "accion": "acercarse",
+                "cual": "lejana",
+                "color": "morado",
+                "tamano": "2x4",
+            },
+            "Pieza 2x4 morada más lejana",
+        ),
+        (
+            {"accion": "mirar", "cual": "cercana", "color": "azul"},
+            "Mirar a la pieza azul más cercana",
+        ),
+        (
+            {"accion": "acercarse", "cual": "cercana", "respecto": "C4"},
+            "Pieza más cercana a C4",
+        ),
+        (
+            {
+                "accion": "mirar",
+                "cual": "lejana",
+                "color": "blanco",
+                "respecto": DEPOSITO_DESTINO,
+            },
+            "Mirar a la pieza blanca más lejana al Depósito",
+        ),
+    ],
+)
+def test_resumen_de_pasos_de_pieza(paso: dict[str, Any], resumen: str) -> None:
+    assert resumen_plan([paso]) == resumen
+
+
+@pytest.mark.parametrize(
+    ("paso", "casilla"),
+    [
+        ({"accion": "ir", "casilla": "J15"}, "J15"),
+        ({"accion": "mirar", "casilla": "N1"}, "N1"),
+        ({"accion": "acercarse", "cual": "cercana", "respecto": "A14"}, "A14"),
+    ],
+)
+def test_casillas_fuera_de_la_malla(paso: dict[str, Any], casilla: str) -> None:
+    malla = {"primera": "A1", "ultima": "M13"}
+    with pytest.raises(
+        ValueError, match=f"La casilla {casilla} no existe: la malla va de A1 a M13."
+    ):
+        plan_ordenes.comprobar_casillas_en_malla([paso], malla)
+
+
+def test_casillas_dentro_de_la_malla_y_deposito() -> None:
+    pasos = [
+        {"accion": "ir", "casilla": "M13"},
+        {"accion": "ir", "casilla": DEPOSITO_DESTINO},
+        {"accion": "volver"},
+    ]
+    plan_ordenes.comprobar_casillas_en_malla(pasos, {"primera": "A1", "ultima": "M13"})

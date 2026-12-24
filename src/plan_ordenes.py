@@ -26,9 +26,20 @@ ESPERA_MAXIMA_S = 60
 
 EXPRESION_CASILLA_CANONICA = re.compile(r"^[A-Z][1-9][0-9]?$")
 
+PIEZAS_EXISTENTES = {
+    "2x2": ("azul", "amarillo", "morado"),
+    "2x4": ("verde", "morado", "blanco"),
+    "2x6": ("azul", "amarillo", "naranja"),
+}
+TAMANOS_PIEZA = tuple(PIEZAS_EXISTENTES)
+COLORES_PIEZA = ("azul", "amarillo", "naranja", "verde", "morado", "blanco")
+CUAL_POR_DEFECTO = "cercana"
+CUALES_PIEZA = (CUAL_POR_DEFECTO, "lejana")
+
 ACCIONES_PLAN = frozenset(
     {
         "ir",
+        "acercarse",
         "girar",
         "orientar",
         "mirar",
@@ -43,7 +54,9 @@ ACCIONES_PLAN = frozenset(
 CLAVES_IR = frozenset({"accion", "casilla", "giro", "rumbo"})
 CLAVES_GIRAR = frozenset({"accion", "grados"})
 CLAVES_ORIENTAR = frozenset({"accion", "rumbo"})
-CLAVES_MIRAR = frozenset({"accion", "casilla"})
+CLAVES_PIEZA = frozenset({"cual", "color", "tamano", "respecto"})
+CLAVES_ACERCARSE = CLAVES_PIEZA | {"accion"}
+CLAVES_MIRAR = CLAVES_PIEZA | {"accion", "casilla"}
 CLAVES_MOVER = frozenset({"accion", "avance_cm", "lateral_cm"})
 CLAVES_VELOCIDAD = frozenset({"accion", "cm_s"})
 CLAVES_ESPERAR = frozenset({"accion", "segundos"})
@@ -135,6 +148,43 @@ def _validar_paso_mover(paso: dict[str, Any]) -> dict[str, Any]:
     return {"accion": "mover", "avance_cm": avance, "lateral_cm": lateral}
 
 
+def _validar_opcion(valor: Any, opciones: tuple[str, ...], nombre_campo: str) -> str:
+    if valor not in opciones:
+        lista = ", ".join(opciones)
+        raise ValueError(f"El campo {nombre_campo} no admite {valor!r}: usa {lista}.")
+    return valor
+
+
+def _validar_campos_pieza(paso: dict[str, Any]) -> dict[str, Any]:
+    campos: dict[str, Any] = {
+        "cual": _validar_opcion(
+            paso.get("cual", CUAL_POR_DEFECTO), CUALES_PIEZA, "cual"
+        )
+    }
+    if "color" in paso:
+        campos["color"] = _validar_opcion(paso["color"], COLORES_PIEZA, "color")
+    if "tamano" in paso:
+        campos["tamano"] = _validar_opcion(paso["tamano"], TAMANOS_PIEZA, "tamano")
+    colores_del_tamano = PIEZAS_EXISTENTES.get(campos.get("tamano"), COLORES_PIEZA)
+    if campos.get("color", colores_del_tamano[0]) not in colores_del_tamano:
+        lista = ", ".join(colores_del_tamano)
+        raise ValueError(
+            f"No hay piezas {campos['tamano']} de color {campos['color']}: hay {lista}."
+        )
+    if "respecto" in paso:
+        campos["respecto"] = _normalizar_casilla(paso["respecto"])
+    return campos
+
+
+def _validar_paso_mirar(paso: dict[str, Any]) -> dict[str, Any]:
+    _exigir_claves(paso, CLAVES_MIRAR)
+    if "casilla" not in paso:
+        return {"accion": "mirar", **_validar_campos_pieza(paso)}
+    if set(paso) & CLAVES_PIEZA:
+        raise ValueError("Un paso «mirar» lleva casilla o campos de pieza, no ambos.")
+    return {"accion": "mirar", "casilla": _normalizar_casilla(paso["casilla"])}
+
+
 def _validar_entero_rango(valor: Any, limites: tuple[int, int], mensaje: str) -> int:
     minimo, maximo = limites
     if not _es_entero_estricto(valor) or not minimo <= valor <= maximo:
@@ -162,8 +212,10 @@ def _validar_paso(paso: Any) -> dict[str, Any]:
         _exigir_claves(paso, CLAVES_ORIENTAR)
         return {"accion": "orientar", "rumbo": _validar_rumbo(paso.get("rumbo"))}
     if accion == "mirar":
-        _exigir_claves(paso, CLAVES_MIRAR)
-        return {"accion": "mirar", "casilla": _normalizar_casilla(paso.get("casilla"))}
+        return _validar_paso_mirar(paso)
+    if accion == "acercarse":
+        _exigir_claves(paso, CLAVES_ACERCARSE)
+        return {"accion": "acercarse", **_validar_campos_pieza(paso)}
     if accion == "mover":
         return _validar_paso_mover(paso)
     if accion == "velocidad":
@@ -186,6 +238,11 @@ def _validar_paso(paso: Any) -> dict[str, Any]:
     return {"accion": accion}
 
 
+def _casilla_en_malla(casilla: str, primera: str, ultima: str) -> bool:
+    columna_valida = primera[0] <= casilla[0] <= ultima[0]
+    return columna_valida and int(primera[1:]) <= int(casilla[1:]) <= int(ultima[1:])
+
+
 def _sentido_texto(grados: int) -> str:
     return "izquierda" if grados > 0 else "derecha"
 
@@ -205,8 +262,26 @@ def _resumen_mover(avance: int, lateral: int) -> str:
     return " y ".join(partes)
 
 
+def _destino_texto(casilla: str) -> str:
+    return "al Depósito" if casilla == DEPOSITO_DESTINO else f"a {casilla}"
+
+
+def _descripcion_pieza(paso: dict[str, Any]) -> str:
+    color = paso.get("color", "")
+    color_femenino = f"{color[:-1]}a" if color.endswith("o") else color
+    partes = ["pieza", paso.get("tamano", ""), color_femenino, f"más {paso['cual']}"]
+    if "respecto" in paso:
+        partes.append(_destino_texto(paso["respecto"]))
+    return " ".join(parte for parte in partes if parte)
+
+
 def _resumen_paso(paso: dict[str, Any]) -> str:
     accion = paso["accion"]
+    if accion == "acercarse":
+        descripcion = _descripcion_pieza(paso)
+        return descripcion[0].upper() + descripcion[1:]
+    if accion == "mirar" and "casilla" not in paso:
+        return f"Mirar a la {_descripcion_pieza(paso)}"
     if accion == "ir":
         base = paso["casilla"]
         if "giro" in paso:
@@ -221,12 +296,7 @@ def _resumen_paso(paso: dict[str, Any]) -> str:
     if accion == "orientar":
         return f"Orientar a {paso['rumbo']}°"
     if accion == "mirar":
-        destino = (
-            "al Depósito"
-            if paso["casilla"] == DEPOSITO_DESTINO
-            else f"a {paso['casilla']}"
-        )
-        return f"Mirar {destino}"
+        return f"Mirar {_destino_texto(paso['casilla'])}"
     if accion == "mover":
         return _resumen_mover(paso["avance_cm"], paso["lateral_cm"])
     if accion == "volver":
@@ -254,6 +324,22 @@ def validar_plan(pasos: Any) -> list[dict[str, Any]]:
             f"El plan debe tener entre {MIN_PASOS_PLAN} y {MAX_PASOS_PLAN} pasos."
         )
     return [_validar_paso(paso) for paso in pasos]
+
+
+def comprobar_casillas_en_malla(
+    pasos: list[dict[str, Any]], malla: dict[str, str]
+) -> None:
+    """Lanza ValueError si alguna casilla del plan (destino o respecto) cae fuera de la malla."""
+    primera, ultima = malla["primera"], malla["ultima"]
+    for paso in pasos:
+        for clave in ("casilla", "respecto"):
+            casilla = paso.get(clave, DEPOSITO_DESTINO)
+            if casilla != DEPOSITO_DESTINO and not _casilla_en_malla(
+                casilla, primera, ultima
+            ):
+                raise ValueError(
+                    f"La casilla {casilla} no existe: la malla va de {primera} a {ultima}."
+                )
 
 
 def resumen_plan(pasos: list[dict[str, Any]]) -> str:

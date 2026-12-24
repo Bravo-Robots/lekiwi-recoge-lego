@@ -24,9 +24,10 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from malla_vista import casilla_de_postura, casillas_proyectadas, pixel_de_postura
+from malla_vista import casillas_proyectadas, pixel_de_postura
 from navegacion import Navegacion, ViajeRechazado
 from plan_ordenes import validar_plan
+from situacion_ia import describir_situacion
 from tripode import (
     CARPETA_VIDEOS,
     LUCES,
@@ -73,7 +74,6 @@ TIMEOUT_CIERRE_SEGUNDOS = 3
 MAX_RETRASO_MOVIMIENTO_MS = 200.0
 MAX_ADELANTO_RELOJ_MS = 500.0
 LIMITE_VELOCIDAD_BASE = 1.0
-VUELTA_GRADOS = 360
 MAX_LONGITUD_LUGAR = 64
 
 CODIGO_WS_NO_AUTORIZADO = 4003
@@ -853,20 +853,6 @@ async def _servir_script_panel(
     )
 
 
-def _situacion_robot(contexto: ContextoServidor) -> dict[str, Any]:
-    situacion = {
-        "casilla": None,
-        "rumbo": None,
-        "ultimo_plan": contexto.navegacion.ultimo_plan(),
-    }
-    # Sin postura la IA entiende igual las órdenes que no dependen de ella.
-    with suppress(Exception):
-        lectura = contexto.tripode.lectura_navegacion()
-        situacion["casilla"] = casilla_de_postura(lectura.calculada, lectura.robot)
-        situacion["rumbo"] = round(lectura.robot.angulo) % VUELTA_GRADOS
-    return situacion
-
-
 def _crear_interprete_ia(
     contexto: ContextoServidor,
 ) -> Callable[[str], dict[str, Any]] | None:
@@ -883,7 +869,9 @@ def _crear_interprete_ia(
             raise ErrorInterprete(str(error)) from None
         if conexion is None:
             raise ErrorInterprete("No hay ninguna IA activa en Configuración.")
-        return interpretar_con_ia(conexion, texto, _situacion_robot(contexto))
+        return interpretar_con_ia(
+            conexion, texto, describir_situacion(contexto.tripode, contexto.navegacion)
+        )
 
     return _interpretar
 

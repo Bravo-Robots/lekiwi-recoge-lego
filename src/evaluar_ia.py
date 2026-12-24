@@ -65,6 +65,11 @@ def _parsear_argumentos(argumentos: list[str] | None = None) -> argparse.Namespa
     return analizador.parse_args(argumentos)
 
 
+def _motivo_contiene(respuesta: dict[str, Any], caso: dict[str, Any]) -> bool:
+    motivo = str(respuesta.get("motivo", "")).lower()
+    return all(dato.lower() in motivo for dato in caso.get("motivo_contiene", []))
+
+
 def _resumen_categorias(resultados: list[ResultadoCaso]) -> list[str]:
     por_categoria: dict[str, list[bool]] = {}
     for caso in resultados:
@@ -112,7 +117,7 @@ def evaluar_frase(conexion: dict[str, Any], caso: dict[str, Any]) -> ResultadoCa
         "accion": respuesta.get("accion", "ninguna"),
         "pasos": respuesta.get("pasos", []),
     }
-    acierto = obtenido == esperado
+    acierto = obtenido == esperado and _motivo_contiene(respuesta, caso)
     motivo_fallo = (
         "" if acierto else str(respuesta.get("motivo") or "Plan distinto al esperado.")
     )

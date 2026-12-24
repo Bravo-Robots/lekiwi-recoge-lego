@@ -257,6 +257,35 @@ def test_robot_recordado_filtra_piezas_sin_pasarse_a_navegacion(camara, monkeypa
     assert dispositivo.lectura_navegacion().robot is None
 
 
+@pytest.mark.parametrize("sin_datos", [None, tripode.AVISO_DETECTOR])
+def test_piezas_situadas_y_sin_datos_no_es_cero_piezas(camara, monkeypatch, sin_datos):
+    escena = malla_vista.construir_escena(_malla_real())
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    dispositivo = Tripode(fuente=camara.abrir)
+    dispositivo._detector = Mock()
+    vistos = _vistos_con_robot_y_caja(escena.calculada)
+    monkeypatch.setattr(malla, "detectar", lambda imagen: vistos)
+    esquinas = escena.calculada.a_pixel(_cuadro((95, 45), 0, (2, 0)))
+    caja = (*esquinas.min(axis=0), *esquinas.max(axis=0))
+    fuera = escena.calculada.a_pixel(_cuadro((-15, 45), 0, (2, 0)))
+    detecciones = [
+        replace(PIEZA, caja=caja),
+        replace(PIEZA, caja=(*fuera.min(axis=0), *fuera.max(axis=0))),
+    ]
+    dispositivo._detector.actualizar.return_value = sin_datos
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.piezas() is None
+    dispositivo._detector.actualizar.return_value = detecciones
+    dispositivo._capturar(camara, gestor)
+    (pieza,) = dispositivo.piezas()
+    assert (pieza.etiqueta, pieza.casilla) == ("2x4 verde", "J5")
+    assert pieza.punto == pytest.approx((95, 45), abs=1.5)
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo._lectura.piezas_nuevas is None
+    dispositivo._cerrar_captura("Cámara cerrada")
+    assert dispositivo.piezas() is None
+
+
 def test_vista_pintada_y_video_crudo(captura, camara, tmp_path):
     assert camara.hilo != threading.get_ident()
     vista = cv2.imdecode(np.frombuffer(captura.fotograma(), np.uint8), cv2.IMREAD_COLOR)
