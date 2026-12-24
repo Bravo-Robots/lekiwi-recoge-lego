@@ -473,6 +473,7 @@ class _Viaje:
         self.orden = PARADA
         self.marcha = 1.0
         self.a_ciegas = lectura.robot_estimado
+        self.recolocaciones = lectura.recolocaciones
         if self._falta_verlo(lectura):
             raise ViajeRechazado(
                 f"Tan cerca del depósito hay que ver el ArUco del robot. {HASTA_VERLO}"
@@ -731,6 +732,8 @@ class _Viaje:
     def actualizar(self, lectura, ahora):
         if lectura is not None and lectura.calculada is not self.ruta.calculada:
             raise _FinViaje("Viaje cancelado. Cambió la malla.")
+        if lectura is not None and lectura.recolocaciones != self.recolocaciones:
+            raise _FinViaje("Viaje cancelado. El robot no está donde dicen las ruedas.")
         motivo = _motivo_perdida(lectura, ahora) or self._falta_verlo(lectura)
         if ahora - self.ultima_valida >= PERDIDA_MAXIMA_S:
             raise _FinViaje(

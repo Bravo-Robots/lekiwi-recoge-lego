@@ -239,8 +239,20 @@ def test_al_reaparecer_en_otro_sitio_espera_a_confirmarlo():
     assert base.ruedas.elegir(otra, base.reloj, MALLA) == (otra, False)
 
 
-def test_viendolo_siempre_manda_la_camara():
-    base = _Base()
+def test_sin_ruedas_manda_la_camara():
     suelta = Postura(80.0, 60.0, 90.0)
-    assert base.ruedas.elegir(suelta, base.reloj, MALLA) == (suelta, False)
+    assert Odometria().elegir(suelta, 0.0, MALLA) == (suelta, False)
     assert Odometria().elegir(None, 0.0, MALLA) == (None, False)
+
+
+@pytest.mark.parametrize(
+    "escala, salto, recolocado",
+    [(1.0, 0, 0), (1.4, 0, 0), (0.7, 0, 0), (1.0, 80, 1), (1.0, -80, 1)],
+)
+def test_distingue_el_desvio_de_las_ruedas_de_un_empujon(escala, salto, recolocado):
+    base = _Base(escala)
+    base.mover(GIRO_DERECHA, 10, visto=False)
+    base.postura = replace(base.postura, angulo=base.postura.angulo + salto)
+    base.mover(QUIETO, 1)
+    assert base.ruedas.recolocaciones == recolocado
+    assert base.errores()[1] < 1

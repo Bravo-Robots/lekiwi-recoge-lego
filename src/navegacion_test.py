@@ -143,7 +143,12 @@ class Simulador:
         robot, estimado = self.ruedas.elegir(
             lectura.robot, lectura.instante, lectura.calculada
         )
-        return replace(lectura, robot=robot, robot_estimado=estimado)
+        return replace(
+            lectura,
+            robot=robot,
+            robot_estimado=estimado,
+            recolocaciones=self.ruedas.recolocaciones,
+        )
 
     def _medir(self, postura, error_rumbo=0):
         ruido = self.azar.uniform
@@ -1695,6 +1700,36 @@ def test_orientar_desde_tapado_termina_mirando_a_donde_se_pidio(escala):
     simulador.terminar()
     _ejecutar(simulador, {"accion": "orientar", "rumbo": 90})
     assert _error_rumbo(simulador, 90) <= navegacion.TOLERANCIA_GIRO_GRADOS + 2
+
+
+@pytest.mark.parametrize("rumbo", [0, 270])
+@pytest.mark.parametrize("empujon", [Postura(30, 0, 0), Postura(0, 0, 70)])
+def test_si_lo_mueven_a_mano_se_cancela_se_vea_o_no(rumbo, empujon):
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    simulador.control.girar(GIRO_DERECHA if rumbo else 5)
+    simulador.terminar()
+    simulador.control.ejecutar([{"accion": "ir", "casilla": "G11", "rumbo": 0}])
+    simulador.avanzar(1)
+    assert simulador.lectura.robot_estimado == bool(rumbo)
+    robot = simulador.robot
+    simulador.robot = Postura(
+        robot.x + empujon.x, robot.y, robot.angulo + empujon.angulo
+    )
+    assert "no está donde dicen las ruedas" in simulador.terminar()
+
+
+@pytest.mark.parametrize("salto", [90, 180, -90])
+def test_una_lectura_mala_suelta_no_cambia_el_viaje(salto):
+    simulador = _con_ruedas(Postura(65, 65, 0))
+    medir = simulador._medir
+
+    def medir_mal(postura, error_rumbo=0):
+        mala = salto if simulador.paso % (4 * PASOS_POR_IMAGEN) == 0 else 0
+        return medir(postura, error_rumbo + mala)
+
+    simulador._medir = medir_mal
+    _ejecutar(simulador, {"accion": "ir", "casilla": "G11", "rumbo": 90})
+    _comprobar_postura(simulador, CENTRO, 90)
 
 
 def test_a_ciegas_no_corre_ni_se_acerca_a_la_caja():

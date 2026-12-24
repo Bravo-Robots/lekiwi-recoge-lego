@@ -27,6 +27,8 @@ COHERENCIA_CM = 10
 COHERENCIA_GRADOS = 20
 CONFIRMACIONES = 3
 PESO_CAMARA = 0.25
+# Más desvío que este, por cm o grado recorrido, no es de las ruedas: lo han movido.
+DESVIO_RUEDAS = 0.5
 
 # Lo que cuentan las ruedas no es el giro real: la escala se aprende viendo el ArUco.
 # shortcut: se olvida al cerrar la app, guardarla si el primer giro a ciegas sale mal.
@@ -120,8 +122,9 @@ class Odometria:
         self._confirmaciones = 0
         self._aprendizaje = None
         self._giro_camara = self._giro_ruedas = GIRO_APRENDIZAJE_GRADOS
-        self._a_ciegas = False
         self._ultimo_tramo = None
+        # Veces que ha aparecido donde no pudo llegar rodando.
+        self.recolocaciones = 0
         self._empezar_camino(_Marca(0.0))
 
     def _escala(self):
@@ -187,6 +190,15 @@ class Odometria:
             self._giro_ruedas += abs(giro)
         self._aprendizaje = vista
 
+    def _pudo_llegar(self, vista):
+        prevista = _llevar(self._ultima, vista.marca)
+        margen_cm = COHERENCIA_CM + DESVIO_RUEDAS * self._recorrido
+        margen_grados = COHERENCIA_GRADOS + DESVIO_RUEDAS * self._girado
+        return (
+            _distancia(prevista, vista.postura) <= margen_cm
+            and abs(_giro(prevista, vista.postura)) <= margen_grados
+        )
+
     def _anotar_tramo(self, vista):
         """Cuánto se desviaron las ruedas mientras no se veía el ArUco."""
         if (
@@ -205,7 +217,9 @@ class Odometria:
     def _aceptar(self, vista):
         anterior, seguida = self._ultima, _coinciden(self._ultima, vista)
         if anterior is not None and anterior.calculada is vista.calculada:
-            if vista.marca.instante - anterior.marca.instante > AUSENCIA_S:
+            if not self._pudo_llegar(vista):
+                self.recolocaciones += 1
+            elif vista.marca.instante - anterior.marca.instante > AUSENCIA_S:
                 self._anotar_tramo(vista)
             elif seguida:
                 vista = _suavizar(anterior, vista)
@@ -265,12 +279,15 @@ class Odometria:
             return _llevar(ultima, marca)
 
     def elegir(self, vista, instante, calculada):
-        """La postura que conviene usar y si la han dado las ruedas."""
+        """La postura que conviene usar y si la han dado las ruedas.
+
+        Una lectura suelta que no cuadra con las ruedas es un error del ArUco.
+        """
         estimada = self.estimar(instante, calculada)
         situada = vista is not None and self.situar(vista, instante, calculada)
-        reaparece = self._a_ciegas and vista is not None and not situada
-        self._a_ciegas = estimada is not None and (vista is None or reaparece)
-        return (estimada, True) if self._a_ciegas else (vista, False)
+        if situada or estimada is None:
+            return vista, False
+        return estimada, True
 
     def resumen(self):
         """Para el registro de órdenes: así se ajusta con lo que pasa de verdad."""

@@ -69,6 +69,7 @@ class LecturaNavegacion:
     version_malla: str | None = None
     piezas_nuevas: tuple[PiezaSituada, ...] | None = None
     robot_estimado: bool = False
+    recolocaciones: int = 0
 
 
 @dataclass
@@ -607,7 +608,11 @@ class Tripode:
         if vista is escena.robot_estimado:
             vista = None
         robot, estimado = self._odometria.elegir(vista, instante, escena.calculada)
-        return {"robot": robot, "robot_estimado": estimado}
+        return {
+            "robot": robot,
+            "robot_estimado": estimado,
+            "recolocaciones": self._odometria.recolocaciones,
+        }
 
     def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)
