@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from importlib.util import find_spec
 from inspect import signature
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -102,6 +103,7 @@ class OrdenNoPermitida(Exception):
 class MotorEspia:
     def __init__(self) -> None:
         self.fase = "pausado"
+        self.brazo = "leader"
         self.inicios = 0
         self.cierres = 0
         self.hilo_inicio: int | None = None
@@ -121,6 +123,7 @@ class MotorEspia:
     def estado(self) -> dict[str, Any]:
         return {
             "fase": self.fase,
+            "brazo": self.brazo,
             "mensaje": "",
             "segundos_episodio": 0.0,
             "fotogramas_episodio": 0,
@@ -152,6 +155,7 @@ class MotorEspia:
         if self.fase != "listo":
             raise OrdenNoPermitida("Solo desde listo")
         self.fase = "pausado"
+        self.brazo = "leader"
 
     def empezar_episodio(self, ficha: Any) -> None:
         if self.fase != "listo":
@@ -186,8 +190,15 @@ class BrazoEspia:
     def __init__(self, motor: MotorEspia) -> None:
         self.motor = motor
         self.llamadas: list[str] = []
-        self.moviendo = False
         self.fallo: Exception | None = None
+
+    @property
+    def moviendo(self) -> bool:
+        return self.motor.brazo == "autonomo"
+
+    @moviendo.setter
+    def moviendo(self, valor: bool) -> None:
+        self.motor.brazo = "autonomo" if valor else "leader"
 
     def _anotar(self, orden: str) -> None:
         self.llamadas.append(orden)
@@ -370,13 +381,18 @@ def _panel_yolo(tripode=None, ajustes=None, motor=None):
         yield cliente, control
 
 
+def _salida(cliente, ruta, cuerpo=None):
+    version = cliente.app.state.contexto.version_base
+    return cliente.post(ruta, json={**(cuerpo or {}), "version_base": version})
+
+
 def _mensaje_control(control, tipo):
     while (mensaje := control.receive_json())["tipo"] != tipo:
         continue
     return mensaje
 
 
-def _tecla(control, secuencia, avance):
+def _enviar_tecla(control, secuencia, avance):
     control.send_json(
         {
             "tipo": "mover_base",
@@ -387,6 +403,10 @@ def _tecla(control, secuencia, avance):
             "enviado_ms": time.time() * MILISEGUNDOS,
         }
     )
+
+
+def _tecla(control, secuencia, avance):
+    _enviar_tecla(control, secuencia, avance)
     return _mensaje_control(control, "movimiento")
 
 
@@ -409,7 +429,7 @@ class NavegacionTest(unittest.TestCase):
 
     def _salir(self, cliente):
         self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
-        self.assertEqual(cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_OK)
+        self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
         return cliente.app.state.contexto
 
     def test_sin_token_y_cabeceras_invalidas(self):
@@ -433,14 +453,14 @@ class NavegacionTest(unittest.TestCase):
     def test_fase_casilla_y_parada_idempotente(self):
         with _panel_yolo(self.tripode) as (cliente, _):
             self.assertEqual(
-                cliente.post(RUTA_IR, json={}).status_code, HTTP_PETICION_INVALIDA
+                _salida(cliente, RUTA_IR, {}).status_code, HTTP_PETICION_INVALIDA
             )
             self.assertEqual(
-                cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_CONFLICTO
+                _salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_CONFLICTO
             )
             contexto = self._salir(cliente)
             self.assertEqual(
-                cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_CONFLICTO
+                _salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_CONFLICTO
             )
             for _ in range(2):
                 self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
@@ -463,14 +483,14 @@ class NavegacionTest(unittest.TestCase):
     def test_girar_y_parar(self):
         with _panel_yolo(self.tripode) as (cliente, _):
             for pasos in (None, [], [{"accion": "girar", "grados": 270}], [GIRO] * 11):
-                respuesta = cliente.post(RUTA_PLAN, json={"pasos": pasos})
+                respuesta = _salida(cliente, RUTA_PLAN, {"pasos": pasos})
                 self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
             orden = {"pasos": [GIRO, {"accion": "volver"}]}
             self.assertEqual(
-                cliente.post(RUTA_PLAN, json=orden).status_code, HTTP_CONFLICTO
+                _salida(cliente, RUTA_PLAN, orden).status_code, HTTP_CONFLICTO
             )
             self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
-            self.assertEqual(cliente.post(RUTA_PLAN, json=orden).status_code, HTTP_OK)
+            self.assertEqual(_salida(cliente, RUTA_PLAN, orden).status_code, HTTP_OK)
             contexto = cliente.app.state.contexto
             self.assertEqual(
                 contexto.navegacion.estado()["destino"], "Girar 90° a la derecha"
@@ -490,12 +510,12 @@ class NavegacionTest(unittest.TestCase):
         with _panel_yolo(self.tripode) as (cliente, control):
             self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
             orden = {"casilla": "L7", "version_malla": "anterior"}
-            rechazada = cliente.post(RUTA_IR, json=orden)
+            rechazada = _salida(cliente, RUTA_IR, orden)
             self.assertEqual(rechazada.status_code, HTTP_CONFLICTO)
             self.assertIn("Cambió la malla", rechazada.json()["error"])
             self.assertEqual(cliente.app.state.contexto.motor.movimientos, [])
             orden["version_malla"] = "actual"
-            self.assertEqual(cliente.post(RUTA_IR, json=orden).status_code, HTTP_OK)
+            self.assertEqual(_salida(cliente, RUTA_IR, orden).status_code, HTTP_OK)
             viaje = _mensaje_control(control, "estado")["navegacion"]
             self.assertEqual(viaje["destino"], "Depósito")
             self.assertEqual(viaje["casilla"], "L7")
@@ -508,7 +528,7 @@ class NavegacionTest(unittest.TestCase):
         )
         with _panel_yolo(self.tripode) as (cliente, control):
             self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
-            respuesta = cliente.post(RUTA_IR, json={"casilla": "Depósito"})
+            respuesta = _salida(cliente, RUTA_IR, {"casilla": "Depósito"})
             self.assertEqual(respuesta.status_code, HTTP_OK)
             viaje = _mensaje_control(control, "estado")["navegacion"]
             self.assertEqual(viaje["destino"], "Depósito")
@@ -620,12 +640,12 @@ class NavegacionTest(unittest.TestCase):
         with _panel_yolo(self.tripode, self.ajustes_latido) as (cliente, control):
             self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
             time.sleep(LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S)
-            respuesta = cliente.post(RUTA_IR, json=CASILLA)
+            respuesta = _salida(cliente, RUTA_IR, CASILLA)
             self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
             self.assertIn("latido", respuesta.json()["error"])
             self.assertEqual(cliente.app.state.contexto.motor.movimientos, [])
             self.assertTrue(_tecla(control, 1, 0)["aceptada"])
-            self.assertEqual(cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_OK)
+            self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
 
     def test_al_parar_se_recupera_el_plazo_normal_sin_otro_latido(self):
         with _panel_yolo(self.tripode, self.ajustes_latido) as (cliente, control):
@@ -667,9 +687,11 @@ class NavegacionTest(unittest.TestCase):
             cliente.post("/api/activar")
             cabeceras = Headers(dict(cliente.headers))
 
+            cuerpo = {**orden, "version_base": contexto.version_base}
+
             async def recibir():
                 contexto.parar_viaje()
-                return {"type": "http.request", "body": json.dumps(orden).encode()}
+                return {"type": "http.request", "body": json.dumps(cuerpo).encode()}
 
             peticion = Request({"type": "http", "headers": cabeceras.raw}, recibir)
             respuesta = asyncio.run(_ruta_salida(peticion, contexto, preparar))
@@ -717,7 +739,7 @@ class BrazoTest(unittest.TestCase):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
             if soltando:
-                self.assertEqual(cliente.post(RUTA_SOLTAR).status_code, HTTP_OK)
+                self.assertEqual(_salida(cliente, RUTA_SOLTAR).status_code, HTTP_OK)
             yield cliente, control, contexto
 
     def _verificar_cortado(self, contexto):
@@ -725,12 +747,16 @@ class BrazoTest(unittest.TestCase):
         self.assertFalse(contexto.brazo.moviendo)
         self.assertEqual(contexto.motor.fase, "pausado")
 
-    def _esperar_corte(self, contexto):
+    def _esperar_que(self, condicion):
         limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
-        while contexto.cliente_activo or contexto.motor.fase == "listo":
+        while not condicion():
             self.assertLess(time.monotonic(), limite)
             time.sleep(0.01)
-        self._verificar_cortado(contexto)
+
+    def _esperar_sesion_libre(self, contexto):
+        self._esperar_que(
+            lambda: not contexto.cliente_activo and contexto.motor.fase == "pausado"
+        )
 
     def test_cada_ruta_exige_token_cabeceras_y_cliente_activo(self):
         with self._panel(soltando=False) as (cliente, _, contexto):
@@ -750,12 +776,12 @@ class BrazoTest(unittest.TestCase):
         for orden, ruta in RUTAS_BRAZO.items():
             with self.subTest(orden=orden), self._panel(soltando=False) as panel:
                 cliente, _, contexto = panel
-                self.assertEqual(cliente.post(ruta).json(), {"aceptada": True})
+                self.assertEqual(_salida(cliente, ruta).json(), {"aceptada": True})
                 self.assertEqual(contexto.brazo.llamadas, [orden])
                 contexto.brazo.moviendo = False
                 for motivo in motivos:
                     contexto.brazo.fallo = motivo
-                    respuesta = cliente.post(ruta)
+                    respuesta = _salida(cliente, ruta)
                     self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
                     self.assertEqual(respuesta.json(), {"error": str(motivo)})
                 contexto.brazo.fallo = None
@@ -764,7 +790,7 @@ class BrazoTest(unittest.TestCase):
         with _panel_yolo(self.tripode) as (cliente, control):
             self.assertIsNone(_mensaje_control(control, "estado")["brazo"])
             for ruta in RUTAS_BRAZO.values():
-                respuesta = cliente.post(ruta)
+                respuesta = _salida(cliente, ruta)
                 self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
                 self.assertIn("no está disponible", respuesta.json()["error"])
 
@@ -785,12 +811,12 @@ class BrazoTest(unittest.TestCase):
                 (RUTA_PLAN, {"pasos": [GIRO]}),
                 (RUTA_SOLTAR, {}),
             ):
-                respuesta = cliente.post(ruta, json=cuerpo)
+                respuesta = _salida(cliente, ruta, cuerpo)
                 self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
                 self.assertIn("brazo se está moviendo", respuesta.json()["error"])
             contexto.brazo.moviendo = False
-            self.assertEqual(cliente.post(RUTA_IR, json=CASILLA).status_code, HTTP_OK)
-            respuesta = cliente.post(RUTA_SOLTAR)
+            self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
+            respuesta = _salida(cliente, RUTA_SOLTAR)
             self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
             self.assertIn("viaje en curso", respuesta.json()["error"])
             self.assertEqual(contexto.brazo.llamadas, ["soltar"])
@@ -832,31 +858,82 @@ class BrazoTest(unittest.TestCase):
             self._verificar_cortado(contexto)
             self.assertNotIn((1, 0, 0), contexto.motor.movimientos)
 
+    def _tecla_caducada(self, control):
+        caducada = time.time() * MILISEGUNDOS - RETRASO_CADUCADO_MS
+        orden = {"tipo": "mover_base", "secuencia": 1, "enviado_ms": caducada}
+        control.send_json({**orden, "avance": 1, "lateral": 0, "giro": 0})
+
     def test_una_tecla_caducada_corta_el_gesto(self):
         with self._panel() as (_, control, contexto):
-            caducada = time.time() * MILISEGUNDOS - RETRASO_CADUCADO_MS
-            orden = {"tipo": "mover_base", "secuencia": 1, "enviado_ms": caducada}
-            control.send_json({**orden, "avance": 1, "lateral": 0, "giro": 0})
+            self._tecla_caducada(control)
             self.assertFalse(_mensaje_control(control, "movimiento")["aceptada"])
             self._verificar_cortado(contexto)
+
+    def test_si_el_brazo_no_obedece_a_la_tecla_se_pausa_y_se_rechaza(self):
+        for pulsar in (lambda c: _enviar_tecla(c, 1, 1), self._tecla_caducada):
+            with self.subTest(pulsar=pulsar), self._panel() as (_, control, contexto):
+                contexto.brazo.cancelar = Mock(side_effect=RuntimeError("bus"))
+                pulsar(control)
+                self._esperar_que(lambda: contexto.motor.fase == "pausado")
+                del contexto.brazo.cancelar
+                self.assertIsNotNone(contexto.cliente_activo)
+                respuesta = _mensaje_control(control, "movimiento")
+                self.assertFalse(respuesta["aceptada"])
+                self.assertIn("No se pudo parar el brazo", respuesta["motivo"])
+                self.assertNotIn((1, 0, 0), contexto.motor.movimientos)
+
+    def test_si_tampoco_se_puede_pausar_se_cierra_la_sesion(self):
+        with self._panel() as (_, control, contexto):
+            contexto.brazo.cancelar = Mock(side_effect=RuntimeError("bus"))
+            contexto.motor.pausar_seguimiento = Mock(side_effect=RuntimeError("bus"))
+            _enviar_tecla(control, 1, 1)
+            self._esperar_que(lambda: contexto.cliente_activo is None)
+            del contexto.brazo.cancelar, contexto.motor.pausar_seguimiento
+
+    def test_una_salida_anterior_a_la_ultima_parada_no_arranca(self):
+        paradas = (
+            lambda cliente, _: cliente.post(RUTA_PARAR_VIAJE),
+            lambda cliente, _: cliente.post("/api/pausar"),
+            lambda _, control: _tecla(control, 1, 1),
+        )
+        salidas = (
+            (RUTA_IR, CASILLA),
+            (RUTA_PLAN, {"pasos": [GIRO]}),
+            (RUTA_SOLTAR, {}),
+        )
+        for parar, (ruta, orden) in product(paradas, salidas):
+            with self.subTest(ruta=ruta), self._panel(soltando=False) as panel:
+                self._verificar_salida_tardia(panel, parar, (ruta, orden))
+
+    def _verificar_salida_tardia(self, panel, parar, salida):
+        cliente, control, contexto = panel
+        ruta, orden = salida
+        version = _mensaje_control(control, "estado").get("version_base")
+        parar(cliente, control)
+        contexto.motor.fase = "listo"
+        for cuerpo in ({**orden, "version_base": version}, orden):
+            respuesta = cliente.post(ruta, json=cuerpo)
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertIn("anulada por una parada", respuesta.json()["error"])
+        self.assertFalse(contexto.en_marcha())
+        self.assertNotIn("soltar", contexto.brazo.llamadas)
+        while (nueva := _mensaje_control(control, "estado"))["version_base"] == version:
+            continue
+        actual = {**orden, "version_base": nueva["version_base"]}
+        self.assertEqual(cliente.post(ruta, json=actual).status_code, HTTP_OK)
 
     def test_cerrar_la_pestana_corta_el_gesto(self):
         with self._panel() as (_, control, contexto):
             control.close()
-            self._esperar_corte(contexto)
+            self._esperar_sesion_libre(contexto)
+            self._verificar_cortado(contexto)
 
     def test_si_el_corte_falla_la_sesion_se_libera_y_el_motor_se_pausa(self):
         with self._panel() as (_, control, contexto):
             contexto.brazo.fallo = RuntimeError("bus")
             control.close()
-            self._esperar_corte_sin_brazo(contexto)
+            self._esperar_sesion_libre(contexto)
             contexto.brazo.fallo = None
-
-    def _esperar_corte_sin_brazo(self, contexto):
-        limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
-        while contexto.cliente_activo or contexto.motor.fase == "listo":
-            self.assertLess(time.monotonic(), limite)
-            time.sleep(0.01)
 
     def test_sin_latido_el_gesto_se_corta_en_el_plazo_corto(self):
         with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
@@ -864,7 +941,7 @@ class BrazoTest(unittest.TestCase):
             contexto.motor.fase = "listo"
             _mensaje_control(control, "estado")
             inicio = time.monotonic()
-            self.assertEqual(cliente.post(RUTA_SOLTAR).status_code, HTTP_OK)
+            self.assertEqual(_salida(cliente, RUTA_SOLTAR).status_code, HTTP_OK)
             with self.assertRaises(WebSocketDisconnect) as cierre:
                 _mensaje_control(control, "movimiento")
             self.assertLess(
@@ -874,11 +951,28 @@ class BrazoTest(unittest.TestCase):
             self.assertEqual(cierre.exception.code, CODIGO_WS_SIN_LATIDO)
             self._verificar_cortado(contexto)
 
+    def test_aunque_falle_el_panel_del_brazo_se_mantiene_el_plazo_corto(self):
+        with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
+            contexto = cliente.app.state.contexto
+            contexto.motor.fase = "listo"
+            contexto.brazo.panel = Mock(side_effect=RuntimeError("bus"))
+            contexto.brazo.estado = Mock(side_effect=RuntimeError("bus"))
+            inicio = time.monotonic()
+            contexto.brazo.moviendo = True
+            contexto.cambio_plazo.set()
+            with self.assertRaises(WebSocketDisconnect):
+                _mensaje_control(control, "movimiento")
+            self.assertLess(
+                time.monotonic() - inicio,
+                LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S,
+            )
+            self._verificar_cortado(contexto)
+
     def test_con_latido_el_gesto_dura_mas_que_el_plazo(self):
         with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
-            self.assertEqual(cliente.post(RUTA_SOLTAR).status_code, HTTP_OK)
+            self.assertEqual(_salida(cliente, RUTA_SOLTAR).status_code, HTTP_OK)
             fin = time.monotonic() + 2 * LATIDO_NORMAL_PRUEBA_S
             while time.monotonic() < fin:
                 control.send_json({"tipo": "latido"})
@@ -891,7 +985,7 @@ class BrazoTest(unittest.TestCase):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
             time.sleep(LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S)
-            respuesta = cliente.post(RUTA_SOLTAR)
+            respuesta = _salida(cliente, RUTA_SOLTAR)
             self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
             self.assertIn("latido", respuesta.json()["error"])
             self.assertEqual(contexto.brazo.llamadas, [])
@@ -930,7 +1024,7 @@ class BrazoTest(unittest.TestCase):
         with _panel_yolo(self.tripode, ajustes, MotorGrabacionFalso()) as (cliente, _):
 
             def pedir(orden):
-                return cliente.post(RUTAS_BRAZO.get(orden, orden))
+                return _salida(cliente, RUTAS_BRAZO.get(orden, orden))
 
             yield pedir, cliente.app.state.contexto
 
@@ -1032,6 +1126,7 @@ class YoloTest(unittest.TestCase):
                 {
                     "tipo": "estado",
                     "estado": MotorEspia().estado(),
+                    "version_base": 0,
                     "yolo": None,
                     "brazo": None,
                 },

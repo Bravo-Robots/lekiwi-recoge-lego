@@ -44,7 +44,7 @@ INTERVALO_HILO_SEGUNDOS = 0.05
 CADUCIDAD_BASE_SEGUNDOS = 0.2
 DURACION_MINIMA_SEGUNDOS = 1.0
 DURACION_GUARDADO_SEGUNDOS = 0.35
-DURACION_GESTO_SEGUNDOS = 5.0
+DURACION_GESTO_SEGUNDOS = 15.0
 SIN_GESTO = "Todavía no sé soltar la pieza. Enséñame el gesto con el leader."
 
 FASES_INICIALES = ("pausado", "listo", "grabando", "revision", "error")
@@ -482,7 +482,9 @@ class BrazoFalso:
             "aprendido": self._aprendido,
             "ensenando": self._ensenando,
             "moviendo": self._fase == "moviendo",
-            "segundos": round(self._segundos(), 1),
+            "segundos": self._segundos()
+            if self._ensenando
+            else DURACION_GESTO_SEGUNDOS * self._aprendido,
             "mensaje": self._mensaje,
         }
 

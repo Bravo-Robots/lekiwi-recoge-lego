@@ -1239,7 +1239,9 @@
     const PREFIJO_BRAZO = "/api/brazo/";
     const RUTA_SOLTAR = PREFIJO_BRAZO + "soltar";
     const BRAZO_SOSTENIDO = "sostenido";
-    const VISUAL_SOSTENIDO = { icono: "✓", titulo: "LISTO — El leader no manda (P lo recupera)" };
+    const BRAZO_AUTONOMO = "autonomo";
+    const VISUAL_SOSTENIDO = { icono: "✓", titulo: "LISTO — El leader no manda. Pulsa P antes de grabar" };
+    const AVISO_GRABAR_SIN_LEADER = "Pulsa P para recuperar el leader antes de grabar.";
     const FASES_RECOGIDA = {
       yendo: "yendo hacia ella",
       cogiendo: "delante de ella",
@@ -1247,7 +1249,8 @@
       soltando: "soltándola en la caja",
     };
     const RUTA_PARAR_VIAJE = "/api/base/parar";
-    const AVISO_FALLO_PARADA = "No se pudo confirmar la parada de la base. Se cierra la conexión de control para cancelar el viaje.";
+    const PLAZO_PARADA_MS = 1000;
+    const AVISO_FALLO_PARADA = "No se pudo confirmar la parada del robot. Se cierra la conexión de control para cortar lo que esté en marcha.";
     const NOMBRE_CAMARA_TRIPODE = "tripode";
     const ZOOM_MAXIMO = 5;
     const ZOOM_POR_PASO = 1.2;
@@ -1318,6 +1321,8 @@
       navegacion: null,
       brazo: null,
       salidaPendiente: null,
+      versionBase: null,
+      ordenBrazoEnCurso: false,
       panelConfiguracion: null,
       panelVoz: null,
       panelBrazo: null,
@@ -1615,6 +1620,10 @@
       if (aplicacion.inicioPendiente) {
         return;
       }
+      if (leaderSuelto()) {
+        mostrarErrorAccion(AVISO_GRABAR_SIN_LEADER);
+        return;
+      }
       if (!piezaDisponible(aplicacion.tamanoSeleccionado, aplicacion.colorSeleccionado)) {
         const mensaje = aplicacion.tamanoSeleccionado && !aplicacion.colorSeleccionado
           ? "Elige el color de la pieza antes de empezar"
@@ -1645,12 +1654,14 @@
 
     function alternarPausa() {
       const fase = aplicacion.estado ? aplicacion.estado.fase : "";
-      if (aplicacion.brazo?.moviendo) {
+      if (gestoEnCurso()) {
         pararViaje();
       } else if (fase === "pausado" || (leaderSuelto() && !viajeEnCurso())) {
         ejecutarAccion("/api/activar", null);
       } else if (fase === "listo") {
         detenerMovimientoBase(true);
+        // La pausa se descarta si hay otra acción en curso; la parada, nunca.
+        if (viajeEnCurso()) pararViaje();
         ejecutarAccion("/api/pausar", null);
       }
     }
@@ -1995,7 +2006,7 @@
 
     function actualizarBotonesAccion(fase) {
       const grabando = fase === "grabando";
-      elementos.botonPrincipal.disabled = !(fase === "listo" || grabando);
+      elementos.botonPrincipal.disabled = !(fase === "listo" || grabando) || leaderSuelto();
       elementos.botonPrincipal.classList.toggle("accion-primaria", !grabando);
       elementos.botonPrincipal.classList.toggle("accion-detener", grabando);
       elementos.textoBotonPrincipal.textContent = grabando ? "Terminar demo" : "Empezar demo";
@@ -2357,8 +2368,17 @@
 
     // --- Navegación ---
 
+    function brazoMoviendo() {
+      const autonomo = aplicacion.conectado && aplicacion.estado?.brazo === BRAZO_AUTONOMO;
+      return Boolean(aplicacion.brazo?.moviendo || autonomo);
+    }
+
+    function gestoEnCurso() {
+      return Boolean(aplicacion.salidaPendiente) || brazoMoviendo();
+    }
+
     function viajeEnCurso() {
-      return Boolean(aplicacion.salidaPendiente || aplicacion.navegacion?.activo || aplicacion.brazo?.moviendo);
+      return gestoEnCurso() || Boolean(aplicacion.navegacion?.activo);
     }
 
     function motivoBloqueoIr() {
@@ -2369,7 +2389,7 @@
         const detalle = aplicacion.estado?.mensaje || "Espera a que la base esté lista.";
         return "Base bloqueada · " + (FASES_VISUALES[fase] || FASES_VISUALES.error).titulo + " · " + detalle;
       }
-      if (aplicacion.brazo?.moviendo) return "El brazo se está moviendo.";
+      if (brazoMoviendo()) return "El brazo se está moviendo.";
       if (viajeEnCurso()) return "Viaje en curso.";
       if (aplicacion.brazo?.ensenando) return "Estás enseñando a soltar: guarda o descarta el gesto.";
       if (aplicacion.teclasBaseActivas.size) return "Suelta las teclas de movimiento.";
@@ -2383,7 +2403,7 @@
       // Durante un viaje P lo pausa: aún no devuelve el leader.
       const salidaLeader = viajeEnCurso() ? "" : " (P lo recupera)";
       const mando = leaderSuelto() ? "El leader no manda" + salidaLeader : "Seguimiento activo";
-      const base = lista && !aplicacion.brazo?.moviendo ? "Base lista · " + mando + " · WASD / ZX" : "";
+      const base = lista && !brazoMoviendo() ? "Base lista · " + mando + " · WASD / ZX" : "";
       elementos.ordenesEstadoBase.textContent = [base, motivo].filter(Boolean).join(" · ");
       elementos.botonIr.disabled = Boolean(motivo);
       elementos.botonDeposito.disabled = Boolean(bloqueo);
@@ -2399,8 +2419,9 @@
     }
 
     function pintarBrazo() {
-      const bloqueado = !aplicacion.conectado || viajeEnCurso();
-      llamarModuloOpcional({ pintar: () => aplicacion.panelBrazo?.pintar(aplicacion.brazo, bloqueado) }, "pintar");
+      const viajando = viajeEnCurso();
+      const bloqueado = !aplicacion.conectado || viajando || aplicacion.ordenBrazoEnCurso;
+      llamarModuloOpcional({ pintar: () => aplicacion.panelBrazo?.pintar(aplicacion.brazo, bloqueado, viajando) }, "pintar");
     }
 
     function actualizarViaje() {
@@ -2463,6 +2484,13 @@
       }
     }
 
+    async function vencerPlazoParada() {
+      // En dos mitades: si la página se atasca, la respuesta ya recibida se atiende antes de la segunda.
+      for (let mitad = 0; mitad < 2; mitad += 1) {
+        await new Promise((resolver) => setTimeout(resolver, PLAZO_PARADA_MS / 2));
+      }
+    }
+
     async function pararViaje() {
       aplicacion.inicioClic = null;
       if (!aplicacion.conectado) {
@@ -2474,11 +2502,12 @@
       const socket = aplicacion.conexionControl;
       const promesaParada = enviarOrdenYolo(RUTA_PARAR_VIAJE, {}, sesion).catch(() => null);
       llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
-      const respuesta = await promesaParada;
+      const respuesta = await Promise.race([promesaParada, vencerPlazoParada()]);
       if (sesion !== aplicacion.idSesionControl || socket !== aplicacion.conexionControl) return;
       if (respuesta?.aceptada === true) return;
       aplicacion.falloParada = true;
       aplicacion.conectado = false;
+      detenerLatido();
       socket.close();
       mostrarErrorViaje(AVISO_FALLO_PARADA);
       actualizarViaje();
@@ -2506,9 +2535,19 @@
       iniciarSalida(RUTA_SOLTAR, {});
     }
 
-    function ordenarBrazo(ruta) {
-      enviarOrdenYolo(ruta, {}, aplicacion.idSesionControl)
-        .catch(() => mostrarErrorViaje("No se pudo enviar la orden al brazo."));
+    async function ordenarBrazo(ruta) {
+      if (aplicacion.ordenBrazoEnCurso) return;
+      const sesion = aplicacion.idSesionControl;
+      aplicacion.ordenBrazoEnCurso = true;
+      pintarBrazo();
+      try {
+        await enviarOrdenYolo(ruta, {}, sesion);
+      } catch {
+        if (sesion === aplicacion.idSesionControl) mostrarErrorViaje("No se pudo enviar la orden al brazo.");
+      }
+      if (sesion !== aplicacion.idSesionControl) return;
+      aplicacion.ordenBrazoEnCurso = false;
+      pintarBrazo();
     }
 
     async function iniciarSalida(ruta, cuerpo) {
@@ -2522,7 +2561,7 @@
       aplicacion.salidaPendiente = salida;
       actualizarViaje();
       try {
-        const promesaSalida = enviarOrdenYolo(ruta, cuerpo, sesion);
+        const promesaSalida = enviarOrdenYolo(ruta, { ...cuerpo, version_base: aplicacion.versionBase }, sesion);
         llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
         const respuesta = await promesaSalida;
         if (!respuesta || sesion !== aplicacion.idSesionControl) return;
@@ -2531,11 +2570,12 @@
         } else {
           aplicacion.navegacion = { ...aplicacion.navegacion, activo: true, destino: cuerpo.casilla || "Orden", mensaje: "Salida aceptada." };
         }
-        // Parar puede haber llegado al servidor antes que la salida.
+        // El servidor ya anula la salida que llega tras una parada; esto cubre una parada perdida.
         if (salida.cancelada || document.hidden) pararViaje();
       } catch {
         if (sesion === aplicacion.idSesionControl) {
-          mostrarErrorViaje("No se pudo confirmar la salida.");
+          const orden = ruta === RUTA_SOLTAR ? "el movimiento del brazo" : "la salida";
+          mostrarErrorViaje("No se pudo confirmar " + orden + ".");
           pararViaje();
         }
       } finally {
@@ -2870,6 +2910,7 @@
           llamarModuloOpcional(aplicacion.panelVoz, "recargarEstado");
         }
         if (paquete.estado) {
+          aplicacion.versionBase = paquete.version_base;
           aplicacion.brazo = paquete.brazo || null;
           aplicarEstado(paquete.estado);
           aplicacion.navegacion = paquete.navegacion || null;
@@ -2890,6 +2931,7 @@
         aplicacion.idSesionControl += 1;
         aplicacion.conectado = false;
         aplicacion.salidaPendiente = null;
+        aplicacion.ordenBrazoEnCurso = false;
         aplicacion.navegacion = null;
         aplicacion.brazo = null;
         actualizarViaje();
@@ -2954,8 +2996,9 @@
       if (aplicacion.pestanaActiva === PESTANA_ORDENES) {
         const esEscape = evento.code === "Escape";
         const esEspacio = evento.code === "Space";
+        const esPausa = evento.code === "KeyP" && gestoEnCurso();
         const escribiendoOrden = document.activeElement?.id === "voz-orden-escrita";
-        if (esEscape || (esEspacio && (viajeEnCurso() || !escribiendoOrden))) {
+        if (esEscape || esPausa || (esEspacio && (viajeEnCurso() || !escribiendoOrden))) {
           evento.preventDefault();
           if (!evento.repeat) pararViaje();
           return true;

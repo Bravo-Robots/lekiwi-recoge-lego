@@ -78,6 +78,9 @@ TIMEOUT_CIERRE_SEGUNDOS = 3
 MAX_RETRASO_MOVIMIENTO_MS = 200.0
 MAX_ADELANTO_RELOJ_MS = 500.0
 LIMITE_VELOCIDAD_BASE = 1.0
+BRAZO_AUTONOMO = "autonomo"
+SALIDA_ANULADA = "Orden anulada por una parada. Repítela si aún la quieres."
+BRAZO_SIN_PARAR = "No se pudo parar el brazo. Todo queda en pausa."
 MAX_LONGITUD_LUGAR = 64
 
 CODIGO_WS_NO_AUTORIZADO = 4003
@@ -146,7 +149,8 @@ class ContextoServidor:
         return None
 
     def brazo_moviendo(self):
-        return bool((self.panel_brazo() or {}).get("moviendo"))
+        # Se pregunta al motor, que es quien lo mueve: `panel()` es informativo y puede fallar.
+        return self.motor.estado().get("brazo") == BRAZO_AUTONOMO
 
     def en_marcha(self):
         return self.navegacion.estado()["activo"] or self.brazo_moviendo()
@@ -265,6 +269,17 @@ def _parar_viaje_seguro(contexto: ContextoServidor, mensaje: str) -> None:
     # Si falla, quien llama aún tiene que liberar la sesión o cerrar el robot.
     with suppress(Exception):
         contexto.parar_viaje(mensaje)
+
+
+def _cortar_por_tecla(contexto: ContextoServidor, mensaje: str) -> str | None:
+    try:
+        contexto.parar_viaje(mensaje)
+    except Exception:  # noqa: BLE001
+        # Sin `suppress`: si tampoco se puede pausar, el fallo cierra la sesión y todo para.
+        if contexto.motor.estado().get("fase") == "listo":
+            contexto.motor.pausar_seguimiento()
+        return BRAZO_SIN_PARAR
+    return None
 
 
 def _pausar_si_listo(motor: Any) -> None:
@@ -444,6 +459,10 @@ def _accion_plan(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
     return partial(contexto.ejecutar, validar_plan(datos.get("pasos")))
 
 
+def _accion_soltar(contexto: ContextoServidor, _datos: dict[str, Any]) -> Callable:
+    return partial(_ordenar_brazo, contexto, "soltar")
+
+
 def _ordenar_brazo(contexto: ContextoServidor, orden: str) -> None:
     if contexto.brazo is None:
         raise ViajeRechazado("El brazo no está disponible.")
@@ -459,15 +478,14 @@ async def _ruta_salida(
     error = _validar_peticion_orden(peticion, contexto)
     if error is not None:
         return error
-    # Una parada o tecla manual durante la lectura del cuerpo invalida la salida.
-    version = contexto.version_base
-    datos = await _leer_json_cuerpo(peticion)
+    datos = await _leer_json_cuerpo(peticion) or {}
     try:
-        accion = preparar(contexto, datos or {})
+        accion = preparar(contexto, datos)
     except (TypeError, ValueError) as fallo:
         return JSONResponse({"error": str(fallo)}, status_code=HTTP_PETICION_INVALIDA)
-    if version != contexto.version_base:
-        return JSONResponse({"error": "Salida cancelada."}, status_code=HTTP_CONFLICTO)
+    # Cada parada o tecla manual cambia la versión: lo que se envió antes ya no arranca.
+    if datos.get("version_base") != contexto.version_base:
+        return JSONResponse({"error": SALIDA_ANULADA}, status_code=HTTP_CONFLICTO)
     return await _ejecutar_accion_motor(peticion, contexto, accion)
 
 
@@ -552,31 +570,34 @@ def _aplicar_movimiento_base(
         return {"tipo": "movimiento", "aceptada": False, "motivo": motivo}
     sesion.ultima_secuencia = secuencia
     if _movimiento_caducado(datos, velocidades):
-        contexto.parar_viaje("Viaje cancelado por una orden manual caducada.")
-        return {
-            "tipo": "movimiento",
-            "secuencia": secuencia,
-            "aceptada": False,
-            "motivo": "Orden caducada",
-        }
+        fallo = _cortar_por_tecla(
+            contexto, "Viaje cancelado por una orden manual caducada."
+        )
+        return _movimiento_rechazado(secuencia, fallo or "Orden caducada")
     return _movimiento_manual(contexto, secuencia, velocidades)
+
+
+def _movimiento_rechazado(secuencia, motivo):
+    return {
+        "tipo": "movimiento",
+        "secuencia": secuencia,
+        "aceptada": False,
+        "motivo": motivo,
+    }
 
 
 def _movimiento_manual(contexto, secuencia, velocidades):
     if any(velocidades):
         contexto.version_base += 1
         if contexto.brazo_moviendo():
-            contexto.parar_viaje("Viaje cancelado por control manual.")
+            fallo = _cortar_por_tecla(contexto, "Viaje cancelado por control manual.")
+            if fallo:
+                return _movimiento_rechazado(secuencia, fallo)
     try:
         contexto.navegacion.movimiento_manual(velocidades)
     except Exception as error:
         if _es_orden_no_permitida(error):
-            return {
-                "tipo": "movimiento",
-                "secuencia": secuencia,
-                "aceptada": False,
-                "motivo": str(error),
-            }
+            return _movimiento_rechazado(secuencia, str(error))
         raise
     return {"tipo": "movimiento", "secuencia": secuencia, "aceptada": True}
 
@@ -615,6 +636,7 @@ async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -
             {
                 "tipo": "estado",
                 "estado": contexto.motor.estado(),
+                "version_base": contexto.version_base,
                 "yolo": contexto.tripode.estado() if contexto.tripode else None,
                 "navegacion": _estado_navegacion(contexto),
                 "brazo": contexto.panel_brazo(),
@@ -753,6 +775,7 @@ async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) ->
                 "tipo": "sesion",
                 "cliente_id": cliente_id,
                 "estado": contexto.motor.estado(),
+                "version_base": contexto.version_base,
             }
         )
         await _mantener_sesion(conexion, sesion, contexto)
@@ -1004,6 +1027,7 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             for ruta, preparar in (
                 ("/api/base/ir", _accion_ir),
                 ("/api/base/plan", _accion_plan),
+                ("/api/brazo/soltar", _accion_soltar),
             )
         ),
         _ruta_accion("/api/base/parar", contexto, contexto.parar_viaje),
@@ -1013,7 +1037,7 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
                 contexto,
                 partial(_ordenar_brazo, contexto, orden),
             )
-            for orden in ("ensenar", "guardar", "descartar", "soltar")
+            for orden in ("ensenar", "guardar", "descartar")
         ),
         Route(
             "/api/empezar", partial(_ruta_empezar, contexto=contexto), methods=["POST"]
