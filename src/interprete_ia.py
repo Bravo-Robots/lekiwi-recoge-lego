@@ -19,7 +19,7 @@ from plan_ordenes import (
     DEPOSITO_DESTINO,
     GIRO_MAXIMO,
     GIRO_MINIMO,
-    LADOS_ROBOT,
+    LADOS_PANTALLA,
     MAX_PASOS_PLAN,
     comprobar_casillas_en_malla,
     validar_plan,
@@ -91,7 +91,6 @@ PALABRAS_DE_RELLENO = frozenset({"mas", "la", "el"})
 RESPECTO_DEL_ROBOT = frozenset({"robot", "el robot"})
 CAMPOS_OPCIONALES_PIEZA = (
     "casilla",
-    "numero",
     "cual",
     "color",
     "tamano",
@@ -101,11 +100,13 @@ CAMPOS_OPCIONALES_PIEZA = (
 SUFIJOS_PLURAL = ("es", "s", "")
 
 EXPRESION_ENTERO = re.compile(r"^[+-]?\d+(?:\.0+)?$")
+EXPRESION_PALABRAS_NUMERO = re.compile(r"^[a-z]+(?:\s+[a-z]+)*$")
 EXPRESION_CASILLA_SEPARADA = re.compile(r"^([A-Za-z])[\s\-_]+([1-9][0-9]?)$")
 EXPRESION_TAMANO = re.compile(r"^(\d+)[x×*](\d+)$")
 # Sin cierre, la respuesta se cortó mientras pensaba.
 RAZONAMIENTO = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL | re.IGNORECASE)
 
+CLAVES_ANGULO = frozenset({"giro", "rumbo", "grados"})
 CLAVES_ENTERAS = (
     "giro",
     "rumbo",
@@ -467,8 +468,8 @@ def _normalizar_direccion(valor: Any) -> Any:
         if palabra not in RELLENO_DIRECCION
     ]
     direccion = _unir_direccion(lados)
-    # «atrás de la pantalla» mezcla robot y pantalla: que vuelva a preguntar.
-    mezclada = "pantalla" in palabras and direccion in LADOS_ROBOT
+    # «atrás de la pantalla» o «norte de la pantalla» mezclan referencias.
+    mezclada = "pantalla" in palabras and direccion not in LADOS_PANTALLA
     return valor if mezclada else direccion
 
 
@@ -519,12 +520,14 @@ def _normalizar_campos_pieza(paso: dict[str, Any]) -> None:
     for clave, normalizar in normalizadores:
         if clave in paso:
             paso[clave] = normalizar(paso[clave])
-    # Es el valor por defecto: junto a lado o numero no pide otra cosa.
-    if ("lado" in paso or "numero" in paso) and paso.get("cual") == CUAL_POR_DEFECTO:
+    # Es el valor por defecto: junto a lado no pide otra cosa.
+    if "lado" in paso and paso.get("cual") == CUAL_POR_DEFECTO:
         del paso["cual"]
     respecto = paso.get("respecto")
     if (
-        isinstance(respecto, str)
+        "numero" not in paso
+        and "lado" not in paso
+        and isinstance(respecto, str)
         and _sin_tildes(respecto.strip()) in RESPECTO_DEL_ROBOT
     ):
         del paso["respecto"]
@@ -582,7 +585,7 @@ def _leer_numero_palabras(tokens: list[str], indice: int = 0) -> tuple[int | Non
     return decena, indice + 1
 
 
-def _entero_desde_modelo(valor: Any) -> Any:
+def _entero_desde_modelo(valor: Any, admitir_grados: bool = False) -> Any:
     if isinstance(valor, bool):
         return valor
     if isinstance(valor, int):
@@ -591,12 +594,18 @@ def _entero_desde_modelo(valor: Any) -> Any:
         return int(valor) if math.isfinite(valor) and valor.is_integer() else valor
     if not isinstance(valor, str):
         return valor
-    limpio = valor.strip().rstrip("°º").strip()
+    limpio = valor.strip()
+    if admitir_grados and limpio.endswith(("°", "º")):
+        limpio = limpio[:-1].strip()
     if EXPRESION_ENTERO.fullmatch(limpio):
-        return int(float(limpio))
-    tokens = _normalizar_palabras(limpio)
-    if not tokens:
+        try:
+            return int(limpio.partition(".")[0])
+        except ValueError:
+            return valor
+    sin_tildes = _sin_tildes(limpio)
+    if not EXPRESION_PALABRAS_NUMERO.fullmatch(sin_tildes):
         return valor
+    tokens = sin_tildes.split()
     numero, siguiente = _leer_numero_palabras(tokens)
     if numero is not None and siguiente == len(tokens):
         return numero
@@ -663,7 +672,7 @@ def _normalizar_paso_ia(crudo: Any) -> list[Any]:
     paso = {
         clave: valor
         for clave, valor in crudo.items()
-        if valor is not None and clave != "motivo"
+        if (valor is not None or clave == "numero") and clave != "motivo"
     }
     accion = paso.get("accion")
     if isinstance(accion, str):
@@ -671,7 +680,7 @@ def _normalizar_paso_ia(crudo: Any) -> list[Any]:
         paso["accion"] = accion
     for clave in CLAVES_ENTERAS:
         if clave in paso:
-            paso[clave] = _entero_desde_modelo(paso[clave])
+            paso[clave] = _entero_desde_modelo(paso[clave], clave in CLAVES_ANGULO)
     if "casilla" in paso:
         paso["casilla"] = _normalizar_casilla_ia(paso["casilla"])
     if accion in ACCIONES_CON_PIEZA:

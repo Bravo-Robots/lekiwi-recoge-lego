@@ -5,7 +5,7 @@ from enum import Enum
 
 import seleccion_piezas
 from odometria import Seguimiento
-from piezas_malla import MEMORIA_S
+from piezas_malla import MEMORIA_S, PiezaNoVista
 from plan_ordenes import DEPOSITO_DESTINO
 from tripode import DESPLAZAMIENTO_CAJA_MAXIMO_CM, LECTURAS_ALERTA_CAJA
 from viaje import (
@@ -112,6 +112,7 @@ class Recogida:
         self._cancelada = False
         self._viaje = None
         self._pieza = None
+        self._motivo_ausencia = None
         self._cambiar(_Fase.BUSCAR, ahora)
         self._validar_inicio(lectura, ahora)
         self._fallos_seguidos = 0
@@ -180,12 +181,19 @@ class Recogida:
 
     def _resumen(self, agotadas=False):
         if agotadas and not (self._hechas or self._fallidas):
+            if self._motivo_ausencia:
+                return self._motivo_ausencia
             rasgos = self._paso.get("tamano", ""), _color(self._paso.get("color", ""))
             return " ".join(filter(None, ("No veo ninguna pieza", *rasgos))) + "."
         texto = self._resumen_hechas()
         if self._fallidas:
             sitios = ", ".join(pieza.casilla for pieza in self._fallidas)
-            texto += f" No he podido con {len(self._fallidas)} ({sitios})."
+            cuales = (
+                f"la pieza {self._paso['numero']}"
+                if "numero" in self._paso
+                else str(len(self._fallidas))
+            )
+            texto += f" No he podido con {cuales} ({sitios})."
         if (
             agotadas
             and self._total
@@ -202,7 +210,7 @@ class Recogida:
             self._fallidas.append(self._pieza)
         if self._sin_agarre or not hecha:
             self._visitadas.append(self._pieza)
-        if self._hechas == self._total:
+        if self._hechas == self._total or (not hecha and "numero" in self._paso):
             raise Completado(self._resumen())
         self._pieza = None
         self._cambiar(_Fase.BUSCAR, ahora)
@@ -238,13 +246,25 @@ class Recogida:
             self._sin_piezas_desde += ahora - self._pausa_desde
         self._pausa_desde = None
         suelo = seleccion_piezas.en_suelo(piezas, lectura.caja)
-        suelo = self._suelo.completar(suelo, lectura, ahora)
-        self._evaluar_suelo(suelo, lectura, ahora)
+        completo = self._suelo.completar(suelo, lectura, ahora)
+        por_numero = self._fase == _Fase.CONFIRMAR and "numero" in self._paso
+        if por_numero and seleccion_piezas.suplantada(self._pieza, suelo):
+            completo = []
+        self._evaluar_suelo(completo, lectura, ahora)
+
+    def _buscar_pieza(self, suelo, lectura):
+        libres, asociadas = seleccion_piezas.emparejar(suelo, self._visitadas)
+        try:
+            elegida = seleccion_piezas.seleccionar(libres, self._paso, lectura)
+        except PiezaNoVista as error:
+            self._motivo_ausencia = str(error)
+            return None, asociadas
+        self._motivo_ausencia = None
+        return elegida, asociadas
 
     def _evaluar_suelo(self, suelo, lectura, ahora):
         if self._fase == _Fase.BUSCAR:
-            libres, asociadas = seleccion_piezas.emparejar(suelo, self._visitadas)
-            elegida = seleccion_piezas.seleccionar(libres, self._paso, lectura)
+            elegida, asociadas = self._buscar_pieza(suelo, lectura)
             if elegida:
                 self._visitadas = asociadas
                 self._intentos = 0
@@ -277,7 +297,8 @@ class Recogida:
             return True
         if ahora - self._desde >= MEMORIA_S:
             self._pieza = vista
-            if self._intentos >= MAXIMO_INTENTOS:
+            es_otra = "numero" in self._paso and vista.numero != self._paso["numero"]
+            if es_otra or self._intentos >= MAXIMO_INTENTOS:
                 self._cerrar_pieza(False, ahora)
             else:
                 self._ir(vista, lectura, ahora)

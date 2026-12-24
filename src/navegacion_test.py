@@ -2426,3 +2426,17 @@ def test_numero_inexistente_avisa_y_no_mueve_el_robot():
     assert simulador.orden == PARADA
     assert not simulador.control.estado()["activo"]
     assert simulador.robot == inicio
+
+
+def test_numero_duplicado_en_acercarse_avisa_y_no_mueve_el_robot():
+    inicio = Postura(65, 35, 90)
+    simulador = Simulador(inicio)
+    simulador.vistas = (
+        PiezaSituada("2x4 morado", "C10", 25, 95, 4),
+        PiezaSituada("2x4 morado", "G7", 65, 65, 4),
+    )
+    with pytest.raises(ViajeRechazado, match="4"):
+        simulador.control.ejecutar([{"accion": "acercarse", "numero": 4}])
+    assert simulador.orden == PARADA
+    assert not simulador.control.estado()["activo"]
+    assert simulador.robot == inicio

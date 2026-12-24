@@ -851,7 +851,7 @@ def test_prompt_incluye_numeros_cardinales_y_ve_a_coger() -> None:
     ("paso", "esperado"),
     [
         (
-            {"accion": "acercarse", "numero": "1", "cual": "cercana"},
+            {"accion": "acercarse", "numero": "1"},
             {"accion": "acercarse", "numero": 1},
         ),
         (
@@ -863,12 +863,8 @@ def test_prompt_incluye_numeros_cardinales_y_ve_a_coger() -> None:
             {"accion": "mirar", "numero": 3},
         ),
         (
-            {"accion": "recoger", "numero": "4", "cual": "cercana"},
+            {"accion": "recoger", "numero": "4"},
             {"accion": "recoger", "cuantas": 1, "depositar": True, "numero": 4},
-        ),
-        (
-            {"accion": "acercarse", "numero": "", "color": "verde"},
-            {"accion": "acercarse", "cual": "cercana", "color": "verde"},
         ),
         (
             {"accion": "mover", "hacia": "al norte", "cm": 20},
@@ -919,11 +915,28 @@ def test_normaliza_numeros_de_pieza_y_cardinales(
     [
         {"accion": "acercarse", "numero": 0},
         {"accion": "acercarse", "numero": True},
+        {"accion": "acercarse", "numero": ""},
+        {"accion": "acercarse", "numero": None},
+        {"accion": "recoger", "numero": ""},
+        {"accion": "recoger", "numero": None},
+        {"accion": "acercarse", "numero": 1, "cual": "cercana"},
         {"accion": "acercarse", "numero": 1, "cual": "lejana"},
         {"accion": "acercarse", "numero": 1, "respecto": "C4"},
+        {"accion": "acercarse", "numero": 1, "respecto": "robot"},
+        {"accion": "recoger", "numero": 4, "cual": "cercana"},
+        {"accion": "recoger", "numero": 4, "respecto": "el robot"},
         {"accion": "acercarse", "numero": 1, "lado": "este"},
+        {"accion": "acercarse", "numero": "-uno"},
+        {"accion": "acercarse", "numero": "4°"},
+        {"accion": "recoger", "numero": "4º"},
         {"accion": "recoger", "numero": 4, "cuantas": 2},
         {"accion": "mover", "hacia": "norte sur", "cm": 20},
+        {"accion": "mover", "hacia": "norte de la pantalla", "cm": 20},
+        {"accion": "mover", "hacia": "al norte de la pantalla", "cm": 20},
+        {"accion": "orientar", "hacia": "sureste de la pantalla"},
+        {"accion": "acercarse", "lado": "este de la pantalla"},
+        {"accion": "mover", "hacia": "norte", "cm": "9" * 350},
+        {"accion": "girar", "sentido": "derecha", "grados": "9" * 350},
     ],
 )
 def test_rechaza_numeros_y_cardinales_invalidos_del_modelo(

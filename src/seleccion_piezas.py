@@ -59,11 +59,17 @@ def _extrema(piezas, paso, malla):
     return extrema
 
 
-def _misma(pieza, otra, margen=MISMA_PIEZA_CM):
+def _cerca(pieza, otra, margen=MISMA_PIEZA_CM):
     # YOLO confunde el tamaño o el color, pero en el mismo sitio no caben dos.
     if pieza.etiqueta != otra.etiqueta:
         margen = MISMO_SITIO_CM
     return math.dist(pieza.punto, otra.punto) <= margen
+
+
+def _misma(pieza, otra, margen=MISMA_PIEZA_CM):
+    if pieza.numero != otra.numero:
+        return False
+    return _cerca(pieza, otra, margen)
 
 
 def _cercanas(piezas, objetivo, margen):
@@ -151,6 +157,8 @@ def seleccionar(piezas, paso, lectura):
     try:
         return elegir_pieza(piezas, paso, origen(paso, lectura))
     except PiezaNoVista:
+        if "numero" in paso:
+            raise
         return None
 
 
@@ -160,14 +168,25 @@ def vecinas(piezas, objetivo):
     return [
         pieza
         for pieza in piezas
-        if pieza is not objetivo and _misma(pieza, objetivo, margen)
+        if pieza is not objetivo and _cerca(pieza, objetivo, margen)
     ]
 
 
 def localizar(piezas, objetivo, entorno=None):
     """Sin entorno se confirma la llegada. Tras el agarre se descuenta el entorno previo."""
     if entorno is not None:
-        piezas, _ = emparejar(piezas, entorno, objetivo)
-    margen = MISMA_PIEZA_CM if entorno is None else EMPUJE_CM
-    cercanas = _cercanas(piezas, objetivo, margen)
-    return cercanas[0] if cercanas else None
+        # Lo que quede en su sitio es la misma pieza aunque le hayan cambiado el número.
+        libres, _ = emparejar(piezas, entorno, objetivo)
+        restos = [pieza for pieza in libres if _cerca(pieza, objetivo, EMPUJE_CM)]
+        return next(iter(ordenar_por_distancia(restos, objetivo.punto)), None)
+    iguales = [pieza for pieza in piezas if pieza.numero == objetivo.numero]
+    if objetivo.numero is not None and len(iguales) > 1:
+        return None
+    return next(iter(_cercanas(piezas, objetivo, MISMA_PIEZA_CM)), None)
+
+
+def suplantada(objetivo, vistas):
+    """No se ve la pieza de ese número y pegada a su sitio se ve otra."""
+    if any(pieza.numero == objetivo.numero for pieza in vistas):
+        return False
+    return any(_cerca(pieza, objetivo) for pieza in vistas)
