@@ -353,15 +353,16 @@ def test_vista_pintada_y_video_crudo(captura, camara, tmp_path):
 
 
 def test_corte_a_los_180_segundos(captura, tmp_path, monkeypatch):
-    ahora = 0.0
+    # Atrasar el reloj dejaría a un hilo esperando la hora de antes.
+    inicio = ahora = float(math.ceil(time.monotonic()))
     monkeypatch.setattr(tripode, "monotonic", lambda: ahora)
     captura.empezar_video(*ETIQUETAS)
-    ahora = 179.0
-    _esperar(lambda: captura.estado()["actual"]["segundos"] == ahora)
-    ahora = 180.0
+    ahora = inicio + 179
+    _esperar(lambda: captura.estado()["actual"]["segundos"] == 179)
+    ahora = inicio + 180
     _esperar(lambda: not captura.estado()["grabando"])
     resumen = captura.estado()["videos"][0]
-    assert resumen["segundos"] == ahora
+    assert resumen["segundos"] == 180
     _verificar_archivos(tmp_path, resumen)
 
 

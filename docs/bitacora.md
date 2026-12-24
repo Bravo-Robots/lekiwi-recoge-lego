@@ -73,3 +73,10 @@
 - **La pinza apunta a la pieza:** al ir hacia una pieza, el robot la lleva delante de la pinza todo el camino y el giro final apunta desde donde se ha parado de verdad. Antes el rumbo se fijaba al salir y podía quedar 6° desviado. Será lo normal en la orden «recoger», con cada pieza de la secuencia.
 - Simulación con 1080 órdenes encadenadas al azar y el ArUco tapado en un sector: acaban 811 (504 sin contar las ruedas) y ninguna sale de la malla ni se acerca de más a la caja. Con lecturas malas a propósito en el borde de la zona tapada, 834 de 1080 (522 sin las ruedas). No se sabe cuánto patina el robot de verdad: el registro de órdenes guarda el error de cada tramo sin ver para ajustarlo.
 - Pendiente: probar con el robot los giros con el ArUco tapado, ajustar los 30 cm, probar con él las direcciones y «Reconectar» (con un corte real) y pasar el examen (`src/evaluar_ia.py`) con la IA real.
+
+### «Ve a por la pieza» también la mira
+
+- En la primera prueba con el robot, «ve a coger la naranja» se paraba delante mirándola y «ve a por la naranja» se ponía encima: la IA contestaba con la casilla de la pieza en vez de con «acercarse».
+- Ahora, si la orden manda a una casilla donde la cámara ve una pieza, el robot se queda delante de esa pieza, mirándola. Vale también si se dice la casilla. No cambian el depósito, los clics ni las órdenes que piden llegar con un rumbo o girando.
+- La IA recibe además cuál es la casilla del centro de la malla.
+- Las ruedas cuentan de más al girar: la base gira de verdad unas 0,75 veces lo que dicen. En 193° sin ver el ArUco, el error fue de 10° y 4,5 cm.

@@ -4,8 +4,10 @@ import math
 import time
 from contextlib import suppress
 from dataclasses import replace
+from statistics import fmean
 
 import malla_vista
+from malla import Postura
 from navegacion import EDAD_MAXIMA_S, VUELTA_GRADOS
 from piezas_malla import ordenar_por_distancia
 from plan_ordenes import LADOS_PANTALLA
@@ -62,6 +64,11 @@ def _esquinas_en_pantalla(calculada):
 
 def _datos_malla(lectura, inicio):
     primera, ultima = malla_vista.extremos_tablero(lectura.calculada)
+    centros = (
+        malla_vista.centro_casilla(lectura.calculada, casilla)
+        for casilla in (primera, ultima)
+    )
+    centro = Postura(*map(fmean, zip(*centros, strict=True)), 0)
     robot = lectura.robot
     return {
         "casilla": _casilla(lectura, robot),
@@ -70,6 +77,7 @@ def _datos_malla(lectura, inicio):
         "malla": {
             "primera": primera,
             "ultima": ultima,
+            "centro": _casilla(lectura, centro),
             "en_pantalla": _esquinas_en_pantalla(lectura.calculada),
         },
         "deposito": _casilla(lectura, lectura.caja),

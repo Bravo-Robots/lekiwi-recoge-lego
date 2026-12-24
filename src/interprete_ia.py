@@ -177,13 +177,13 @@ Direcciones: escribe la palabra que toca y el código hace las cuentas. No uses 
 - Al girar, "sentido" es la palabra que diga la persona: «gira a la derecha» -> "derecha".
 - Esquinas: malla.en_pantalla dice qué casilla se ve en cada una. No supongas dónde está la fila 1.
 
-Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), malla {primera, ultima, en_pantalla}, deposito, piezas (lista de {pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
+Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), malla {primera, ultima, centro, en_pantalla}, deposito, piezas (lista de {pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
 Úsalo para referencias al último movimiento (repetir, invertir sentido, avanzar algo más), cambios relativos de velocidad, volver al punto inicial y para responder preguntas.
 Geometría: una casilla (cuadro, bloque) mide 10 cm; la letra crece hacia rumbo 0 y el número crece hacia rumbo 90 (rumbo 180: letra decrece; 270: número decrece). «Dos casillas más allá» = dos casillas en el sentido del rumbo actual.
 «Depósito» solo si lo nombran (depósito, caja, cajón).
 
 Piezas:
-- Para ir o mirar a una pieza usa SIEMPRE "acercarse" o "mirar" con campos de pieza, NUNCA una casilla deducida de piezas. El código elige la pieza con la cámara; si no la ves en piezas, usa "acercarse" igualmente y el código avisará.
+- Para ir a una pieza («ve a la...», «ve a por la...», «ve a coger la...») o mirarla usa SIEMPRE "acercarse" o "mirar" con campos de pieza, NUNCA una casilla deducida de piezas. El código elige la pieza con la cámara; si no la ves en piezas, usa "acercarse" igualmente y el código avisará.
 - «la que está junto al depósito» -> respecto "Depósito"; «la de C4» -> cual "cercana", respecto "C4".
 - «la de la derecha», «la de arriba del todo» -> lado. Si la describe de otra forma («la del centro», «la que está pegada a la verde»), elige tú una de piezas y ponla con respecto = su casilla.
 - Casillas solo dentro de malla.
@@ -209,6 +209,10 @@ Ejemplos:
 "haz una vuelta completa a la derecha" -> {"pasos":[{"accion":"girar","sentido":"derecha","grados":180},{"accion":"girar","sentido":"derecha","grados":180}],"motivo":""}
 "desplázate a C4 mientras giras a la izquierda 60º" -> {"pasos":[{"accion":"ir","casilla":"C4","sentido":"izquierda","giro":60}],"motivo":""}
 "ve a puerta dos mirando a 90" -> {"pasos":[{"accion":"ir","casilla":"P2","rumbo":90}],"motivo":""}
+"ve a por la blanca" (con piezas=[{"pieza":"2x4 blanco","casilla":"D3","distancia_cm":50}]) -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"blanco"}],"motivo":""}
+"ve a coger la pieza verde" -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"verde"}],"motivo":""}
+"ponte en el centro" (con malla.centro="G7") -> {"pasos":[{"accion":"ir","casilla":"G7"}],"motivo":""}
+"mira hacia atrás" -> {"pasos":[{"accion":"girar","sentido":"izquierda","grados":180}],"motivo":""}
 "apunta hacia D9" -> {"pasos":[{"accion":"mirar","casilla":"D9"}],"motivo":""}
 "échate para atrás 15 cm" -> {"pasos":[{"accion":"mover","hacia":"atras","cm":15}],"motivo":""}
 "ve para E5" -> {"pasos":[{"accion":"ir","casilla":"E5"}],"motivo":""}

@@ -890,6 +890,7 @@ class Navegacion:
         self._velocidad = VELOCIDAD_BASE_CM_S
         self._pasos = deque()
         self._total_pasos = 0
+        self._exacta = False
         self._plan_movido = False
         self._salida = None
         self._inicio = None
@@ -973,6 +974,19 @@ class Navegacion:
         except PiezaNoVista as error:
             raise ViajeRechazado(str(error)) from error
 
+    def _pieza_en(self, paso, lectura):
+        """La pieza que se pisaría al ir a esa casilla sin pedir cómo llegar."""
+        destino = _destino(lectura, paso["casilla"])
+        con_rumbo = paso.get("giro") or paso.get("rumbo") is not None
+        if self._exacta or con_rumbo or destino == DEPOSITO:
+            return None
+        piezas = self._tripode.piezas() or ()
+        dentro = [pieza for pieza in piezas if pieza.casilla == destino]
+        centro = _centro(lectura.calculada, destino)
+        return min(
+            dentro, key=lambda pieza: math.dist(pieza.punto, centro), default=None
+        )
+
     def _punto_mirado(self, paso, lectura):
         if "casilla" in paso:
             return paso["casilla"], _centro_destino(lectura, paso["casilla"])
@@ -983,7 +997,7 @@ class Navegacion:
         robot = lectura.robot
         match paso["accion"]:
             case "ir":
-                return _Llegada(
+                return self._pieza_en(paso, lectura) or _Llegada(
                     paso["casilla"], paso.get("giro") or 0, paso.get("rumbo")
                 )
             case "girar":
@@ -1048,8 +1062,11 @@ class Navegacion:
         self._destino = None
         self._finalizar("Hecho.")
 
-    def ejecutar(self, pasos, version_malla=None):
-        """Hace los pasos en orden; si uno falla o se cancela, no sigue con los demás."""
+    def ejecutar(self, pasos, version_malla=None, exacta=False):
+        """Hace los pasos en orden; si uno falla o se cancela, no sigue con los demás.
+
+        Al ir a una casilla con una pieza se queda delante, salvo si es `exacta`.
+        """
         with self._cerrojo:
             if self._viaje is not None:
                 raise ViajeRechazado(
@@ -1064,7 +1081,7 @@ class Navegacion:
                 lectura is None or lectura.version_malla != version_malla
             ):
                 raise ViajeRechazado("Cambió la malla. Vuelve a elegir la casilla.")
-            self._pasos = deque(pasos)
+            self._pasos, self._exacta = deque(pasos), exacta
             self._total_pasos = len(pasos)
             self._plan_movido = False
             previo = self._velocidad, self._inicio, self._salida
@@ -1081,7 +1098,9 @@ class Navegacion:
             self._ultimo_plan = list(pasos)
 
     def ir(self, casilla, version_malla=None):
-        self.ejecutar([{"accion": "ir", "casilla": casilla}], version_malla)
+        self.ejecutar(
+            [{"accion": "ir", "casilla": casilla}], version_malla, exacta=True
+        )
 
     def girar(self, grados: int) -> None:
         self.ejecutar([{"accion": "girar", "grados": grados}])

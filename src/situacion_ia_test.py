@@ -50,6 +50,7 @@ def test_la_ia_recibe_todo_lo_necesario_para_moverse():
         "malla": {
             "primera": "A1",
             "ultima": "M13",
+            "centro": "G7",
             "en_pantalla": {
                 "arriba izquierda": "A13",
                 "arriba derecha": "M13",

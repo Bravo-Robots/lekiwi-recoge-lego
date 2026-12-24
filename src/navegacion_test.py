@@ -2043,7 +2043,10 @@ def test_un_plan_rechazado_no_deja_cambios():
 def _con_piezas(inicio, *piezas, caja=None):
     simulador = Simulador(inicio, caja=caja)
     simulador.vistas = tuple(
-        PiezaSituada(etiqueta, "G7", x, y) for etiqueta, x, y in piezas
+        PiezaSituada(
+            etiqueta, malla_vista.casilla_de_postura(MALLA, Postura(x, y, 0)), x, y
+        )
+        for etiqueta, x, y in piezas
     )
     return simulador
 
@@ -2276,3 +2279,44 @@ def test_lo_pausado_sin_verlo_no_cuenta_como_falta_de_progreso():
     pausado = paso.viaje.pausa_acumulada
     paso.avanzar(paso.postura)
     assert paso.viaje.pausa_acumulada >= pausado > 0
+
+
+@pytest.mark.parametrize(
+    "pieza, vecina",
+    [((25, 105), None), ((29.5, 109.5), ("2x2 azul", 30.5, 105))],
+)
+def test_ir_a_la_casilla_de_una_pieza_se_queda_delante(pieza, vecina):
+    piezas = [("2x6 naranja", *pieza), *([vecina] if vecina else [])]
+    simulador = _con_piezas(Postura(85, 55, 0), *piezas)
+    _ejecutar(simulador, {"accion": "ir", "casilla": "C11"})
+    _comprobar_ante(simulador, pieza)
+
+
+@pytest.mark.parametrize(
+    "paso",
+    [
+        {"accion": "ir", "casilla": "C11", "rumbo": 90},
+        {"accion": "ir", "casilla": "D11"},
+    ],
+)
+def test_ir_con_rumbo_o_a_otra_casilla_llega_al_sitio(paso):
+    simulador = _con_piezas(Postura(85, 55, 0), ("2x6 naranja", 25, 105))
+    _ejecutar(simulador, paso)
+    centro = malla_vista.centro_casilla(MALLA, paso["casilla"])
+    assert _distancia_real(simulador, centro) < navegacion.RADIO_LLEGADA_CM + 1
+
+
+def test_el_clic_va_a_la_casilla_aunque_haya_una_pieza():
+    simulador = _con_piezas(Postura(85, 55, 0), ("2x6 naranja", 25, 105))
+    simulador.control.ir("C11")
+    simulador.terminar()
+    assert _distancia_real(simulador, (25, 105)) < navegacion.RADIO_LLEGADA_CM + 1
+
+
+@pytest.mark.parametrize("casilla", ["L7", "M7"])
+def test_una_pieza_en_la_caja_no_cambia_el_ir_al_deposito(casilla):
+    caja = Postura(119.8, 65, 90)
+    simulador = _con_piezas(Postura(85, 55, 0), ("2x4 morado", 122, 66), caja=caja)
+    simulador.control.ejecutar([{"accion": "ir", "casilla": casilla}])
+    assert simulador.control.estado()["destino"] == navegacion.DEPOSITO
+    simulador.control.cancelar()
