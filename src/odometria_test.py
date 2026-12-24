@@ -253,6 +253,17 @@ def test_con_otra_malla_hay_que_volver_a_verlo():
     assert base.ruedas.estimar(base.reloj, object()) is None
 
 
+def test_con_la_escala_medida_acierta_el_primer_giro_a_ciegas():
+    errores = []
+    for inicial in (1.0, 0.75):
+        base = _Base(escala=0.75)
+        base.ruedas = Odometria(inicial)
+        base.mover(QUIETO, 1)
+        base.mover(GIRO_DERECHA, 6, visto=False)
+        errores.append(base.errores()[1])
+    assert errores[0] > 15 and errores[1] < 2
+
+
 def test_al_volver_a_verlo_apunta_cuanto_se_desvio():
     base = _Base(escala=1.25)
     base.mover(GIRO_DERECHA, 5, visto=False)

@@ -41,7 +41,6 @@ PESO_CAMARA = 0.25
 DESVIO_RUEDAS = 0.5
 
 # Lo que cuentan las ruedas no es el giro real: la escala se aprende viendo el ArUco.
-# shortcut: se olvida al cerrar la app, guardarla si el primer giro a ciegas sale mal.
 GIRO_APRENDIZAJE_GRADOS = 20
 DURACION_APRENDIZAJE_S = 6
 ESCALA_MINIMA = 0.6
@@ -146,14 +145,15 @@ def _suavizar(anterior, vista):
 class Odometria:
     """El motor anota las ruedas y el trípode, lo que ve; cada uno desde su hilo."""
 
-    def __init__(self):
+    def __init__(self, escala_giro=1.0):
         self._cerrojo = threading.Lock()
         self._marcas = deque()
         self._ultima = None
         self._candidata = None
         self._confirmaciones = 0
         self._aprendizaje = None
-        self._giro_camara = self._giro_ruedas = GIRO_APRENDIZAJE_GRADOS
+        self._giro_ruedas = GIRO_APRENDIZAJE_GRADOS
+        self._giro_camara = escala_giro * GIRO_APRENDIZAJE_GRADOS
         self._ultimo_tramo = None
         self._estimando = False
         self._correcciones = self._recolocaciones = 0

@@ -55,6 +55,8 @@ MAXIMO_SALTOS_LEADER = 5
 DIFERENCIA_LIMITE = 30
 VELOCIDAD_LINEAL = 0.1
 VELOCIDAD_ANGULAR = 30
+# Medido el 24-dic-2026: las ruedas de este robot cuentan un tercio más de giro del real.
+ESCALA_GIRO = 0.75
 ORDEN_BASE_MAXIMA = 1.5
 DURACION_MINIMA = 1
 MILISEGUNDOS = 1000
@@ -242,7 +244,7 @@ class MotorGrabacion:
         self._medida = _Medida()
         self._escritura = None
         self._conteo = {tamano: dict.fromkeys(COLORES, 0) for tamano in TAMANOS}
-        self.odometria = Odometria()
+        self.odometria = Odometria(ESCALA_GIRO)
         self._ultimo = None
         self._guardados = 0
 
