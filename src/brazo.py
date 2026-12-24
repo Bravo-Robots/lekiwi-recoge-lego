@@ -73,9 +73,12 @@ class Brazo:
 
     def estado(self) -> EstadoBrazo:
         lectura = self._motor.lectura_brazo()
-        lleva = lectura.pinza is not None and lectura.pinza >= PINZA_CON_PIEZA
-        if lleva and lectura.pinza_ordenada is not None:
-            lleva = lectura.pinza - lectura.pinza_ordenada >= HOLGURA_CON_PIEZA
+        lleva = (
+            lectura.pinza is not None
+            and lectura.pinza_ordenada is not None
+            and lectura.pinza >= PINZA_CON_PIEZA
+            and lectura.pinza - lectura.pinza_ordenada >= HOLGURA_CON_PIEZA
+        )
         return EstadoBrazo(lectura.fase, lectura.motivo, lleva)
 
     def ensenar(self) -> None:
@@ -90,12 +93,12 @@ class Brazo:
 
     def guardar(self) -> None:
         with self._cerrojo:
-            if self._olvidar_ensenanza_cortada():
-                raise ValueError(CORTADO)
             if self._ensenanza is None:
                 raise OrdenNoPermitida("Ahora no me estás enseñando ningún gesto.")
-            ensenanza = self._ensenanza
-            self.descartar()
+            ensenanza, self._ensenanza = self._ensenanza, None
+            if not self._motor.dejar_de_escuchar():
+                self._mensaje = CORTADO
+                raise ValueError(CORTADO)
             try:
                 gesto = ensenanza.terminar()
                 escribir_gesto(gesto, self._ruta)
@@ -132,11 +135,9 @@ class Brazo:
 
     def _olvidar_ensenanza_cortada(self):
         """Tras una pausa o un corte, el motor deja de pasar lo que hace el leader."""
-        cortada = bool(self._ensenanza) and not self._motor.lectura_brazo().escuchando
-        if cortada:
+        if self._ensenanza and not self._motor.lectura_brazo().escuchando:
             self._ensenanza = None
             self._mensaje = CORTADO
-        return cortada
 
     def _mensaje_actual(self, lectura):
         if self._ensenanza:

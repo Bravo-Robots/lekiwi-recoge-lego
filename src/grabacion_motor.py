@@ -4,9 +4,10 @@ import math
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -72,6 +73,10 @@ RANGO_BRAZO = {
     PINZA: (0, 100),
 }
 NOMBRES_BRAZO = dict(zip(RANGO_BRAZO, MOTORES.values()))
+# Extendido y quieto, el peso deja el hombro y el codo esto por debajo de su orden.
+CAIDA_BRAZO = {"arm_shoulder_lift.pos": 1, "arm_elbow_flex.pos": 2}
+# En unidades por ciclo: 24 por segundo.
+VELOCIDAD_BRAZO = 0.8
 # shortcut: a la medida del gesto de soltar (0,8 por ciclo), medir otro valor al llegar la política de agarre.
 CAMBIO_MAXIMO = 1.0
 # En las 119 demos, con la orden a 0,8 por ciclo o menos, el brazo va como mucho 7,2 por detrás.
@@ -79,6 +84,14 @@ CAMBIO_MAXIMO = 1.0
 RETRASO_MAXIMO = 10
 SIN_IMAGEN_MAXIMO = 0.1
 DURACION_AUTONOMA_MAXIMA = 60
+# Unidades por segundo: en las demos nunca pasó de 200. Más rápido es una lectura corrupta.
+RAPIDEZ_FISICA = 300
+IMAGENES_QUIETAS = 10
+VAIVEN_PINZA = 0.5
+# Quieto, el brazo queda como mucho a 3,3 de su orden.
+RETRASO_LLEGADA = 4
+ESPERA_LLEGADA = 2.0
+HOLGURA_PINZA = 1.0
 # Apagado pero con el USB puesto, cada lectura del leader tarda unos 0,2 s en fallar.
 REINTENTO_LEADER = 1.0
 
@@ -110,15 +123,15 @@ class _FalloRobot(Exception):
     """Su texto ya dice qué hay que revisar."""
 
 
-class _FalloBrazo(Exception):
-    """Su texto ya dice por qué se ha parado el brazo."""
+class FalloBrazo(Exception):
+    """Su texto ya dice por qué se ha parado el brazo; un piloto también puede lanzarla."""
 
 
 @dataclass(frozen=True)
 class LecturaBrazo:
     """`fase`: quieto | moviendo | hecho | fallo; `mando`: leader | autonomo | sostenido.
 
-    La pinza, None si aún no se sabe.
+    La pinza vale None sin lecturas recientes y estables.
     """
 
     fase: str = "quieto"
@@ -187,17 +200,44 @@ def _diferencia(observacion, brazo):
     return diferencias[clave], clave.removeprefix("arm_").removesuffix(".pos")
 
 
+def _cambio(postura, anterior):
+    return max(abs(valor - anterior[clave]) for clave, valor in postura.items())
+
+
+def _en_rango(postura):
+    return all(
+        RANGO_BRAZO[clave][0] <= valor <= RANGO_BRAZO[clave][1]
+        for clave, valor in postura.items()
+    )
+
+
+def _sin_peso(postura):
+    """La orden que deja el brazo quieto en `postura`."""
+    return {
+        clave: max(valor - CAIDA_BRAZO.get(clave, 0), RANGO_BRAZO[clave][0])
+        for clave, valor in postura.items()
+    }
+
+
+def _acercar(anterior, destino):
+    return {
+        clave: anterior[clave]
+        + max(-VELOCIDAD_BRAZO, min(VELOCIDAD_BRAZO, valor - anterior[clave]))
+        for clave, valor in destino.items()
+    }
+
+
 def _exigir_orden_segura(orden, anterior):
     if orden.keys() != anterior.keys():
-        raise _FalloBrazo("El movimiento del brazo está incompleto.")
+        raise FalloBrazo("El movimiento del brazo está incompleto.")
     for clave, valor in orden.items():
         minimo, maximo = RANGO_BRAZO[clave]
         if not minimo <= valor <= maximo:
-            raise _FalloBrazo(
+            raise FalloBrazo(
                 f"El movimiento se sale del recorrido: {NOMBRES_BRAZO[clave]}."
             )
         if not abs(valor - anterior[clave]) <= CAMBIO_MAXIMO:
-            raise _FalloBrazo(
+            raise FalloBrazo(
                 f"El movimiento da un salto brusco: {NOMBRES_BRAZO[clave]}."
             )
 
@@ -219,6 +259,16 @@ class MotorGrabacion:
         self._hilo = None
         self._fase = "pausado"
         self._mensaje = ""
+        self._iniciar_lecturas()
+        self._iniciar_brazo()
+        self._medida = _Medida()
+        self._escritura = None
+        self._conteo = {tamano: dict.fromkeys(COLORES, 0) for tamano in TAMANOS}
+        self.odometria = Odometria()
+        self._ultimo = None
+        self._guardados = 0
+
+    def _iniciar_lecturas(self):
         self._observacion = None
         self._ultima_lectura = {IMAGEN: 0.0, LEADER: 0.0}
         self._cortes = {}
@@ -232,19 +282,23 @@ class MotorGrabacion:
         self._pausa_pendiente = False
         self._vence = 0.0
         self._base = BASE_QUIETA
+
+    def _iniciar_brazo(self):
         self._mando = LEADER
         self._orden = None
+        self._postura = None
+        self._postura_nueva = False
+        self._instante_postura = 0.0
+        self._ventana = deque(maxlen=IMAGENES_QUIETAS)
+        self._pinza_quieta = None
+        self._agarre = None
+        self._alcanzando = False
         self._piloto = None
+        self._agotado = None
         self._limite_piloto = 0.0
         self._reintento_leader = 0.0
         self._movimiento = LecturaBrazo()
         self._oyente = None
-        self._medida = _Medida()
-        self._escritura = None
-        self._conteo = {tamano: dict.fromkeys(COLORES, 0) for tamano in TAMANOS}
-        self.odometria = Odometria()
-        self._ultimo = None
-        self._guardados = 0
 
     def _exigir(self, *fases):
         if self._parar.is_set() or self._hilo is None or self._fase not in fases:
@@ -319,14 +373,13 @@ class MotorGrabacion:
         )
 
     def _cortar_movimiento(self, fase, motivo=""):
-        self._mando = LEADER
-        self._piloto = None
         self._oyente = None
         if self._movimiento.fase == "moviendo":
             self._movimiento = LecturaBrazo(fase, motivo)
 
     def _interrumpir(self):
         self._cortar_movimiento("fallo", "Se ha cortado la conexión con el robot.")
+        self._mando = LEADER
         self._seguimiento_interrumpido = True
         self._base = BASE_QUIETA
         self._vence = 0.0
@@ -357,7 +410,11 @@ class MotorGrabacion:
             self._fallo_reconexion = ""
         self._cortes[fuente] = inicio
         self._ultimo_corte = fuente
+        if fuente != ENVIO:
+            self._retener_brazo(ahora)
         self._interrumpir()
+        if fuente != LEADER:
+            self._olvidar_postura()
         self._avisar_corte()
 
     def _detectar_cortes(self, ahora):
@@ -438,6 +495,7 @@ class MotorGrabacion:
             self._cliente = conectar_cliente(self._config, intento)
             self._pila.push(intento.pop_all())
         self._orden = None
+        self._olvidar_postura()
 
     def _robot_listo(self):
         if self._canal is None:
@@ -491,6 +549,7 @@ class MotorGrabacion:
         if self._reconexion:
             self._avanzar_reconexion()
         observacion = self._observacion
+        self._postura_nueva = False
         if self._cliente:
             observacion = self._cliente.get_observation()
         instante = time.monotonic()
@@ -507,6 +566,7 @@ class MotorGrabacion:
             if nueva and ahora - instante <= CADUCIDAD_DATOS:
                 self._observacion, self._imagenes = observacion, imagenes
                 self._recibir(IMAGEN, instante)
+                self._anotar_postura(instante)
                 self.odometria.anotar(observacion, instante)
             if brazo is None:
                 self._saltar_lectura(ahora)
@@ -516,8 +576,8 @@ class MotorGrabacion:
                 self._dirigir(brazo, ahora)
 
     def _dirigir(self, brazo, ahora):
-        if brazo is not None:
-            self._distancia, self._articulacion = _diferencia(self._observacion, brazo)
+        if brazo is not None and self._postura is not None:
+            self._distancia, self._articulacion = _diferencia(self._postura, brazo)
         if self._fase == "pausado" or self._seguimiento_interrumpido:
             return
         if self._mando != LEADER:
@@ -525,28 +585,80 @@ class MotorGrabacion:
         elif brazo is not None:
             self._seguir_leader(brazo, ahora)
 
-    def _exigir_brazo_en_su_sitio(self):
+    def _olvidar_postura(self):
+        self._postura = None
+        self._pinza_quieta = None
+        self._ventana.clear()
+
+    def _anotar_postura(self, instante):
+        """Una lectura imposible no sirve ni para seguir ni para retener el brazo."""
+        postura = {clave: self._observacion[clave] for clave in self._articulaciones}
+        if not _en_rango(postura):
+            self._oyente = None
+            self._pinza_quieta = None
+            self._ventana.clear()
+            return
+        if self._mando != LEADER and self._postura:
+            tiempo = instante - self._instante_postura + PERIODO
+            if _cambio(postura, self._postura) > RAPIDEZ_FISICA * tiempo:
+                return
+        self._postura, self._instante_postura = postura, instante
+        self._postura_nueva = True
+        if self._orden is not None:
+            self._ventana.append((postura, self._orden))
+            self._anotar_pinza()
+
+    def _anotar_pinza(self):
+        vistas, ordenadas = zip(*((p[PINZA], o[PINZA]) for p, o in self._ventana))
+        vaiven = max(max(vistas) - min(vistas), max(ordenadas) - min(ordenadas))
+        quieta = len(self._ventana) == IMAGENES_QUIETAS and vaiven <= VAIVEN_PINZA
+        self._pinza_quieta = (vistas[-1], ordenadas[-1]) if quieta else None
+        return quieta
+
+    def _retraso(self, postura, orden):
         # Cerrada sobre una pieza, la pinza nunca llega a su orden: solo cuenta si no abre.
-        pinza = max(self._orden[PINZA], self._observacion[PINZA])
-        retraso, cual = _diferencia(self._observacion, self._orden | {PINZA: pinza})
+        return _diferencia(postura, orden | {PINZA: max(orden[PINZA], postura[PINZA])})
+
+    def _exigir_brazo_en_su_sitio(self):
+        retraso, cual = self._retraso(self._postura, self._orden)
         if retraso > RETRASO_MAXIMO:
-            raise _FalloBrazo(
+            raise FalloBrazo(
                 f"El brazo no llega a donde tiene que ir ({cual}). "
                 "Mira si ha chocado con algo."
             )
 
+    def _exigir_lectura(self, ahora):
+        if self._postura is None or ahora - self._instante_postura > CADUCIDAD_DATOS:
+            raise FalloBrazo("No sé dónde está el brazo: sus lecturas no son fiables.")
+
+    def _ha_llegado(self, ahora):
+        """El brazo está quieto en la última orden, visto en varias imágenes seguidas."""
+        if self._agotado is None:
+            self._agotado = ahora
+            self._ventana.clear()
+        if len(self._ventana) == IMAGENES_QUIETAS and self._anotar_pinza():
+            retrasos = [self._retraso(*vista)[0] for vista in self._ventana]
+            if max(retrasos) <= RETRASO_LLEGADA:
+                return True
+        if ahora - self._agotado > ESPERA_LLEGADA:
+            raise FalloBrazo(
+                "El brazo no ha llegado al final del movimiento. Mira si algo lo frena."
+            )
+        return False
+
     def _siguiente_orden(self, ahora):
+        self._exigir_lectura(ahora)
         self._exigir_brazo_en_su_sitio()
         if self._mando == SOSTENIDO:
             return self._orden
         if ahora > self._limite_piloto:
-            raise _FalloBrazo("El movimiento del brazo dura demasiado.")
-        if ahora - self._ultima_lectura[IMAGEN] > SIN_IMAGEN_MAXIMO:
+            raise FalloBrazo("El movimiento del brazo dura demasiado.")
+        if ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
             return self._orden
         orden = next(self._piloto, None)
         if orden is None:
-            self._mando = SOSTENIDO
-            self._movimiento = LecturaBrazo("hecho")
+            if self._ha_llegado(ahora):
+                self._piloto = None
             return self._orden
         orden = dict(orden)
         _exigir_orden_segura(orden, self._orden)
@@ -554,18 +666,43 @@ class MotorGrabacion:
 
     def _fallar_brazo(self, error):
         motivo = str(error)
-        if not isinstance(error, _FalloBrazo):
+        if not isinstance(error, FalloBrazo):
             motivo = f"El movimiento del brazo ha fallado. {error}"
         self._movimiento = LecturaBrazo("fallo", motivo)
         self._mensaje = f"{motivo} Pulsa P para seguir."
         self._vence = 0.0
         self._pausa_pendiente = True
 
-    def _postura_quieta(self):
-        """Donde está el brazo, para que no empuje; la pinza sigue como se le ordenó."""
-        postura = {clave: self._observacion[clave] for clave in self._orden}
-        postura[PINZA] = self._orden[PINZA]
-        return postura if all(map(math.isfinite, postura.values())) else self._orden
+    def _pinza_retenida(self):
+        """Aprieta como antes de moverse si aún no se ha abierto; nunca abre más."""
+        if self._postura is None:
+            return min(self._orden[PINZA], self._agarre[1])
+        vista = self._postura[PINZA]
+        if vista <= self._agarre[0] + HOLGURA_PINZA:
+            return min(self._orden[PINZA], self._agarre[1], vista)
+        return min(self._orden[PINZA], vista)
+
+    def _retencion(self, ahora):
+        """La orden que deja el brazo donde está."""
+        pinza = {PINZA: self._pinza_retenida()}
+        reciente = ahora - self._instante_postura <= SIN_IMAGEN_MAXIMO
+        if self._postura is None or not reciente:
+            return self._orden | pinza
+        sin_pinza = self._orden | {PINZA: self._postura[PINZA]}
+        ha_chocado = _diferencia(self._postura, sin_pinza)[0] > RETRASO_MAXIMO
+        if self._mando == SOSTENIDO and not ha_chocado:
+            return self._orden | pinza
+        # En un choque, compensar el peso sería seguir empujando.
+        return (self._postura if ha_chocado else _sin_peso(self._postura)) | pinza
+
+    def _retener_brazo(self, ahora):
+        """Última orden al dejar el brazo; solo desde el hilo del motor.
+
+        Si el enlace está caído, el brazo se queda en su última orden, a un paso de aquí.
+        """
+        if self._mando != LEADER:
+            with suppress(Exception):
+                self._cliente.send_action(self._retencion(ahora) | BASE_QUIETA)
 
     def _llevar_brazo(self, ahora):
         orden = None
@@ -574,7 +711,10 @@ class MotorGrabacion:
                 orden = self._siguiente_orden(ahora)
             except Exception as error:  # noqa: BLE001
                 self._fallar_brazo(error)
-        self._mandar(orden or self._postura_quieta(), ahora)
+        enviada = self._mandar(orden or self._retencion(ahora), ahora)
+        if enviada and self._mando == AUTONOMO and self._piloto is None:
+            self._mando = SOSTENIDO
+            self._movimiento = LecturaBrazo("hecho")
 
     def _seguir_leader(self, brazo, ahora):
         if self._primer_envio and self._distancia > DIFERENCIA_LIMITE:
@@ -585,9 +725,17 @@ class MotorGrabacion:
             self._mensaje = self._aviso_distancia()
             return
         self._primer_envio = False
-        self._mandar(brazo, ahora)
-        if self._oyente and self._orden is brazo:
-            self._oyente(self._observacion, brazo)
+        if self._pausa_pendiente and self._orden is not None:
+            self._mandar(self._orden, ahora)
+            return
+        if self._alcanzando:
+            self._alcanzando = _cambio(brazo, self._orden) > VELOCIDAD_BRAZO
+            brazo = _acercar(self._orden, brazo)
+        enviada = self._mandar(brazo, ahora)
+        if ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
+            self._oyente = None
+        if enviada and self._oyente and self._postura_nueva:
+            self._oyente(self._postura, brazo)
 
     def _mandar(self, brazo, ahora):
         base = (
@@ -597,7 +745,12 @@ class MotorGrabacion:
             enviada = self._cliente.send_action(brazo | base)
         except zmq.Again:
             self._iniciar_corte(ENVIO, ahora, time.monotonic())
-            return
+            return False
+        if (
+            self._pinza_quieta
+            and abs(brazo[PINZA] - self._pinza_quieta[1]) > VAIVEN_PINZA
+        ):
+            self._pinza_quieta = None
         self._orden = brazo
         if self._pausa_pendiente:
             self._pausa_pendiente = False
@@ -606,6 +759,7 @@ class MotorGrabacion:
         if self._fase == "grabando":
             self._escritura.agregar(self._observacion, enviada)
             self._medida.registrar(self._observacion)
+        return True
 
     def _control(self):
         siguiente = time.monotonic()
@@ -616,6 +770,9 @@ class MotorGrabacion:
                 self._parar.wait(siguiente - time.monotonic())
         except Exception as error:  # noqa: BLE001
             self._error(error)
+        with self._cerrojo:
+            self._retener_brazo(time.monotonic())
+            self._mando = LEADER
 
     def _iniciar_control(self):
         self._config = replace(
@@ -685,17 +842,24 @@ class MotorGrabacion:
             return self._imagenes.get(camara)
 
     def activar_seguimiento(self) -> None:
+        """Desde sostenido, si falta el leader, queda en pausa para poder reconectarlo."""
         with self._cerrojo:
             self._exigir("listo" if self._mando == SOSTENIDO else "pausado")
             if self._reconexion:
                 raise OrdenNoPermitida("Reconexión en curso.")
-            edad = time.monotonic() - min(self._ultima_lectura.values())
+            ahora = time.monotonic()
+            sin_leader = ahora - self._ultima_lectura[LEADER] > CADUCIDAD_DATOS
+            if self._mando == SOSTENIDO and sin_leader:
+                self.pausar_seguimiento()
+                return
+            edad = ahora - min(self._instante_postura, *self._ultima_lectura.values())
             if not self._articulacion or self._cortes or edad > CADUCIDAD_DATOS:
                 raise OrdenNoPermitida("Faltan datos recientes del robot o del leader.")
             if self._distancia > DIFERENCIA_LIMITE:
                 raise OrdenNoPermitida(self._aviso_distancia())
             self._seguimiento_interrumpido = False
             self._motivo_descarte = ""
+            self._alcanzando = self._mando == SOSTENIDO
             self._mando = LEADER
             self._movimiento = LecturaBrazo()
             self._primer_envio = True
@@ -724,25 +888,30 @@ class MotorGrabacion:
                     "quieto", "Movimiento parado. Pulsa P para seguir."
                 )
 
-    def conducir(self, planificar: Callable[[dict], Iterable[dict]]) -> None:
+    def conducir(self, planificar: Callable[[dict, Callable], Iterable[dict]]) -> None:
         """El brazo deja al leader y sigue, una por ciclo, las posturas de `planificar`.
 
-        `planificar` recibe la última orden enviada. Al agotarse las posturas, el brazo
-        queda sostenido en la última. Corre dentro del ciclo del motor: no puede esperar.
+        `planificar(orden, ver)` recibe la última orden enviada y cómo ver la postura real,
+        un dict nuevo por imagen. Cuando el brazo llega a la última postura, queda
+        sostenido en ella. Corre dentro del ciclo del motor: no puede esperar.
         """
         with self._cerrojo:
             self._exigir("listo")
             if self._mando == AUTONOMO:
                 raise OrdenNoPermitida("El brazo ya se está moviendo.")
-            if self._primer_envio:
+            if self._primer_envio or self._postura is None:
                 raise OrdenNoPermitida("El brazo se está activando. Repítelo.")
+            if time.monotonic() - self._instante_postura > SIN_IMAGEN_MAXIMO:
+                raise OrdenNoPermitida("Faltan datos recientes del brazo.")
             try:
                 self._exigir_brazo_en_su_sitio()
-            except _FalloBrazo as error:
+            except FalloBrazo as error:
                 raise OrdenNoPermitida(
                     "El brazo aún se está moviendo. Espera a que se quede quieto."
                 ) from error
-            self._piloto = iter(planificar(dict(self._orden)))
+            self._piloto = iter(planificar(dict(self._orden), lambda: self._postura))
+            self._agotado = None
+            self._agarre = self._postura[PINZA], self._orden[PINZA]
             self._limite_piloto = time.monotonic() + DURACION_AUTONOMA_MAXIMA
             self._vence = 0.0
             self._mando = AUTONOMO
@@ -757,31 +926,41 @@ class MotorGrabacion:
 
     def lectura_brazo(self) -> LecturaBrazo:
         with self._cerrojo:
+            reciente = time.monotonic() - self._instante_postura <= CADUCIDAD_DATOS
+            estable = self._pinza_quieta if reciente else None
+            pinza, ordenada = estable or (None, None)
             return replace(
                 self._movimiento,
                 mando=self._mando,
                 escuchando=self._oyente is not None,
-                pinza=self._observacion and self._observacion[PINZA],
-                pinza_ordenada=self._orden and self._orden[PINZA],
+                pinza=pinza,
+                pinza_ordenada=ordenada,
             )
 
     def escuchar_brazo(self, oyente: Callable[[dict, dict], None]) -> None:
-        """`oyente(observacion, orden)` recibe cada ciclo del leader, hasta que haya una pausa."""
+        """`oyente(postura, orden)` recibe cada imagen nueva, hasta que haya una pausa."""
         with self._cerrojo:
             if self._fase == "pausado" or self._mando != LEADER:
                 raise OrdenNoPermitida("Pulsa P para mover el brazo con el leader.")
             self._exigir("listo")
             self._oyente = oyente
 
-    def dejar_de_escuchar(self) -> None:
+    def dejar_de_escuchar(self) -> bool:
+        """False si una pausa o un corte ya lo había quitado."""
         with self._cerrojo:
+            escuchando = self._oyente is not None
             self._oyente = None
+            return escuchando
 
     def empezar_episodio(self, ficha: FichaEpisodio) -> None:
         with self._cerrojo:
             self._exigir("listo")
             if self._mando != LEADER:
                 raise OrdenNoPermitida("Pulsa P para grabar con el leader.")
+            if self._oyente:
+                raise OrdenNoPermitida("Guarda o descarta antes el gesto que enseñas.")
+            if self._alcanzando:
+                raise OrdenNoPermitida("Espera a que el brazo alcance al leader.")
             if (
                 ficha.tamano not in TAMANOS
                 or ficha.color not in PIEZAS_REALES[ficha.tamano]

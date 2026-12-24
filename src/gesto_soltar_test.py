@@ -15,7 +15,13 @@ from gesto_soltar import (
     escribir_gesto,
     leer_gesto,
 )
-from grabacion_motor import CAMBIO_MAXIMO, DURACION_AUTONOMA_MAXIMA, PINZA
+from grabacion_motor import (
+    CAMBIO_MAXIMO,
+    DURACION_AUTONOMA_MAXIMA,
+    PINZA,
+    VELOCIDAD_BRAZO,
+    FalloBrazo,
+)
 
 # --- Constantes ---
 
@@ -23,6 +29,10 @@ CERRADO_CON_PIEZA = 1.2
 APERTURA = 35.0
 PLEGADO = (1.5, -102.5, 95.5, 72.0, 0.0, 1.0)
 SOBRE_LA_CAJA = (5.0, 10.0, 20.0, 60.0, 3.0, 1.0)
+ABIERTO = (*SOBRE_LA_CAJA[:-1], APERTURA)
+A_MEDIAS = (*SOBRE_LA_CAJA[:-1], 12.0)
+REABIERTO = (*PLEGADO[:-1], 12.0)
+VUELTAS = [(giro, *SOBRE_LA_CAJA[1:]) for giro in (60.0, -60.0) * 4]
 
 # --- Internas ---
 
@@ -61,31 +71,52 @@ def _filas(posturas):
     )
 
 
+def _cambiar_uno(datos, valor):
+    (_, *resto), *puntos = datos["puntos"]
+    return [[valor, *resto], *puntos]
+
+
+def _repetir(gesto, partida):
+    """Las órdenes del gesto, con un brazo que llega a todas."""
+    ordenes = []
+    ordenes.extend(gesto.trayectoria(partida, lambda: dict(ordenes[-1])))
+    return ordenes
+
+
+def _ensenar(puntos):
+    ensenanza = gesto_soltar.Ensenanza()
+    for punto in puntos:
+        postura = dict(zip(ARTICULACIONES, punto))
+        ensenanza.anotar(postura, postura)
+    return ensenanza.terminar()
+
+
 # --- Pruebas ---
 
 
 def test_ningun_ciclo_pasa_de_la_velocidad():
     partida = _partida(giro=-12.0, pinza=CERRADO_CON_PIEZA)
-    camino = _filas([partida, *crear_gesto(_ensenanza()).trayectoria(partida)])
+    camino = _filas([partida, *_repetir(crear_gesto(_ensenanza()), partida)])
     pasos = np.abs(np.diff(camino, axis=0))
-    assert pasos.max() <= gesto_soltar.VELOCIDAD + 1e-9
-    assert gesto_soltar.VELOCIDAD < CAMBIO_MAXIMO
+    assert pasos.max() <= VELOCIDAD_BRAZO + 1e-9
+    assert VELOCIDAD_BRAZO < CAMBIO_MAXIMO
 
 
-def test_acaba_quieto_exactamente_en_la_natural():
-    camino = _filas(crear_gesto(_ensenanza()).trayectoria(_partida()))
-    assert (camino[-gesto_soltar.CICLOS_DE_REPOSO :] == NATURAL).all()
+def test_acaba_exactamente_en_la_natural():
+    assert (
+        _filas(_repetir(crear_gesto(_ensenanza()), _partida()))[-1] == NATURAL
+    ).all()
 
 
 def test_empieza_plegando_antes_de_extender():
-    camino = _filas(crear_gesto(_ensenanza()).trayectoria(_partida(giro=15.0)))
+    camino = _filas(_repetir(crear_gesto(_ensenanza()), _partida(giro=15.0)))
     plegado = np.abs(camino[:, 0] - NATURAL[0]).argmin()
     assert np.abs(camino[: plegado + 1, 1] - NATURAL[1]).max() < 1
 
 
 def test_la_pinza_no_cambia_hasta_soltar_y_vuelve_cerrada():
     gesto = crear_gesto(_ensenanza())
-    camino = _filas(gesto.trayectoria(_partida(pinza=CERRADO_CON_PIEZA)))
+    camino = _filas(_repetir(gesto, _partida(pinza=CERRADO_CON_PIEZA)))
     movida = np.flatnonzero(camino[:, -1] != CERRADO_CON_PIEZA)[0]
     caja = np.array(SOBRE_LA_CAJA) - gesto_soltar.CAIDA
     assert np.abs(camino[movida, :-1] - caja[:-1]).max() < 1
@@ -95,14 +126,14 @@ def test_la_pinza_no_cambia_hasta_soltar_y_vuelve_cerrada():
 
 def test_las_esperas_al_ensenar_no_se_repiten():
     con_esperas = np.repeat(_ensenanza(), 5, axis=0)
-    corto, largo = crear_gesto(_ensenanza()), crear_gesto(con_esperas)
+    corto, largo = map(_ensenar, (_ensenanza(), con_esperas))
     assert largo.segundos == pytest.approx(corto.segundos, abs=0.1)
     assert corto.segundos < DURACION_AUTONOMA_MAXIMA / 2
 
 
 def test_lejos_de_la_natural_no_empieza():
     with pytest.raises(ValueError, match="lejos de la postura natural"):
-        crear_gesto(_ensenanza()).trayectoria(_partida(hombro=-70.0))
+        _repetir(crear_gesto(_ensenanza()), _partida(hombro=-70.0))
 
 
 @pytest.mark.parametrize(
@@ -118,7 +149,18 @@ def test_lejos_de_la_natural_no_empieza():
         (_recorrer(PLEGADO, SOBRE_LA_CAJA, PLEGADO), "No has abierto"),
         (_ensenanza(_con(PLEGADO, hombro=-75)), "casi plegado"),
         (_ensenanza(_con(SOBRE_LA_CAJA, giro=115)), "tope .giro del hombro"),
-        (np.vstack([_ensenanza()] * 4), "muy largo"),
+        (np.vstack([_ensenanza()] * 4), "más de una vez"),
+        (_recorrer(PLEGADO, *VUELTAS, ABIERTO, SOBRE_LA_CAJA, PLEGADO), "muy largo"),
+        (_recorrer(PLEGADO, *VUELTAS * 3, ABIERTO, PLEGADO), "muy largo"),
+        ([PLEGADO, SOBRE_LA_CAJA, ABIERTO, PLEGADO], "perdido parte"),
+        (
+            _recorrer(PLEGADO, ABIERTO, SOBRE_LA_CAJA, PLEGADO, REABIERTO, PLEGADO),
+            "más de una vez",
+        ),
+        (
+            _recorrer(PLEGADO, SOBRE_LA_CAJA, A_MEDIAS, REABIERTO, ABIERTO, PLEGADO),
+            "casi plegado",
+        ),
         ([*_ensenanza()[:50], [np.nan] * 6, PLEGADO], "tope"),
     ],
 )
@@ -127,10 +169,38 @@ def test_un_gesto_que_no_vale_dice_que_repetir(puntos, motivo):
         crear_gesto(puntos)
 
 
+def test_el_rebote_del_gatillo_no_se_repite_al_retirar():
+    puntos = _recorrer(PLEGADO, SOBRE_LA_CAJA, ABIERTO, A_MEDIAS, ABIERTO, PLEGADO)
+    pinza = _filas(_repetir(crear_gesto(puntos), _partida()))[:, -1]
+    assert (np.diff(pinza[pinza.argmax() :]) <= 0).all()
+
+
 def test_abrir_mientras_se_pliega_no_vale():
     plegandose = _con(PLEGADO, hombro=-80, pinza=16)
     with pytest.raises(ValueError, match="casi plegado"):
         crear_gesto(_recorrer(PLEGADO, SOBRE_LA_CAJA, plegandose, PLEGADO))
+
+
+def test_si_la_pinza_no_se_abre_no_se_retira():
+    gesto = crear_gesto(
+        _recorrer(PLEGADO, SOBRE_LA_CAJA, _con(ABIERTO, pinza=15), PLEGADO)
+    )
+    ordenes = []
+
+    def _frenada():
+        return ordenes[-1] | {PINZA: 5.2}
+
+    with pytest.raises(FalloBrazo, match="no se ha abierto"):
+        ordenes.extend(gesto.trayectoria(_partida(), _frenada))
+    caja = np.array(SOBRE_LA_CAJA) - gesto_soltar.CAIDA
+    assert np.abs(_filas(ordenes)[-1, :-1] - caja[:-1]).max() < 1
+
+
+def test_una_sola_imagen_no_basta_para_dar_la_pinza_por_abierta():
+    gesto = crear_gesto(_ensenanza())
+    repetida = _partida(pinza=APERTURA)
+    with pytest.raises(FalloBrazo, match="no se ha abierto"):
+        list(gesto.trayectoria(_partida(), lambda: repetida))
 
 
 def test_guarda_donde_ha_estado_el_brazo_y_no_lo_que_pedia_el_leader():
@@ -139,7 +209,7 @@ def test_guarda_donde_ha_estado_el_brazo_y_no_lo_que_pedia_el_leader():
         postura = dict(zip(ARTICULACIONES, punto))
         leader = {clave: valor + 30 for clave, valor in postura.items()}
         ensenanza.anotar(postura, leader | {PINZA: postura[PINZA]})
-    camino = _filas(ensenanza.terminar().trayectoria(_partida()))
+    camino = _filas(_repetir(ensenanza.terminar(), _partida()))
     assert camino[:, 1].max() == pytest.approx(SOBRE_LA_CAJA[1] - 1, abs=1)
 
 
@@ -161,7 +231,7 @@ def test_ida_y_vuelta_al_archivo(tmp_path):
     gesto = crear_gesto(_ensenanza())
     escribir_gesto(gesto, ruta)
     leido = leer_gesto(ruta)
-    assert leido.suelta == gesto.suelta
+    assert (leido.suelta, leido.abierta) == (gesto.suelta, gesto.abierta)
     assert np.abs(leido.puntos - gesto.puntos).max() <= 0.005 + 1e-9
     assert [archivo.name for archivo in ruta.parent.iterdir()] == ["soltar.json"]
 
@@ -198,6 +268,10 @@ def test_si_falla_la_escritura_queda_el_gesto_anterior(tmp_path, monkeypatch):
             datos | {"puntos": [*datos["puntos"][:50], [None] * 6, *datos["puntos"]]}
         ),
         lambda datos: json.dumps({"version": 1}),
+        lambda datos: json.dumps(datos | {"version": True}),
+        lambda datos: json.dumps(datos | {"puntos": _cambiar_uno(datos, "1.5")}),
+        lambda datos: json.dumps(datos | {"puntos": _cambiar_uno(datos, 10**350)}),
+        lambda datos: json.dumps(datos) + " " * gesto_soltar.BYTES_MAXIMOS,
     ],
 )
 def test_un_archivo_danado_se_dice_y_no_se_usa(tmp_path, cambiar):
