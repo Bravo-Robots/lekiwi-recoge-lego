@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -43,6 +44,8 @@ INTERVALO_HILO_SEGUNDOS = 0.05
 CADUCIDAD_BASE_SEGUNDOS = 0.2
 DURACION_MINIMA_SEGUNDOS = 1.0
 DURACION_GUARDADO_SEGUNDOS = 0.35
+DURACION_GESTO_SEGUNDOS = 15.0
+SIN_GESTO = "Todavía no sé soltar la pieza. Enséñame el gesto con el leader."
 
 FASES_INICIALES = ("pausado", "listo", "grabando", "revision", "error")
 CONTEO_DEMO_INICIAL = {
@@ -190,6 +193,7 @@ class MotorGrabacionFalso:
         self._ultimo_episodio = self._ultimo_episodio_inicial(fase_inicial)
         self._velocidad_base = (0.0, 0.0, 0.0)
         self._marca_base = 0.0
+        self._brazo = "leader"
         self._contador_fotogramas = 0
         self._fotogramas: dict[str, bytes | None] = {"front": None, "wrist": None}
         self._iniciado = False
@@ -260,6 +264,7 @@ class MotorGrabacionFalso:
         with self._bloqueo:
             return {
                 "fase": self._fase,
+                "brazo": self._brazo,
                 "ficha_activa": asdict(self._ficha_actual)
                 if self._fase in ("grabando", "revision", "guardando")
                 else None,
@@ -290,8 +295,9 @@ class MotorGrabacionFalso:
 
     def activar_seguimiento(self) -> None:
         with self._bloqueo:
-            if self._fase != "pausado":
+            if self._fase != "pausado" and self._brazo != "sostenido":
                 raise OrdenNoPermitida("Solo se puede activar seguimiento desde pausa.")
+            self._brazo = "leader"
             self._fase = "listo"
             self._mensaje = ""
 
@@ -306,8 +312,22 @@ class MotorGrabacionFalso:
             self._velocidad_base = (0.0, 0.0, 0.0)
             self._mensaje = "Seguimiento en pausa."
 
+    def empezar_gesto(self) -> None:
+        with self._bloqueo:
+            if self._fase != "listo":
+                raise OrdenNoPermitida("El brazo solo se mueve en estado listo.")
+            self._brazo = "autonomo"
+            self._velocidad_base = (0.0, 0.0, 0.0)
+
+    def acabar_gesto(self, completo: bool) -> None:
+        with self._bloqueo:
+            self._brazo = "sostenido" if completo else "leader"
+            self._fase = "listo" if completo else "pausado"
+
     def empezar_episodio(self, ficha: Any) -> None:
         with self._bloqueo:
+            if self._brazo != "leader":
+                raise OrdenNoPermitida("Pulsa P para recuperar el leader y grabar.")
             if self._fase != "listo":
                 raise OrdenNoPermitida(
                     "Solo se puede empezar una demo en estado listo."
@@ -376,8 +396,97 @@ class MotorGrabacionFalso:
         with self._bloqueo:
             if self._fase != "listo":
                 raise OrdenNoPermitida("La base solo se puede mover en estado listo.")
+            if self._brazo == "autonomo" and any((avance, lateral, giro)):
+                raise OrdenNoPermitida("La base espera a que acabe el brazo.")
             self._velocidad_base = (avance, lateral, giro)
             self._marca_base = time.monotonic()
+
+
+class BrazoFalso:
+    """La interfaz de `Brazo` sin robot: el gesto solo existe en memoria."""
+
+    def __init__(self, motor: MotorGrabacionFalso) -> None:
+        self._motor = motor
+        self._aprendido = False
+        self._ensenando = False
+        self._fase = "quieto"
+        self._inicio = 0.0
+        self._mensaje = SIN_GESTO
+
+    def _segundos(self) -> float:
+        en_curso = self._ensenando or self._fase == "moviendo"
+        return time.monotonic() - self._inicio if en_curso else 0.0
+
+    def _acabar_a_tiempo(self) -> None:
+        if self._fase == "moviendo" and self._segundos() >= DURACION_GESTO_SEGUNDOS:
+            self._fase = "hecho"
+            self._mensaje = "El brazo espera plegado. Pulsa P para volver al leader."
+            self._motor.acabar_gesto(completo=True)
+
+    def _exigir_ensenanza(self) -> None:
+        if not self._ensenando:
+            raise OrdenNoPermitida("Ahora no se está enseñando ningún gesto.")
+
+    def disponible(self) -> str:
+        return "En la demo no hay agarre."
+
+    def coger(self, etiqueta: str) -> None:
+        raise OrdenNoPermitida(self.disponible())
+
+    def soltar(self) -> None:
+        if self._ensenando:
+            raise OrdenNoPermitida("Guarda o descarta antes el gesto que enseñas.")
+        if not self._aprendido:
+            raise OrdenNoPermitida(SIN_GESTO)
+        self._motor.empezar_gesto()
+        self._fase = "moviendo"
+        self._inicio = time.monotonic()
+        self._mensaje = "Soltando la pieza."
+
+    def cancelar(self) -> None:
+        if self._fase == "moviendo":
+            self._fase = "quieto"
+            self._mensaje = "Movimiento parado."
+            self._motor.acabar_gesto(completo=False)
+
+    def estado(self) -> SimpleNamespace:
+        self._acabar_a_tiempo()
+        return SimpleNamespace(fase=self._fase, motivo=self._mensaje, lleva_pieza=False)
+
+    def ensenar(self) -> None:
+        estado = self._motor.estado()
+        if estado["fase"] != "listo" or estado["brazo"] != "leader":
+            raise OrdenNoPermitida("Para enseñar, pulsa P y mueve el leader.")
+        self._ensenando = True
+        self._inicio = time.monotonic()
+        self._mensaje = "Haz el gesto con el leader y pulsa Guardar."
+
+    def guardar(self) -> None:
+        self._exigir_ensenanza()
+        segundos = self._segundos()
+        self._ensenando = False
+        if segundos < DURACION_MINIMA_SEGUNDOS:
+            self._mensaje = "El gesto es demasiado corto. Enséñamelo otra vez entero."
+            raise ValueError(self._mensaje)
+        self._aprendido = True
+        self._mensaje = "Gesto guardado."
+
+    def descartar(self) -> None:
+        self._exigir_ensenanza()
+        self._ensenando = False
+        self._mensaje = "" if self._aprendido else SIN_GESTO
+
+    def panel(self) -> dict[str, Any]:
+        self._acabar_a_tiempo()
+        return {
+            "aprendido": self._aprendido,
+            "ensenando": self._ensenando,
+            "moviendo": self._fase == "moviendo",
+            "segundos": self._segundos()
+            if self._ensenando
+            else DURACION_GESTO_SEGUNDOS * self._aprendido,
+            "mensaje": self._mensaje,
+        }
 
 
 def _parsear_argumentos(argumentos: list[str] | None) -> argparse.Namespace:
@@ -408,6 +517,7 @@ def main(argumentos: list[str] | None = None) -> int:
         puerto=opciones.puerto,
         abrir_navegador=not opciones.sin_navegador,
         gestionar_motor=True,
+        crear_brazo=BrazoFalso,
     )
     try:
         with TemporaryDirectory(prefix="yolo-demo-") as carpeta:

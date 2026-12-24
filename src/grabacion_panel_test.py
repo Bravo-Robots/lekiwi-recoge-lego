@@ -13,6 +13,7 @@ from malla_test import _malla_real
 # --- Constantes ---
 
 RUTA_PANEL_HTML = Path(__file__).resolve().with_name("grabacion_panel.html")
+RUTA_BRAZO_JS = RUTA_PANEL_HTML.with_name("brazo_panel.js")
 TIMEOUT_NODE_SEGUNDOS = 10
 
 PREAMBULO_DOM_JS = """
@@ -91,7 +92,9 @@ for (const id of [
   "yolo-aviso", "yolo-contenedor-luz", "yolo-contenedor-uso",
   "yolo-boton-grabar", "yolo-cronometro", "yolo-imagenes", "yolo-error-accion",
   "yolo-recuento", "yolo-lista-videos",
-  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "estado-viaje", "error-viaje",
+  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "progreso-recogida", "estado-viaje", "error-viaje",
+  "bloque-soltar", "pasos-gesto", "estado-gesto", "segundos-gesto", "mensaje-brazo",
+  "boton-probar-gesto", "boton-ensenar-gesto", "boton-guardar-gesto", "boton-descartar-gesto",
 ]) {
   crearElemento(id);
 }
@@ -183,6 +186,7 @@ function enviarSesion(cambios, yolo) {
   const paquete = {
     tipo: "sesion",
     cliente_id: "c1",
+    version_base: 7,
     estado: { ...estadoBase, ...cambios },
   };
   if (arguments.length >= 2) {
@@ -194,6 +198,7 @@ function enviarSesion(cambios, yolo) {
 function enviarEstado(cambios, yolo) {
   const paquete = {
     tipo: "estado",
+    version_base: 7,
     estado: { ...estadoBase, ...cambios },
   };
   if (arguments.length >= 2) {
@@ -893,7 +898,7 @@ function comprobarCampoCasilla() {
   ir.listeners.click();
   assert.ok(ir.disabled && !parar.disabled);
   assert.strictEqual(peticiones[0].ruta, "/api/base/ir");
-  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { casilla: "G11" });
+  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { casilla: "G11", version_base: 7 });
   assert.strictEqual(peticiones[0].opciones.headers["X-Cliente-Id"], "c1");
   resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
   await vaciarMicrotareas();
@@ -952,7 +957,7 @@ ESCENARIO_GIRAR_JS = """
   ejecutarPlan([{ accion: "volver" }]);
   assert.strictEqual(peticiones.length, 1);
   assert.strictEqual(peticiones[0].ruta, "/api/base/plan");
-  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { pasos: [{ accion: "girar", grados: -90 }] });
+  assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { pasos: [{ accion: "girar", grados: -90 }], version_base: 7 });
   pulsarTecla("Escape");
   assert.strictEqual(peticiones[1].ruta, "/api/base/parar");
   resolversFetch.shift().resolve({ ok: false, json: async () => ({ error: "Demasiado cerca de la caja." }) });
@@ -981,7 +986,7 @@ assert.ok(!deposito.disabled && elementos.botonIr.disabled);
 deposito.listeners.click();
 assert.ok(deposito.disabled && elementos.botonIr.disabled);
 assert.strictEqual(peticiones[0].ruta, "/api/base/ir");
-assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { casilla: "Depósito" });
+assert.strictEqual(JSON.parse(peticiones[0].opciones.body).casilla, "Depósito");
 const navegacion = { activo: true, destino: "Depósito", distancia_cm: 2, mensaje: "girando" };
 wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado: estadoBase, navegacion }) });
 assert.ok(elementos.estadoViaje.textContent.includes("Depósito · girando"));
@@ -1050,6 +1055,45 @@ ESCENARIO_FALLO_PARADA_JS = """
   assert.match(elementos.errorViaje.textContent, /conexión/i);
   wsControl.onclose({ code: 1000 });
   assert.match(elementos.textoDesconexion.textContent, /parada/i);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_PARADA_SIN_RESPUESTA_JS = """
+let latidoVivo = true;
+global.clearInterval = () => { latidoVivo = false; };
+const esperar = async () => {
+  const espera = Math.max(...Array.from(temporizadores.values(), ({ ms }) => ms));
+  dispararTemporizadores();
+  await vaciarMicrotareas();
+  return espera;
+};
+
+(async () => {
+  enviarSesion({ fase: "listo" });
+  latidoVivo = true;
+  cambiarPestana("ordenes");
+  pulsarTecla("Escape");
+  await esperar();
+  resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
+  await vaciarMicrotareas();
+  await esperar();
+  assert.strictEqual(wsControl.readyState, WebSocket.OPEN);
+  assert.ok(latidoVivo && aplicacion.conectado);
+
+  pulsarTecla("Escape");
+  const plazo = await esperar() + await esperar();
+  assert.strictEqual(plazo, 1000);
+  assert.strictEqual(wsControl.readyState, 3);
+  assert.ok(!latidoVivo && !aplicacion.conectado);
+  assert.match(elementos.errorViaje.textContent, /parada del robot/);
+  wsControl.onclose({ code: 1000 });
+  conectarControl();
+  const nuevo = aplicacion.conexionControl;
+  nuevo.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c2", estado: estadoBase }) });
+  resolversFetch.shift().resolve({ ok: false, json: async () => ({}) });
+  await vaciarMicrotareas();
+  assert.strictEqual(nuevo.readyState, WebSocket.OPEN);
   console.log("JS_OK");
 })();
 """
@@ -1209,7 +1253,7 @@ async function comprobarPunto(nombre, pixel) {
   pulsarCasilla(evento);
   const enviada = peticiones.shift();
   assert.strictEqual(enviada.ruta, "/api/base/ir");
-  assert.deepStrictEqual(JSON.parse(enviada.opciones.body), { casilla: nombre, version_malla: "inicial" });
+  assert.deepStrictEqual(JSON.parse(enviada.opciones.body), { casilla: nombre, version_malla: "inicial", version_base: 7 });
   assert.strictEqual(elementos.campoCasilla.value, nombre);
   assert.strictEqual(elementos.casillaDestino.getAttribute("points"), geometria.casillas[nombre].join(" "));
   resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
@@ -1410,6 +1454,275 @@ assert.ok(elementos.capaDesconexion.classList.contains("visible"));
 console.log("JS_OK");
 """
 
+UTILES_BRAZO_JS = """
+const gestoNuevo = { aprendido: false, ensenando: false, moviendo: false, segundos: 0, mensaje: "" };
+const gestoAprendido = { ...gestoNuevo, aprendido: true };
+const gestoEnMarcha = { ...gestoAprendido, moviendo: true };
+const boton = (nombre) => elementosPorId["boton-" + nombre + "-gesto"];
+
+let reloj = 0;
+performance.now = () => reloj;
+
+function informar(brazo, { modo = "leader", fase = "listo", navegacion = { activo: false } } = {}) {
+  const estado = { ...estadoBase, fase, brazo: modo };
+  const paquete = { tipo: "estado", estado, version_base: 8, navegacion, brazo };
+  wsControl.onmessage({ data: JSON.stringify(paquete) });
+}
+
+let focosSoltados = 0;
+function clic(nombre) {
+  if (boton(nombre).disabled || boton(nombre).hidden) return;
+  const currentTarget = { blur() { focosSoltados += 1; } };
+  boton(nombre).listeners.click({ currentTarget });
+}
+
+function informarYEsperar(...estado) {
+  informar(...estado);
+  reloj += 500;
+  informar(...estado);
+}
+
+async function responder(ok, cuerpo) {
+  resolversFetch.shift().resolve({ ok, json: async () => cuerpo });
+  await vaciarMicrotareas();
+}
+
+const rutas = () => peticiones.splice(0).map((peticion) => peticion.ruta);
+
+enviarSesion({ fase: "listo" });
+cambiarPestana("ordenes");
+"""
+
+ESCENARIO_BRAZO_ESTADOS_JS = """
+const visibles = () => [
+  "pasos-gesto", "segundos-gesto", "boton-probar-gesto", "boton-ensenar-gesto",
+  "boton-guardar-gesto", "boton-descartar-gesto",
+].filter((id) => !elementosPorId[id].hidden).map((id) => id.replace(/^boton-|-gesto$/g, ""));
+const bloque = elementosPorId["bloque-soltar"];
+const estado = elementosPorId["estado-gesto"];
+
+informar(null);
+assert.strictEqual(bloque.hidden, true);
+informar(gestoNuevo);
+assert.strictEqual(bloque.hidden, false);
+assert.deepStrictEqual(visibles(), ["pasos", "ensenar"]);
+assert.ok(boton("ensenar").disabled);
+assert.strictEqual(boton("ensenar").textContent, "Enseñar");
+informar({ ...gestoNuevo, ensenando: true, segundos: 7.25 });
+assert.deepStrictEqual(visibles(), ["segundos", "guardar", "descartar"]);
+assert.strictEqual(estado.textContent, "Enseñando");
+assert.strictEqual(elementosPorId["segundos-gesto"].textContent, "7,3 s");
+assert.match(elementos.ordenesEstadoBase.textContent, /enseñando/);
+assert.ok(elementos.botonDeposito.disabled);
+informarYEsperar({ ...gestoAprendido, mensaje: "Gesto guardado." });
+assert.deepStrictEqual(visibles(), ["probar", "ensenar"]);
+assert.strictEqual(boton("ensenar").textContent, "Volver a enseñar");
+assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, "Gesto guardado.");
+assert.ok(!boton("probar").disabled && !elementos.botonDeposito.disabled);
+informar({ ...gestoEnMarcha, segundos: 17.6 }, { modo: "autonomo" });
+reloj += 8400;
+informar({ ...gestoEnMarcha, segundos: 17.6 }, { modo: "autonomo" });
+assert.strictEqual(elementosPorId["segundos-gesto"].textContent, "8 s de unos 18 s");
+assert.deepStrictEqual(visibles(), ["segundos"]);
+assert.ok(bloque.classList.contains("en-marcha"));
+assert.match(estado.textContent, /se mueve solo/);
+assert.ok(!elementos.botonPararViaje.disabled && elementos.botonDeposito.disabled);
+assert.match(elementos.ordenesEstadoBase.textContent, /^El brazo se está moviendo/);
+informar(gestoAprendido, { navegacion: { activo: true, destino: "G11" } });
+assert.ok(boton("probar").disabled && boton("ensenar").disabled);
+wsControl.onclose({ code: 1006 });
+assert.strictEqual(bloque.hidden, true);
+console.log("JS_OK");
+"""
+
+ESCENARIO_BRAZO_ORDENES_JS = """
+(async () => {
+  informarYEsperar(gestoNuevo);
+  clic("ensenar");
+  // Con el foco puesto en el botón, Espacio lo pulsaría en vez de parar.
+  assert.strictEqual(focosSoltados, 1);
+  reloj += 500;
+  informar(gestoNuevo);
+  assert.ok(boton("ensenar").disabled);
+  ordenarBrazo("/api/brazo/ensenar");
+  assert.strictEqual(peticiones[0].opciones.headers["X-Cliente-Id"], "c1");
+  assert.deepStrictEqual(rutas(), ["/api/brazo/ensenar"]);
+  await responder(false, { error: "Pulsa P antes de enseñar." });
+  assert.strictEqual(elementos.errorViaje.textContent, "Pulsa P antes de enseñar.");
+  assert.strictEqual(elementos.yoloErrorAccion.textContent, "");
+  informarYEsperar({ ...gestoNuevo, ensenando: true });
+  clic("guardar");
+  assert.ok(boton("guardar").disabled && boton("descartar").disabled);
+  await responder(false, {});
+  assert.match(elementos.errorViaje.textContent, /^Orden del brazo/);
+  const motivo = "El gesto no abre la pinza.";
+  informar({ ...gestoNuevo, ensenando: true });
+  assert.ok(boton("guardar").disabled);
+  reloj += 500;
+  informar({ ...gestoNuevo, ensenando: true });
+  clic("guardar");
+  await responder(false, { error: motivo });
+  informar({ ...gestoNuevo, mensaje: motivo });
+  assert.strictEqual(elementos.errorViaje.textContent, motivo);
+  assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, "");
+  informarYEsperar({ ...gestoAprendido, ensenando: true });
+  clic("descartar");
+  await responder(true, { aceptada: true });
+  assert.strictEqual(elementos.errorViaje.textContent, "");
+  informar(gestoAprendido);
+  clic("probar");
+  assert.ok(boton("probar").disabled && !boton("probar").hidden);
+  assert.deepStrictEqual(rutas(), ["/api/brazo/guardar", "/api/brazo/guardar", "/api/brazo/descartar"]);
+  informarYEsperar(gestoAprendido, { fase: "pausado" });
+  clic("probar");
+  assert.deepStrictEqual(rutas(), []);
+  assert.match(elementos.errorViaje.textContent, /pulsa P/);
+  informarYEsperar(gestoAprendido);
+  clic("probar");
+  assert.ok(boton("probar").disabled);
+  await responder(true, { aceptada: true });
+  assert.deepStrictEqual(rutas(), ["/api/brazo/soltar"]);
+  assert.ok(elementosPorId["bloque-soltar"].classList.contains("en-marcha"));
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_BRAZO_PARAR_EN_VUELO_JS = """
+(async () => {
+  informarYEsperar(gestoAprendido);
+  clic("probar");
+  assert.strictEqual(JSON.parse(peticiones[0].opciones.body).version_base, 8);
+  pulsarTecla("Escape");
+  await responder(true, { aceptada: true });
+  assert.deepStrictEqual(rutas(), ["/api/brazo/soltar", "/api/base/parar", "/api/base/parar"]);
+  resolversFetch.splice(0).forEach(({ resolve }) => resolve({ ok: true, json: async () => ({ aceptada: true }) }));
+  await vaciarMicrotareas();
+  informarYEsperar(gestoAprendido);
+  clic("probar");
+  resolversFetch.shift().reject(new Error("red"));
+  await vaciarMicrotareas();
+  assert.match(elementos.errorViaje.textContent, /confirmar el movimiento del brazo/);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_BRAZO_P_NO_SE_PIERDE_JS = """
+(async () => {
+  informar(gestoAprendido, { fase: "pausado" });
+  pulsarTecla("KeyP");
+  informarYEsperar(gestoAprendido);
+  clic("probar");
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/activar", "/api/brazo/soltar", "/api/base/parar"]);
+  resolversFetch.shift();
+  await responder(true, { aceptada: true });
+  rutas();
+  for (const campo of [elementos.campoCasilla, { id: "voz-orden-escrita", tagName: "INPUT", blur() {} }]) {
+    document.activeElement = campo;
+    informar(gestoEnMarcha, { modo: "autonomo" });
+    pulsarTecla("KeyP", { repeat: true });
+    assert.deepStrictEqual(rutas(), []);
+    pulsarTecla("KeyP");
+    assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+    informar(null, { modo: "autonomo" });
+    pulsarTecla("KeyP");
+    assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+    informar(gestoAprendido);
+    pulsarTecla("KeyP");
+    assert.deepStrictEqual(rutas(), []);
+  }
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_BRAZO_CORTES_JS = """
+informar(gestoEnMarcha, { modo: "autonomo" });
+for (const tecla of ["Escape", "Space", "KeyP", "KeyW"]) {
+  pulsarTecla(tecla);
+  assert.deepStrictEqual(rutas(), ["/api/base/parar"], tecla);
+  listeners["win:keyup"]({ code: tecla });
+}
+elementos.botonPararViaje.listeners.click();
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+botonesBase[0].listeners.pointerdown({ isPrimary: true, button: 0, preventDefault() {} });
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+document.activeElement = { id: "voz-orden-escrita", tagName: "INPUT", blur() {} };
+pulsarTecla("Space");
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+document.activeElement = null;
+document.hidden = true;
+listeners["doc:visibilitychange"]();
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+document.hidden = false;
+listeners["win:pagehide"]();
+assert.strictEqual(peticiones[0].opciones.keepalive, true);
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+cambiarPestana("agarre");
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+console.log("JS_OK");
+"""
+
+ESCENARIO_BRAZO_SOSTENIDO_JS = """
+(async () => {
+  informarYEsperar(gestoAprendido, { modo: "sostenido" });
+  assert.ok(elementos.botonPrincipal.disabled);
+  alternarEmpezarTerminar();
+  assert.deepStrictEqual(rutas(), []);
+  assert.match(elementos.avisoErrorAccion.textContent, /Pulsa P para recuperar el leader/);
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("El leader no manda (P lo recupera)"));
+  assert.match(elementos.faseTitulo.textContent, /El leader no manda/);
+  assert.strictEqual(elementos.textoBotonPausa.textContent, "Activar seguimiento");
+  assert.ok(elementos.avisoPostura.classList.contains("visible"));
+  assert.ok(!elementos.botonDeposito.disabled && !boton("probar").disabled);
+  document.activeElement = elementos.campoCasilla;
+  pulsarTecla("KeyP");
+  document.activeElement = null;
+  pulsarTecla("KeyP", { repeat: true });
+  assert.deepStrictEqual(rutas(), []);
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/activar"]);
+  await responder(false, { error: "Acerca elbow_flex." });
+  assert.strictEqual(elementos.errorViaje.textContent, "Acerca elbow_flex.");
+  const enEspera = { ...gestoAprendido, mensaje: "El brazo espera plegado. Pulsa P." };
+  informar(enEspera, { modo: "sostenido" });
+  assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, enEspera.mensaje);
+  informar(enEspera, { modo: "sostenido", navegacion: { activo: true, destino: "G11" } });
+  assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, "");
+  assert.ok(elementos.ordenesEstadoBase.textContent.includes("El leader no manda · "));
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/base/parar", "/api/pausar"]);
+  await responder(true, { aceptada: true });
+  await responder(true, { aceptada: true });
+  informar(gestoAprendido, { modo: "sostenido", fase: "pausado" });
+  assert.match(elementos.faseTitulo.textContent, /EN PAUSA/);
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/activar"]);
+  await responder(true, { aceptada: true });
+  informar(gestoAprendido);
+  assert.ok(!elementos.botonPrincipal.disabled);
+  assert.match(elementos.ordenesEstadoBase.textContent, /Seguimiento activo/);
+  pulsarTecla("KeyP");
+  assert.deepStrictEqual(rutas(), ["/api/pausar"]);
+  console.log("JS_OK");
+})();
+"""
+
+ESCENARIO_RECOGIDA_JS = """
+const linea = (recogida) => {
+  informar(null, { navegacion: { activo: Boolean(recogida), destino: "G9", mensaje: "recto", recogida } });
+  return elementosPorId["progreso-recogida"].textContent;
+};
+const paso = { hechas: 1, total: 3, pieza: "2x4 morada", casilla: "G9", fase: "llevando" };
+assert.strictEqual(linea(paso), "Pieza 2 de 3 · 2x4 morada en G9 · llevándola a la caja");
+assert.match(elementos.estadoViaje.textContent, /recto/);
+assert.strictEqual(linea({ ...paso, total: null, fase: "yendo" }), "Pieza 2 · 2x4 morada en G9 · yendo hacia ella");
+assert.strictEqual(linea({ ...paso, fase: "cogiendo" }), "Pieza 2 de 3 · 2x4 morada en G9 · delante de ella");
+assert.strictEqual(linea({ ...paso, hechas: 3, fase: "soltando" }), "Pieza 3 de 3 · 2x4 morada en G9 · soltándola en la caja");
+assert.strictEqual(linea({ ...paso, pieza: null, casilla: null, fase: "yendo" }), "Pieza 2 de 3 · buscándola");
+assert.strictEqual(linea(null), "");
+console.log("JS_OK");
+"""
+
 
 # --- Internas ---
 
@@ -1453,7 +1766,9 @@ def _extraer_script_panel() -> str:
 
 
 def _ejecutar_prueba_js(caso_js: str) -> subprocess.CompletedProcess[str]:
-    codigo_panel = _extraer_script_panel()
+    montaje = "\nwindow.montarBrazo = montarBrazo;\n"
+    codigo_brazo = RUTA_BRAZO_JS.read_text(encoding="utf-8") + montaje
+    codigo_panel = codigo_brazo + _extraer_script_panel()
     guion = PREAMBULO_DOM_JS.replace("__CODIGO_PANEL__", codigo_panel) + "\n" + caso_js
     return subprocess.run(
         ["node"],
@@ -1586,6 +1901,9 @@ class GrabacionPanelFichasTest(unittest.TestCase):
                 self._assert_js_ok(
                     ESCENARIO_FALLO_PARADA_JS.replace("__RESPUESTA__", respuesta)
                 )
+
+    def test_parada_sin_respuesta_cierra_el_control_al_vencer_el_plazo(self):
+        self._assert_js_ok(ESCENARIO_PARADA_SIN_RESPUESTA_JS)
 
     def test_fallo_de_parada_tardio_no_cierra_la_sesion_nueva(self):
         self._assert_js_ok(ESCENARIO_PARADA_TARDIA_JS)
@@ -1799,6 +2117,27 @@ class GrabacionPanelFichasTest(unittest.TestCase):
         console.log("JS_OK");
         """
         self._assert_js_ok(escenario)
+
+    def test_brazo_ensena_lo_que_toca_en_cada_estado(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_ESTADOS_JS)
+
+    def test_brazo_ordenes_errores_y_doble_clic(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_ORDENES_JS)
+
+    def test_parar_antes_de_que_se_acepte_el_gesto(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_PARAR_EN_VUELO_JS)
+
+    def test_p_corta_el_gesto_con_otra_accion_en_curso_o_escribiendo(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_P_NO_SE_PIERDE_JS)
+
+    def test_todo_lo_que_para_la_base_corta_el_gesto(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_CORTES_JS)
+
+    def test_brazo_sostenido_dice_que_p_recupera_el_leader(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_SOSTENIDO_JS)
+
+    def test_progreso_de_recoger(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_RECOGIDA_JS)
 
 
 # --- Entrada ---
