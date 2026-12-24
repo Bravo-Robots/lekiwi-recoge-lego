@@ -7,13 +7,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import cv2
 import zmq
 
-from conexion_lekiwi import conectar_cliente, conectar_maestro
+from conexion_lekiwi import (
+    cerrar_cliente,
+    cerrar_maestro,
+    conectar_cliente,
+    conectar_maestro,
+    ruta_estable,
+)
 from grabacion_dataset import (
     CAMARAS,
     COLORES,
@@ -23,6 +29,7 @@ from grabacion_dataset import (
     Archivo,
     Escritura,
 )
+from reconexion import CanalHost, explicar_fallo
 
 # --- Constantes ---
 
@@ -33,6 +40,15 @@ CADUCIDAD_DATOS = 0.5
 IMAGEN = "imagen del robot"
 LEADER = "leader"
 ENVIO = "envío al robot"
+CORTES_ROBOT = {IMAGEN, ENVIO}
+PLAZO_RELANZAR_S = 90
+ROBOT_TARDA = (
+    "El robot tarda en arrancar y puede coger fuerza en cualquier momento. "
+    "Espera y vuelve a pulsar Reconectar."
+)
+LEADER_CAIDO = "El leader no responde. Revisa su USB y su alimentación."
+SUJETAR = "Sujeta el brazo y aparta las manos: al reconectar, los motores cogen fuerza."
+RECONECTADO = "Reconectado. Pon el leader en la misma postura que el robot y pulsa P."
 MAXIMO_SALTOS_LEADER = 5
 DIFERENCIA_LIMITE = 30
 VELOCIDAD_LINEAL = 0.1
@@ -52,6 +68,7 @@ class ConfigGrabacion:
     puerto_leader: str = "/dev/ttyACM0"
     robot_id: str = "lekiwi_lego"
     leader_id: str = "lekiwi_leader"
+    canal: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +80,18 @@ class FichaEpisodio:
 
 class OrdenNoPermitida(Exception):
     pass
+
+
+class _FalloRobot(Exception):
+    """Su texto ya dice qué hay que revisar."""
+
+
+@dataclass
+class _Reconexion:
+    robot: bool
+    leader: bool
+    limite: float
+    relanzado: bool = False
 
 
 @dataclass
@@ -121,6 +150,10 @@ def _diferencia(observacion, brazo):
 class MotorGrabacion:
     def __init__(self, config: ConfigGrabacion) -> None:
         self._config = config
+        self._canal = CanalHost(config.canal, config.ip) if config.canal else None
+        self._reconexion = None
+        self._fallo_reconexion = ""
+        self._reconectado = False
         self._carpeta = config.carpeta_dataset.expanduser().absolute()
         self._pila = ExitStack()
         self._cerrojo = threading.RLock()
@@ -212,7 +245,11 @@ class MotorGrabacion:
             if self._cortes
             else "Pulsa P para seguir."
         )
-        self._mensaje = f"{aviso} {instruccion}" if self._fase == "pausado" else aviso
+        if self._reconectado and not self._cortes:
+            aviso, instruccion = RECONECTADO, ""
+        self._mensaje = (
+            f"{aviso} {instruccion}".rstrip() if self._fase == "pausado" else aviso
+        )
 
     def _interrumpir(self):
         self._seguimiento_interrumpido = True
@@ -240,6 +277,9 @@ class MotorGrabacion:
 
     def _iniciar_corte(self, fuente, inicio, ahora):
         self._registrar_corte(fuente, "Inicio", ahora - inicio)
+        self._reconectado = False
+        if not self._cortes:
+            self._fallo_reconexion = ""
         self._cortes[fuente] = inicio
         self._ultimo_corte = fuente
         self._interrumpir()
@@ -278,8 +318,99 @@ class MotorGrabacion:
             clave: maestro[clave.removeprefix("arm_")] for clave in self._articulaciones
         }
 
+    def _robot_reconectable(self):
+        cortado = bool(CORTES_ROBOT & self._cortes.keys())
+        caido = self._canal is None or self._canal.caido()
+        return cortado and (caido or self._cliente is None)
+
+    def _motivo_corte(self, robot):
+        if not robot:
+            return LEADER_CAIDO
+        return self._canal.causa() if self._canal else explicar_fallo("timed out")
+
+    def _estado_reconexion(self):
+        robot, leader = self._robot_reconectable(), LEADER in self._cortes
+        if self._fase != "pausado" or not (self._reconexion or robot or leader):
+            return {"disponible": False, "en_curso": False, "mensaje": ""}
+        if self._reconexion:
+            return {"disponible": False, "en_curso": True, "mensaje": "Reconectando…"}
+        motivo = self._fallo_reconexion or self._motivo_corte(robot)
+        mensaje = f"{motivo} {SUJETAR}" if robot else motivo
+        return {"disponible": True, "en_curso": False, "mensaje": mensaje}
+
+    def _reabrir_maestro(self):
+        cerrar_maestro(self._maestro)
+        with ExitStack() as intento:
+            self._maestro = conectar_maestro(self._config, intento, calibrar=False)
+            self._pila.push(intento.pop_all())
+
+    def _relanzar_robot(self):
+        # Cerrar antes: si no, el robot recibiría al volver las órdenes que quedaron en cola.
+        if self._cliente:
+            cerrar_cliente(self._cliente)
+            self._cliente = None
+        if self._canal and self._canal.caido():
+            self._canal.relanzar()
+
+    def _reabrir_cliente(self):
+        with ExitStack() as intento:
+            self._cliente = conectar_cliente(self._config, intento)
+            self._pila.push(intento.pop_all())
+
+    def _robot_listo(self):
+        if self._canal is None:
+            return True
+        if time.monotonic() > self._reconexion.limite:
+            raise _FalloRobot(ROBOT_TARDA)
+        if self._canal.relanzando():
+            return False
+        if self._canal.caido():
+            raise _FalloRobot(self._canal.causa())
+        return self._canal.escucha()
+
+    def _avanzar_reconexion(self):
+        pedida = self._reconexion
+        try:
+            if pedida.leader:
+                self._reabrir_maestro()
+                pedida.leader = False
+            if pedida.robot:
+                if not pedida.relanzado:
+                    self._relanzar_robot()
+                    pedida.relanzado = True
+                if not self._robot_listo():
+                    return
+                self._reabrir_cliente()
+        except Exception as error:  # noqa: BLE001
+            self._terminar_reconexion(error)
+            return
+        self._terminar_reconexion()
+
+    def _terminar_reconexion(self, error=None):
+        ahora = time.monotonic()
+        with self._cerrojo:
+            # Abrir una conexión detiene el bucle: lo que no estaba cortado sigue vigente.
+            for fuente in self._ultima_lectura.keys() - self._cortes.keys():
+                self._ultima_lectura[fuente] = ahora
+            self._fallo_reconexion = self._explicar(error) if error else ""
+            self._reconectado = error is None
+            self._reconexion = None
+
+    def _explicar(self, error):
+        if self._reconexion.leader:
+            print(f"Leader: {error}", file=sys.stderr, flush=True)
+            return LEADER_CAIDO
+        print(f"Robot: {error}", file=sys.stderr, flush=True)
+        if isinstance(error, _FalloRobot):
+            return str(error)
+        return explicar_fallo(f"timed out {error}")
+
     def _paso(self):
-        observacion = self._cliente.get_observation()
+        if self._reconexion:
+            self._avanzar_reconexion()
+        observacion = self._observacion
+        if self._cliente:
+            observacion = self._cliente.get_observation()
         instante = time.monotonic()
         nueva = observacion is not self._observacion and all(
             c in observacion for c in CAMARAS
@@ -339,6 +470,9 @@ class MotorGrabacion:
             self._error(error)
 
     def _iniciar_control(self):
+        self._config = replace(
+            self._config, puerto_leader=ruta_estable(self._config.puerto_leader)
+        )
         self._cliente = conectar_cliente(self._config, self._pila)
         self._archivo = Archivo(self._carpeta, self._cliente)
         for ficha in self._archivo.iniciar(self._pila):
@@ -393,6 +527,7 @@ class MotorGrabacion:
                 "conteo": deepcopy(self._conteo),
                 "ultimo_episodio": deepcopy(self._ultimo),
                 "carpeta_dataset": str(self._carpeta),
+                "reconexion": self._estado_reconexion(),
             }
 
     def fotograma(self, camara: str) -> bytes | None:
@@ -402,6 +537,8 @@ class MotorGrabacion:
     def activar_seguimiento(self) -> None:
         with self._cerrojo:
             self._exigir("pausado")
+            if self._reconexion:
+                raise OrdenNoPermitida("Reconexión en curso.")
             edad = time.monotonic() - min(self._ultima_lectura.values())
             if not self._articulacion or self._cortes or edad > CADUCIDAD_DATOS:
                 raise OrdenNoPermitida("Faltan datos recientes del robot o del leader.")
@@ -412,6 +549,17 @@ class MotorGrabacion:
             self._primer_envio = True
             self._mensaje = ""
             self._fase = "listo"
+
+    def reconectar(self) -> None:
+        """Solo a petición: al volver, los motores del robot cogen fuerza."""
+        with self._cerrojo:
+            self._exigir("pausado")
+            robot, leader = self._robot_reconectable(), LEADER in self._cortes
+            if self._reconexion or not (robot or leader):
+                raise OrdenNoPermitida("Ahora no hay nada que reconectar.")
+            self._fallo_reconexion = ""
+            limite = time.monotonic() + PLAZO_RELANZAR_S
+            self._reconexion = _Reconexion(robot, leader, limite)
 
     def pausar_seguimiento(self) -> None:
         with self._cerrojo:

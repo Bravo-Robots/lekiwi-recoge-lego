@@ -277,6 +277,11 @@ class MotorGrabacionFalso:
                 "carpeta_dataset": str(
                     Path.home() / "lekiwi-datasets" / "demo_simulada"
                 ),
+                "reconexion": {
+                    "disponible": False,
+                    "en_curso": False,
+                    "mensaje": "",
+                },
             }
 
     def fotograma(self, camara: str) -> bytes | None:
@@ -289,6 +294,9 @@ class MotorGrabacionFalso:
                 raise OrdenNoPermitida("Solo se puede activar seguimiento desde pausa.")
             self._fase = "listo"
             self._mensaje = ""
+
+    def reconectar(self) -> None:
+        raise OrdenNoPermitida("Ahora no hay nada que reconectar.")
 
     def pausar_seguimiento(self) -> None:
         with self._bloqueo:

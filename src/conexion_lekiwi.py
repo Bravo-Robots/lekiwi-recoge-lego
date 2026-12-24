@@ -2,6 +2,7 @@
 
 import contextlib
 import sys
+from pathlib import Path
 
 import zmq
 from lerobot.cameras.opencv import OpenCVCameraConfig
@@ -21,6 +22,7 @@ RUTA_CAMARA_FRONTAL = "/dev/v4l/by-path/platform-xhci-hcd.1-usb-0:1:1.0-video-in
 LINGER_ORDENES_ZMQ_MILISEGUNDOS = 200
 LINGER_OBSERVACIONES_ZMQ_MILISEGUNDOS = 0
 TIEMPO_ENVIO_ZMQ_MILISEGUNDOS = 100
+PUERTOS_POR_ID = Path("/dev/serial/by-id")
 
 
 # --- Internas ---
@@ -50,7 +52,7 @@ def _configurar_socket_zmq(
     linger_milisegundos: int,
     tiempo_envio_milisegundos: int | None = None,
 ) -> None:
-    if socket_zmq is None:
+    if socket_zmq is None or socket_zmq.closed:
         return
     socket_zmq.setsockopt(zmq.LINGER, linger_milisegundos)
     if tiempo_envio_milisegundos is not None:
@@ -81,7 +83,10 @@ def _cerrar_sockets_parciales(cliente: LeKiwiClient) -> None:
         contexto.term()
 
 
-def _cerrar_cliente(cliente: LeKiwiClient) -> None:
+# --- API pública ---
+
+
+def cerrar_cliente(cliente: LeKiwiClient) -> None:
     try:
         _configurar_sockets_cliente(cliente)
         if cliente.is_connected:
@@ -92,7 +97,7 @@ def _cerrar_cliente(cliente: LeKiwiClient) -> None:
         print(f"Aviso: error al cerrar el cliente LeKiwi ({error}).", file=sys.stderr)
 
 
-def _cerrar_maestro(maestro: SO101Leader) -> None:
+def cerrar_maestro(maestro: SO101Leader) -> None:
     if not maestro.is_connected:
         return
     try:
@@ -101,7 +106,11 @@ def _cerrar_maestro(maestro: SO101Leader) -> None:
         print(f"Aviso: error al cerrar el brazo leader ({error}).", file=sys.stderr)
 
 
-# --- API pública ---
+def ruta_estable(puerto: str) -> str:
+    """Al reenchufar, ttyACM0 puede volver como ttyACM1; la ruta por número de serie no cambia."""
+    real = Path(puerto).resolve()
+    enlaces = PUERTOS_POR_ID.glob("*") if PUERTOS_POR_ID.is_dir() else ()
+    return next((str(enlace) for enlace in enlaces if enlace.resolve() == real), puerto)
 
 
 def conectar_cliente(configuracion, pila: contextlib.ExitStack) -> LeKiwiClient:
@@ -112,7 +121,7 @@ def conectar_cliente(configuracion, pila: contextlib.ExitStack) -> LeKiwiClient:
         cameras=_construir_camaras(),
     )
     cliente = LeKiwiClient(configuracion_cliente)
-    pila.callback(_cerrar_cliente, cliente)
+    pila.callback(cerrar_cliente, cliente)
     cliente.connect()
     _configurar_sockets_cliente(cliente)
     if not cliente.is_connected:
@@ -120,15 +129,19 @@ def conectar_cliente(configuracion, pila: contextlib.ExitStack) -> LeKiwiClient:
     return cliente
 
 
-def conectar_maestro(configuracion, pila: contextlib.ExitStack) -> SO101Leader:
+def conectar_maestro(
+    configuracion, pila: contextlib.ExitStack, calibrar: bool = True
+) -> SO101Leader:
     """`configuracion` necesita `puerto_leader` y `leader_id`; el cierre queda registrado en `pila`."""
     configuracion_leader = SO101LeaderConfig(
         port=configuracion.puerto_leader,
         id=configuracion.leader_id,
     )
     maestro = SO101Leader(configuracion_leader)
-    pila.callback(_cerrar_maestro, maestro)
-    maestro.connect()
+    pila.callback(cerrar_maestro, maestro)
+    maestro.connect(calibrate=calibrar)
+    if not calibrar and not maestro.is_calibrated:
+        raise RuntimeError("El leader ha perdido la calibración: reinicia la app.")
     if not maestro.is_connected:
         raise RuntimeError("No se pudo conectar el brazo leader.")
     return maestro

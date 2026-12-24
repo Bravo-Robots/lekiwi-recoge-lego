@@ -51,7 +51,7 @@ class PruebasConexion(unittest.TestCase):
         conexion_lekiwi._configurar_sockets_cliente(cliente)
         cliente.send_action({"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0})
         inicio = time.monotonic()
-        conexion_lekiwi._cerrar_cliente(cliente)
+        conexion_lekiwi.cerrar_cliente(cliente)
         duracion = time.monotonic() - inicio
 
         self.assertLess(duracion, LIMITE_CIERRE_SIN_RED_SEGUNDOS)
@@ -62,7 +62,7 @@ class PruebasConexion(unittest.TestCase):
         )
         cliente_parcial._is_connected = False
         inicio_parcial = time.monotonic()
-        conexion_lekiwi._cerrar_cliente(cliente_parcial)
+        conexion_lekiwi.cerrar_cliente(cliente_parcial)
         duracion_parcial = time.monotonic() - inicio_parcial
 
         self.assertLess(duracion_parcial, LIMITE_CIERRE_SIN_RED_SEGUNDOS)

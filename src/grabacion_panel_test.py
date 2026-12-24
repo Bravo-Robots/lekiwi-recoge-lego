@@ -83,6 +83,7 @@ for (const id of [
   "etiqueta-propuesta", "campo-lugar", "bloque-ultima-demo", "etiqueta-total-demos",
   "barra-progreso-relleno", "cabecera-tabla", "cuerpo-tabla", "capa-desconexion",
   "titulo-desconexion", "texto-desconexion", "boton-reintentar",
+  "aviso-reconexion", "texto-reconexion", "boton-reconectar",
   "resaltes-tripode", "rotulo-tripode", "casilla-cursor", "casilla-destino", "nombre-casilla",
   "pestana-agarre", "pestana-yolo", "vista-agarre", "vista-yolo", "lienzo-tripode",
   "pestana-ordenes", "vista-ordenes", "vista-tripode", "ordenes-estado-base",
@@ -1773,6 +1774,29 @@ class GrabacionPanelFichasTest(unittest.TestCase):
           console.log("JS_OK");
         }, 0);
         dispararTemporizadores();
+        """
+        self._assert_js_ok(escenario)
+
+    def test_reconectar_avisa_en_cualquier_pestana_y_solo_al_pulsar(self) -> None:
+        escenario = """
+        const aviso = elementosPorId["aviso-reconexion"];
+        const boton = elementosPorId["boton-reconectar"];
+        enviarSesion({ fase: "pausado" });
+        assert.strictEqual(aviso.classList.contains("visible"), false);
+        const caido = { disponible: true, en_curso: false, mensaje: "Revisa el cable." };
+        enviarEstado({ fase: "pausado", reconexion: caido });
+        assert.strictEqual(aviso.classList.contains("visible"), true);
+        assert.strictEqual(elementosPorId["texto-reconexion"].textContent, "Revisa el cable.");
+        assert.strictEqual(boton.disabled, false);
+        assert.strictEqual(peticiones.length, 0);
+        boton.listeners.click({ currentTarget: { blur() {} } });
+        assert.strictEqual(peticiones[0].ruta, "/api/reconectar");
+        const enCurso = { disponible: false, en_curso: true, mensaje: "Reconectando…" };
+        enviarEstado({ fase: "pausado", reconexion: enCurso });
+        assert.strictEqual(boton.disabled, true);
+        enviarEstado({ fase: "pausado", reconexion: { disponible: false, mensaje: "" } });
+        assert.strictEqual(aviso.classList.contains("visible"), false);
+        console.log("JS_OK");
         """
         self._assert_js_ok(escenario)
 

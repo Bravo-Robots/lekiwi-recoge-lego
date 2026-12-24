@@ -540,6 +540,28 @@
       min-height: 1.2em;
     }
 
+    .aviso-reconexion {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 90;
+      display: none;
+      align-items: center;
+      gap: 16px;
+      width: max-content;
+      max-width: calc(100vw - 32px);
+      padding: 12px 18px;
+      border: 3px solid var(--rojo);
+      border-radius: var(--radio);
+      background: #3b0a0a;
+      font-size: clamp(14px, 1.2vw, 19px);
+      font-weight: 700;
+    }
+
+    .aviso-reconexion.visible { display: flex; }
+    .aviso-reconexion button:disabled { opacity: 0.5; cursor: default; }
+
     .capa-desconexion {
       position: fixed;
       inset: 0;
@@ -891,6 +913,11 @@
       <button id="pestana-ordenes" class="boton-pestana" type="button">Órdenes</button>
       <button id="pestana-configuracion" class="boton-pestana" type="button">Configuración</button>
     </nav>
+
+    <div id="aviso-reconexion" class="aviso-reconexion" role="alert">
+      <span id="texto-reconexion"></span>
+      <button id="boton-reconectar" class="boton-reintentar" type="button">Reconectar</button>
+    </div>
 
     <div id="vista-agarre" class="vista-agarre">
       <header id="barra-fase" class="barra-fase fase-pausado">
@@ -1275,6 +1302,9 @@
       tablaAvance: document.querySelector(".tabla-avance"),
       cabeceraTabla: document.getElementById("cabecera-tabla"),
       cuerpoTabla: document.getElementById("cuerpo-tabla"),
+      avisoReconexion: document.getElementById("aviso-reconexion"),
+      textoReconexion: document.getElementById("texto-reconexion"),
+      botonReconectar: document.getElementById("boton-reconectar"),
       capaDesconexion: document.getElementById("capa-desconexion"),
       tituloDesconexion: document.getElementById("titulo-desconexion"),
       textoDesconexion: document.getElementById("texto-desconexion"),
@@ -1864,6 +1894,16 @@
       elementos.cronometro.textContent = `${Number(estado.segundos_episodio || 0).toFixed(1)} s`;
     }
 
+    function actualizarAvisoReconexion(reconexion) {
+      const mensaje = reconexion?.mensaje || "";
+      elementos.avisoReconexion.classList.toggle("visible", Boolean(mensaje));
+      // Reescribir el mismo texto haría que el lector de pantalla lo repita.
+      if (elementos.textoReconexion.textContent !== mensaje) {
+        elementos.textoReconexion.textContent = mensaje;
+      }
+      elementos.botonReconectar.disabled = !reconexion?.disponible;
+    }
+
     function actualizarAvisoPostura(estado) {
       const enPausa = estado.fase === "pausado";
       elementos.avisoPostura.classList.toggle("visible", enPausa);
@@ -1998,6 +2038,7 @@
       sincronizarFichaActiva(estado);
       recuperarUltimaPieza(estado);
       actualizarBarraFase(estado);
+      actualizarAvisoReconexion(estado.reconexion);
       actualizarAvisoPostura(estado);
       actualizarBotonesAccion(estado.fase);
       actualizarBotonesBaseVisuales();
@@ -3144,6 +3185,10 @@
         aplicacion.silencio = !aplicacion.silencio;
         localStorage.setItem(CLAVE_SILENCIO, aplicacion.silencio ? "1" : "0");
         actualizarBotonSilencio();
+      });
+      elementos.botonReconectar.addEventListener("click", (evento) => {
+        evento.currentTarget.blur();
+        ejecutarAccion("/api/reconectar", null);
       });
       elementos.botonReintentar.addEventListener("click", () => {
         aplicacion.bloqueadoPorOtraPestana = false;

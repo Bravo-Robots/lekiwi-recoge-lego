@@ -663,7 +663,8 @@ def test_recogida_reinicia_si_faltan_arucos_y_contrasta_al_adoptar(
     assert gestor._vistas_calibracion is not None
     gestor.actualizar({})
     assert gestor._vistas_calibracion is None and gestor._trabajo is None
-    for _ in range(CONFIRMACION_PRUEBA + CALIBRACION_PRUEBA - 1):
+    # La última lanza el cálculo; una más podría recogerlo antes de la espera.
+    for _ in range(CONFIRMACION_PRUEBA + CALIBRACION_PRUEBA - 2):
         gestor.actualizar(vistos)
     _esperar(lambda: gestor._trabajo is not None and gestor._trabajo[0].done())
     monkeypatch.setattr(

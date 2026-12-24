@@ -137,6 +137,9 @@ class MotorEspia:
             raise OrdenNoPermitida("Solo desde pausa")
         self.fase = "listo"
 
+    def reconectar(self) -> None:
+        raise OrdenNoPermitida("Ahora no hay nada que reconectar.")
+
     def pausar_seguimiento(self) -> None:
         if self.fase != "listo":
             raise OrdenNoPermitida("Solo desde listo")
@@ -1208,6 +1211,7 @@ for (const id of [
   "etiqueta-propuesta", "campo-lugar", "bloque-ultima-demo", "etiqueta-total-demos",
   "barra-progreso-relleno", "cabecera-tabla", "cuerpo-tabla", "capa-desconexion",
   "titulo-desconexion", "texto-desconexion", "boton-reintentar",
+  "aviso-reconexion", "texto-reconexion", "boton-reconectar",
   "resaltes-tripode", "rotulo-tripode", "casilla-cursor", "casilla-destino", "nombre-casilla",
   "pestana-agarre", "pestana-yolo", "pestana-ordenes", "pestana-configuracion",
   "vista-agarre", "vista-yolo", "vista-configuracion", "contenedor-voz",

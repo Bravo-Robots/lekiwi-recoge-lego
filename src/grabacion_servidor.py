@@ -936,6 +936,7 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
         *_construir_rutas_opcionales(contexto),
         _ruta_accion("/api/activar", contexto, motor.activar_seguimiento),
         _ruta_accion("/api/pausar", contexto, contexto.pausar),
+        _ruta_accion("/api/reconectar", contexto, motor.reconectar),
         Route(
             "/api/base/velocidad",
             partial(_ruta_velocidad, contexto=contexto),
@@ -1024,6 +1025,11 @@ def _parsear_argumentos(argumentos: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="No abrir el navegador automáticamente",
     )
+    analizador.add_argument(
+        "--canal",
+        type=Path,
+        help="Carpeta con la que arrancar_teleop.sh relanza el programa del robot",
+    )
     return analizador.parse_args(argumentos)
 
 
@@ -1032,7 +1038,9 @@ def _crear_motor_real(argumentos: argparse.Namespace) -> tuple[Any, type[Any]]:
     from grabacion_motor import ConfigGrabacion, FichaEpisodio, MotorGrabacion
 
     configuracion_motor = ConfigGrabacion(
-        ip=argumentos.ip, carpeta_dataset=argumentos.carpeta
+        ip=argumentos.ip,
+        carpeta_dataset=argumentos.carpeta,
+        canal=argumentos.canal,
     )
     return MotorGrabacion(configuracion_motor), FichaEpisodio
 
