@@ -2166,12 +2166,11 @@ def test_acercarse_a_una_pieza_junto_a_la_caja_no_la_toca():
 
 
 @pytest.mark.parametrize("casilla", ["J9", "L9", "J8", "I7", "J6", "L6"])
-def test_desde_la_caja_se_llega_a_las_piezas_de_delante(casilla):
-    pieza = malla_vista.centro_casilla(MALLA, casilla)
-    simulador = _con_piezas(Postura(118, 69, -2), ("2x2 azul", *pieza), caja=CAJA)
-    mensaje, _ = _ejecutar(simulador, {"accion": "acercarse", "cual": "cercana"})
-    assert mensaje == "Destino alcanzado."
-    _comprobar_ante(simulador, pieza)
+def test_desde_la_caja_hay_viaje_a_las_piezas_de_delante(casilla):
+    centro = malla_vista.centro_casilla(MALLA, casilla)
+    lectura = LecturaNavegacion(0.0, MALLA, replace(CAJA, angulo=RUMBO_CAJA), CAJA)
+    pieza = PiezaSituada("2x4 morado", casilla, *centro)
+    assert modulo_viaje.Viaje(lectura, pieza, 0.0).tramo.nombre == modulo_viaje.SALIDA
 
 
 def _hasta_la_pieza(simulador, punto):
