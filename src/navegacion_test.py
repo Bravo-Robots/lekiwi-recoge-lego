@@ -2047,12 +2047,16 @@ def _con_piezas(inicio, *piezas, caja=None):
     return simulador
 
 
+def _desvio_pinza(robot, punto):
+    rumbo = math.degrees(math.atan2(punto[1] - robot.y, punto[0] - robot.x))
+    return abs(math.remainder(rumbo - robot.angulo, 360))
+
+
 def _comprobar_ante(simulador, punto):
     robot = simulador.robot
     distancia = math.dist((robot.x, robot.y), punto)
     assert distancia == pytest.approx(navegacion.SEPARACION_PIEZA_CM, abs=4)
-    rumbo = math.degrees(math.atan2(punto[1] - robot.y, punto[0] - robot.x))
-    assert abs(math.remainder(rumbo - robot.angulo, 360)) <= 14
+    assert _desvio_pinza(robot, punto) <= navegacion.TOLERANCIA_GIRO_GRADOS + 1
 
 
 MORADAS = (("2x4 morado", 65, 65), ("2x2 morado", 25, 105), ("2x4 verde", 25, 85))
@@ -2097,6 +2101,28 @@ def test_acercarse_desde_muy_cerca_retrocede(inicio):
     simulador = _con_piezas(inicio, ("2x2 azul", 65, 65))
     _ejecutar(simulador, {"accion": "acercarse", "cual": "cercana"})
     _comprobar_ante(simulador, (65, 65))
+
+
+@pytest.mark.parametrize(
+    "inicio, pieza, caja",
+    [
+        pytest.param(Postura(95, 95, 200), (45, 45), None, id="de-frente"),
+        pytest.param(Postura(65, 8, 0), (65, 25), None, id="rodeandola"),
+        pytest.param(Postura(125, 40, 0), (105, 35), CAJA, id="con-codo"),
+    ],
+)
+def test_de_camino_lleva_la_pieza_delante_de_la_pinza(inicio, pieza, caja):
+    simulador = _con_piezas(inicio, ("2x2 azul", *pieza), caja=caja)
+    simulador.control.ejecutar([{"accion": "acercarse", "cual": "cercana"}])
+    while _desvio_pinza(simulador.robot, pieza) > navegacion.TOLERANCIA_GIRO_GRADOS:
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+        assert simulador.reloj() < LIMITE_SIMULACION_S
+    peor = 0
+    while simulador.control.estado()["activo"]:
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+        peor = max(peor, _desvio_pinza(simulador.robot, pieza))
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+    assert peor <= 12
 
 
 def test_acercarse_rodea_si_de_frente_no_cabe():

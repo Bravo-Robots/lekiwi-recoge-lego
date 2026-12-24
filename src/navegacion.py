@@ -191,6 +191,8 @@ class _Tramo:
     nombre: str
     centro: tuple[float, float]
     rumbo: float
+    # Lo que debe quedar delante de la pinza, se pare donde se pare.
+    mira: tuple[float, float] | None = None
 
     def colocado(self, robot):
         return (
@@ -448,7 +450,7 @@ class _Ruta:
             with suppress(ViajeRechazado):
                 tramos = self.hasta_punto(robot, _punto(frente), rumbo)
                 if not self._pisa(tramos, pieza):
-                    return tramos
+                    return [replace(tramo, mira=pieza) for tramo in tramos]
         raise ViajeRechazado(PIEZA_SIN_SITIO)
 
 
@@ -546,10 +548,13 @@ class _Viaje:
         return _error_angular(self.anterior, self._rumbo_tramo(self.anterior))
 
     def _rumbo_tramo(self, robot):
-        error = _error_angular(robot, self.tramo.rumbo)
+        rumbo = self.tramo.rumbo
+        if self.tramo.mira:
+            rumbo = _rumbo_hacia(robot, self.tramo.mira)
+        error = _error_angular(robot, rumbo)
         if self.sentido * error < -UMBRAL_SENTIDO_GRADOS:
             return robot.angulo + self.sentido * GIRO_FORZADO_GRADOS
-        return self.tramo.rumbo
+        return rumbo
 
     def _error_pendiente(self):
         if self.tramo.nombre == GIRO:
