@@ -10,7 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from itertools import chain
 from pathlib import Path
+from typing import Any
 
 import cv2
 import zmq
@@ -40,6 +42,8 @@ CARPETA = Path.home() / "lekiwi-datasets" / "agarre_lego"
 PERIODO = 1 / FPS
 CADUCIDAD_BASE = 0.2
 CADUCIDAD_DATOS = 0.5
+CORTE_BREVE_S = 3.0
+ESPERA_WIFI = "Wifi floja, espero…"
 IMAGEN = "imagen del robot"
 LEADER = "leader"
 ENVIO = "envío al robot"
@@ -51,7 +55,7 @@ ROBOT_TARDA = (
 )
 LEADER_CAIDO = "El leader no responde. Revisa su USB y su alimentación."
 SUJETAR = "Sujeta el brazo y aparta las manos: al reconectar, los motores cogen fuerza."
-RECONECTADO = "Reconectado. Pon el leader en la misma postura que el robot y pulsa P."
+RECONECTADO = "Reconectado. Para usar el leader, iguala las posturas y pulsa P."
 MAXIMO_SALTOS_LEADER = 5
 DIFERENCIA_LIMITE = 30
 VELOCIDAD_LINEAL = 0.1
@@ -74,6 +78,15 @@ RANGO_BRAZO = {
     "arm_wrist_roll.pos": (-160, 160),
     PINZA: (0, 100),
 }
+# De 238 extremos de las 119 demos, solo una muñeca se aparta más de 5°.
+PLEGADO = {
+    "arm_shoulder_lift.pos": -102.5,
+    "arm_elbow_flex.pos": 95.5,
+    "arm_wrist_flex.pos": 72.2,
+}
+TOLERANCIA_PLEGADO = 5
+GIRO_PLEGADO = 20
+DESPLEGADO = "El brazo está desplegado. Pulsa P y pliégalo con el leader."
 NOMBRES_BRAZO = dict(zip(RANGO_BRAZO, MOTORES.values()))
 # Extendido y quieto, el peso deja el hombro y el codo esto por debajo de su orden.
 CAIDA_BRAZO = {"arm_shoulder_lift.pos": 1, "arm_elbow_flex.pos": 2}
@@ -222,6 +235,14 @@ def _en_rango(postura):
     )
 
 
+def esta_plegado(postura):
+    return (
+        _cambio(PLEGADO, postura) <= TOLERANCIA_PLEGADO
+        and abs(postura["arm_shoulder_pan.pos"]) <= GIRO_PLEGADO
+        and abs(postura["arm_wrist_roll.pos"]) <= GIRO_PLEGADO
+    )
+
+
 def _sin_peso(postura):
     """La orden que deja el brazo quieto en `postura`."""
     return {
@@ -282,6 +303,9 @@ class MotorGrabacion:
         self._observacion = None
         self._ultima_lectura = {IMAGEN: 0.0, LEADER: 0.0}
         self._cortes = {}
+        self._viajando = False
+        self._espera_wifi = None
+        self._wifi_recuperada = None
         self._ultimo_corte = ""
         self._seguimiento_interrumpido = False
         self._motivo_descarte = ""
@@ -296,6 +320,7 @@ class MotorGrabacion:
     def _iniciar_brazo(self):
         self._mando = LEADER
         self._orden = None
+        self._partida = None
         self._postura = None
         self._postura_nueva = False
         self._instante_postura = 0.0
@@ -308,6 +333,7 @@ class MotorGrabacion:
         self._referencia = None
         self._alcanzando = False
         self._piloto = None
+        self._planificar_agarre = None
         self._comprobar_agarre = None
         self._referencia_avance = None
         self._agotado = None
@@ -339,6 +365,7 @@ class MotorGrabacion:
             self._parar.set()
             self._cancelar()
             self._cortar_movimiento("fallo", f"Control detenido. {error}")
+            self._espera_wifi = None
             self._fase = "error"
             self._mensaje = f"Control detenido. {error}"
 
@@ -375,16 +402,9 @@ class MotorGrabacion:
             aviso += f" Se ha descartado la demo por {self._motivo_descarte}."
         if self._fase in ("revision", "guardando"):
             aviso += " Demo conservada. Seguimiento en pausa."
-        instruccion = (
-            "Al recuperar los datos, pulsa P para seguir."
-            if self._cortes
-            else "Pulsa P para seguir."
-        )
         if self._reconectado and not self._cortes:
-            aviso, instruccion = RECONECTADO, ""
-        self._mensaje = (
-            f"{aviso} {instruccion}".rstrip() if self._fase == "pausado" else aviso
-        )
+            aviso = RECONECTADO
+        self._mensaje = aviso
 
     def _cortar_movimiento(self, fase, motivo=""):
         self._oyente = None
@@ -398,6 +418,7 @@ class MotorGrabacion:
         self._piloto = None
 
     def _interrumpir(self):
+        self._espera_wifi = self._partida = None
         self._cortar_movimiento("fallo", "Se ha cortado la conexión con el robot.")
         self._mando = LEADER
         self._alcanzando = False
@@ -425,15 +446,41 @@ class MotorGrabacion:
         )
 
     def _iniciar_corte(self, fuente, inicio, ahora):
+        if fuente in self._cortes:
+            if self._pausa_pendiente:
+                self._parar_por_corte(fuente, ahora)
+            return
         self._registrar_corte(fuente, "Inicio", ahora - inicio)
         self._reconectado = False
         if not self._cortes:
             self._fallo_reconexion = ""
         self._cortes[fuente] = inicio
         self._ultimo_corte = fuente
+        if fuente not in CORTES_ROBOT or not self._puede_esperar_wifi():
+            self._parar_por_corte(fuente, ahora)
+            return
+        if self._espera_wifi is not None:
+            self._espera_wifi = min(self._espera_wifi, inicio)
+            return
+        self._espera_wifi = inicio
+        self._base = BASE_QUIETA
+        self._vence = 0.0
+        if self._comprobar_agarre and self._agotado is None:
+            self._cancelar_piloto()
+
+    def _puede_esperar_wifi(self):
+        return (
+            self._fase == "listo"
+            and not self._pausa_pendiente
+            and self._partida is None
+            and self._mando != LEADER
+            and (self._mando == AUTONOMO or self._viajando)
+        )
+
+    def _parar_por_corte(self, fuente, ahora):
         if fuente != ENVIO:
             self._retener_brazo(ahora)
-        elif self._mando != LEADER:
+        elif self._mando != LEADER and self._partida is None:
             self._preparar_retencion(ahora)
         self._interrumpir()
         if fuente != LEADER:
@@ -446,17 +493,43 @@ class MotorGrabacion:
                 continue
             if ahora - anterior > CADUCIDAD_DATOS and fuente not in self._cortes:
                 self._iniciar_corte(fuente, anterior, ahora)
+        if self._espera_wifi is not None and ahora - self._espera_wifi > CORTE_BREVE_S:
+            self._parar_por_corte(ENVIO if ENVIO in self._cortes else IMAGEN, ahora)
+
+    def _esperar_wifi(self, ahora):
+        try:
+            self._cliente.send_action(self._orden | BASE_QUIETA)
+        except zmq.Again:
+            self._iniciar_corte(ENVIO, ahora, time.monotonic())
+            return
+        if (
+            not self._postura_nueva
+            or ahora - self._instante_postura > SIN_IMAGEN_MAXIMO
+        ):
+            return
+        self._cerrar_corte(ENVIO, ahora)
+        duracion = ahora - self._espera_wifi
+        self._espera_wifi = None
+        self._wifi_recuperada = ahora
+        self._limite_piloto += duracion
+        if self._agotado is not None:
+            self._agotado += duracion
+        elif self._mando == AUTONOMO and self._comprobar_agarre:
+            self._piloto = iter(
+                self._planificar_agarre(dict(self._orden), self._vista_agarre)
+            )
 
     def _cerrar_corte(self, fuente, instante):
         if fuente in self._cortes:
             inicio = self._cortes.pop(fuente)
             self._registrar_corte(fuente, "Fin", instante - inicio)
-            self._avisar_corte()
+            if self._espera_wifi is None and self._mando == LEADER:
+                self._avisar_corte()
 
     def _recibir(self, fuente, instante):
         self._ultima_lectura[fuente] = instante
         self._cerrar_corte(fuente, instante)
-        if fuente == IMAGEN:
+        if fuente == IMAGEN and self._espera_wifi is None:
             self._cerrar_corte(ENVIO, instante)
 
     def _saltar_lectura(self, ahora):
@@ -468,7 +541,10 @@ class MotorGrabacion:
 
     def _leer_brazo(self):
         ahora = time.monotonic()
-        if self._mando != LEADER and ahora < self._reintento_leader:
+        if self._maestro is None:
+            return None
+        siguiendo = self._mando == LEADER and self._fase != "pausado"
+        if not siguiendo and ahora < self._reintento_leader:
             return None
         try:
             maestro = self._maestro.get_action()
@@ -500,7 +576,8 @@ class MotorGrabacion:
         return {"disponible": True, "en_curso": False, "mensaje": mensaje}
 
     def _reabrir_maestro(self):
-        cerrar_maestro(self._maestro)
+        if self._maestro is not None:
+            cerrar_maestro(self._maestro)
         with ExitStack() as intento:
             self._maestro = conectar_maestro(self._config, intento, calibrar=False)
             self._pila.push(intento.pop_all())
@@ -605,7 +682,11 @@ class MotorGrabacion:
             self._distancia, self._articulacion = _diferencia(self._postura, brazo)
         if self._fase == "pausado" or self._seguimiento_interrumpido:
             return
-        if self._mando != LEADER:
+        if self._espera_wifi is not None:
+            self._esperar_wifi(ahora)
+        elif self._partida is not None:
+            self._enviar_partida(ahora)
+        elif self._mando != LEADER:
             self._llevar_brazo(ahora)
         elif brazo is not None:
             self._seguir_leader(brazo, ahora)
@@ -635,9 +716,8 @@ class MotorGrabacion:
             self._oyente = None
             self._olvidar_postura()
             return
-        if self._orden is None:
-            self._anotar_estabilidad(postura, instante)
-        else:
+        self._anotar_estabilidad(postura, instante)
+        if self._orden is not None:
             self._ventana.append((postura, self._orden))
             self._anotar_pinza()
         self._postura, self._instante_postura = postura, instante
@@ -697,8 +777,10 @@ class MotorGrabacion:
         self._exigir_brazo_en_su_sitio()
         if self._mando == SOSTENIDO:
             return self._orden
-        self._vigilar_avance(ahora)
         if ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
+            return self._orden
+        self._vigilar_avance(ahora)
+        if self._piloto is None:
             return self._orden
         orden = next(self._piloto, None)
         if orden is None:
@@ -717,7 +799,7 @@ class MotorGrabacion:
         if not isinstance(error, FalloBrazo):
             motivo = f"El movimiento del brazo ha fallado. {error}"
         self._movimiento = LecturaBrazo("fallo", motivo)
-        self._mensaje = f"{motivo} Pulsa P para seguir."
+        self._mensaje = f"{motivo} Pulsa P para usar el leader."
         self._vence = 0.0
         self._pausa_pendiente = True
 
@@ -760,9 +842,26 @@ class MotorGrabacion:
 
     def _retener_brazo(self, ahora):
         """Si falla el enlace, solo el host puede detener el brazo."""
-        if self._mando != LEADER:
+        if self._mando != LEADER and self._partida is None:
             with suppress(Exception):
                 self._enviar_retencion(ahora)
+
+    def _enviar_partida(self, ahora):
+        try:
+            self._exigir_postura(ahora)
+            self._exigir_plegado()
+            if _cambio(self._partida_en_pausa(), self._partida) > CAMBIO_MAXIMO:
+                raise OrdenNoPermitida("El brazo ha cambiado de postura.")
+        except OrdenNoPermitida as error:
+            self._mensaje = str(error)
+            self._cortar_movimiento("fallo", self._mensaje)
+            self._detener_leader()
+            return
+        try:
+            self._enviar_brazo(self._partida, BASE_QUIETA)
+            self._partida = None
+        except zmq.Again:
+            self._iniciar_corte(ENVIO, ahora, time.monotonic())
 
     def _llevar_brazo(self, ahora):
         orden = None
@@ -785,11 +884,15 @@ class MotorGrabacion:
             self._detener_leader()
             return
         enviada = self._mandar(orden, ahora)
+        if not enviada and self._piloto is not None and not self._comprobar_agarre:
+            # El gesto ya consumió un paso que aún no ha recibido el robot.
+            self._piloto = chain((orden,), self._piloto)
         if enviada and self._mando == AUTONOMO and self._piloto is None:
             self._mando = SOSTENIDO
             self._movimiento = LecturaBrazo("hecho")
 
     def _detener_leader(self):
+        self._partida = None
         self._pausa_pendiente = False
         self._primer_envio = False
         self._alcanzando = False
@@ -875,7 +978,13 @@ class MotorGrabacion:
         self._archivo = Archivo(self._carpeta, self._cliente)
         for ficha in self._archivo.iniciar(self._pila):
             self._contar(ficha)
-        self._maestro = conectar_maestro(self._config, self._pila)
+        try:
+            with ExitStack() as intento:
+                self._maestro = conectar_maestro(self._config, intento)
+                self._pila.push(intento.pop_all())
+        except Exception as error:  # noqa: BLE001
+            self._maestro = None
+            print(f"Leader: {error}", file=sys.stderr, flush=True)
         self._articulaciones = [
             clave for clave in self._cliente.action_features if clave.startswith("arm_")
         ]
@@ -918,7 +1027,11 @@ class MotorGrabacion:
                 "ficha_activa": self._ficha.copy()
                 if self._fase in ("grabando", "revision", "guardando")
                 else None,
-                "mensaje": self._mensaje,
+                "mensaje": ESPERA_WIFI
+                if self._espera_wifi is not None
+                else self._mensaje,
+                "espera_wifi": self._espera_wifi,
+                "wifi_recuperada": self._wifi_recuperada,
                 "segundos_episodio": medida["segundos"],
                 "fotogramas_episodio": self._medida.cantidad,
                 "fps_real": medida["fps_real"],
@@ -937,10 +1050,90 @@ class MotorGrabacion:
         with self._cerrojo:
             return self._imagenes.get(camara)
 
+    def vista_frontal(self) -> tuple[float, Any] | None:
+        """Instante e imagen RGB, solo si es tan reciente como para mover la base."""
+        with self._cerrojo:
+            edad = time.monotonic() - self._instante_postura
+            if self._postura is None or edad > CADUCIDAD_BASE:
+                return None
+            return self._instante_postura, self._observacion["front"]
+
+    def _exigir_salida(self):
+        self._exigir("pausado", "listo")
+        if self._reconexion:
+            raise OrdenNoPermitida("Reconexión en curso.")
+        if self._espera_wifi is not None or CORTES_ROBOT.intersection(self._cortes):
+            raise OrdenNoPermitida("Se ha cortado la conexión con el robot.")
+        if self._oyente:
+            raise OrdenNoPermitida("Guarda o descarta antes el gesto que enseñas.")
+        if self._mando == AUTONOMO:
+            raise OrdenNoPermitida("El brazo ya se está moviendo.")
+        self._exigir_postura(time.monotonic())
+        if self._fase == "pausado":
+            self._exigir_plegado()
+        elif self._mando == SOSTENIDO and not esta_plegado(self._postura):
+            raise OrdenNoPermitida(DESPLEGADO)
+
+    def _exigir_postura(self, ahora):
+        if self._postura is None or ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
+            raise OrdenNoPermitida("Faltan datos recientes del brazo.")
+
+    def _exigir_plegado(self):
+        if not esta_plegado(self._postura):
+            raise OrdenNoPermitida(DESPLEGADO)
+        quieto = self._instante_postura - self._estable_desde >= ESTABILIDAD_S
+        # Sin saber cuánto apretaba la pinza, tomar el mando soltaría la pieza.
+        apretando = (
+            self._orden is not None
+            and self._pinza_quieta is None
+            and self._postura[PINZA] - self._orden[PINZA] > VAIVEN_MAXIMO
+        )
+        if not quieto or self._estables < IMAGENES_ESTABLES or apretando:
+            raise OrdenNoPermitida("Espera a que el brazo se quede quieto.")
+
+    def _partida_en_pausa(self):
+        # Cerrar sobre una pieza no alcanza la consigna. Igualarla a la lectura
+        # aflojaría la pinza y se perdería la detección de pieza durante el viaje.
+        if self._pinza_quieta is not None:
+            apertura, orden = self._pinza_quieta
+            if 0 < apertura - orden <= RETRASO_MAXIMO:
+                return self._postura | {PINZA: orden}
+        return self._postura
+
+    def _tomar_mando(self, partida):
+        self._partida = partida
+        self._agarre = partida[PINZA]
+        self._mando = SOSTENIDO
+        self._fase = "listo"
+        self._seguimiento_interrumpido = False
+        self._motivo_descarte = self._mensaje = ""
+        self._movimiento = LecturaBrazo()
+        self._vence = 0.0
+        self._base = BASE_QUIETA
+
+    def iniciar_viaje(self) -> None:
+        """Solo al ejecutar una salida validada, nunca al continuar un plan."""
+        with self._cerrojo:
+            self._exigir_salida()
+            if self._fase == "pausado":
+                self._tomar_mando(self._partida_en_pausa())
+            self._viajando = True
+
+    def terminar_viaje(self) -> None:
+        with self._cerrojo:
+            self._viajando = False
+            self._vence = 0.0
+            if self._partida is not None:
+                self._detener_leader()
+            elif self._mando == SOSTENIDO and self._espera_wifi is not None:
+                self.pausar_seguimiento()
+
     def activar_seguimiento(self) -> None:
         """Desde sostenido, si falta el leader, queda en pausa para poder reconectarlo."""
         with self._cerrojo:
             self._exigir("listo" if self._mando == SOSTENIDO else "pausado")
+            if self._viajando:
+                raise OrdenNoPermitida("Espera a que termine el viaje.")
             if self._reconexion:
                 raise OrdenNoPermitida("Reconexión en curso.")
             ahora = time.monotonic()
@@ -978,7 +1171,10 @@ class MotorGrabacion:
             self._exigir("listo")
             self._vence = 0.0
             self._pausa_pendiente = True
-            self._cortar_movimiento("quieto", "Movimiento parado. Pulsa P para seguir.")
+            self._cortar_movimiento("quieto", "Movimiento parado.")
+            self._espera_wifi = None
+            if self._partida is not None:
+                self._detener_leader()
 
     def _vista_agarre(self):
         return self._instante_postura, self._observacion
@@ -987,10 +1183,11 @@ class MotorGrabacion:
         self._exigir("listo")
         if self._mando == AUTONOMO:
             raise OrdenNoPermitida("El brazo ya se está moviendo.")
-        if self._primer_envio or self._postura is None:
+        if self._espera_wifi is not None:
+            raise OrdenNoPermitida(ESPERA_WIFI)
+        if self._primer_envio or self._partida is not None or self._postura is None:
             raise OrdenNoPermitida("El brazo se está activando. Repítelo.")
-        if time.monotonic() - self._instante_postura > SIN_IMAGEN_MAXIMO:
-            raise OrdenNoPermitida("Faltan datos recientes del brazo.")
+        self._exigir_postura(time.monotonic())
         try:
             self._exigir_brazo_en_su_sitio()
         except FalloBrazo as error:
@@ -1003,6 +1200,7 @@ class MotorGrabacion:
         planificar: Callable[[dict, Callable], Iterable[dict]],
         *,
         comprobar_agarre: Callable[[LecturaBrazo], None] | None = None,
+        probar: bool = False,
     ) -> None:
         """El brazo deja al leader y sigue, una por ciclo, las posturas de `planificar`.
 
@@ -1011,13 +1209,22 @@ class MotorGrabacion:
         con ambas cámaras y se comprueba la pinza al llegar. El piloto no puede esperar.
         """
         with self._cerrojo:
-            self._exigir_inicio_movimiento()
+            if probar:
+                self._exigir_salida()
+            en_pausa = probar and self._fase == "pausado"
+            if not en_pausa:
+                self._exigir_inicio_movimiento()
+            partida = self._partida_en_pausa() if en_pausa else self._orden
             ver = self._vista_agarre if comprobar_agarre else lambda: self._postura
-            self._piloto = iter(planificar(dict(self._orden), ver))
+            piloto = iter(planificar(dict(partida), ver))
+            if en_pausa:
+                self._tomar_mando(partida)
+            self._piloto = piloto
             self._comprobar_agarre = comprobar_agarre
+            self._planificar_agarre = planificar if comprobar_agarre else None
             self._referencia_avance = self._postura
             self._agotado = None
-            self._agarre = self._orden[PINZA]
+            self._agarre = partida[PINZA]
             plazo = (
                 SIN_AVANCE_MAXIMO_S if comprobar_agarre else DURACION_AUTONOMA_MAXIMA
             )
@@ -1113,7 +1320,9 @@ class MotorGrabacion:
             self._cancelar()
             self._finalizar_episodio()
 
-    def mover_base(self, avance: float, lateral: float, giro: float) -> None:
+    def mover_base(
+        self, avance: float, lateral: float, giro: float, *, instante=None
+    ) -> None:
         with self._cerrojo:
             parada = (avance, lateral, giro) == (0, 0, 0)
             quieta = self._fase == "pausado" or self._pausa_pendiente
@@ -1128,6 +1337,13 @@ class MotorGrabacion:
                 raise OrdenNoPermitida(
                     f"La base admite valores entre ±{ORDEN_BASE_MAXIMA}."
                 )
+            if self._espera_wifi is not None or (
+                instante is not None
+                and self._wifi_recuperada is not None
+                and instante <= self._wifi_recuperada
+            ):
+                self._vence = 0.0
+                return
             rapidez = math.hypot(avance, lateral)
             escala = VELOCIDAD_LINEAL / max(1.0, rapidez / ORDEN_BASE_MAXIMA)
             self._base = {

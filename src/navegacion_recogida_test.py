@@ -75,6 +75,9 @@ class _Brazo:
     def panel(self):
         return {"aprendido": self.aprendido}
 
+    def vista_frontal(self):
+        return None
+
     def estado(self):
         return replace(self.actual)
 
@@ -158,7 +161,7 @@ class _Mundo(Simulador):
     def piezas(self):
         return self.memoria_piezas.confirmadas(self.reloj())
 
-    def mover_base(self, avance, lateral, giro):
+    def mover_base(self, avance, lateral, giro, *, instante=None):
         orden = avance, lateral, giro
         assert orden == PARADA or self.brazo.actual.fase != "moviendo"
         # El motor de verdad admite la parada aunque esté en pausa.
@@ -535,3 +538,16 @@ def test_secuencias_al_azar_acaban_sin_salirse_ni_tocar_la_caja():
             continue
         finales.append(mundo.terminar())
     assert sum("He " in final for final in finales) >= SECUENCIAS // 2, finales
+
+
+@pytest.mark.parametrize("fase", ["cogiendo", "llevando"])
+def test_corte_breve_conserva_la_recogida_hasta_depositar(fase):
+    mundo = _entrenado().ejecutar(UNA)
+    mundo.hasta(lambda: mundo.fase_recogida() == fase)
+    estado = {"fase": "listo", "espera_wifi": mundo.reloj()}
+    mundo.estado = lambda: estado
+    mundo.avanzar(1)
+    assert mundo.fase_recogida() == fase and mundo.orden == PARADA
+    estado.update(espera_wifi=None, wifi_recuperada=mundo.reloj())
+    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert mundo.brazo.ordenes == ["coger", "soltar"]

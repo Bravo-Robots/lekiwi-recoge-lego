@@ -100,3 +100,14 @@
 - **Coger con el modelo:** la app manda al GX10 la postura y las dos imágenes, recibe una tanda de movimientos, ejecuta una parte y vuelve a preguntar. Va a 24 grados por segundo como mucho, con los mismos frenos que el gesto de soltar. Termina cuando el brazo se pliega, sin tiempo fijo, y mira si la pinza lleva algo. Si el modelo deja de responder, el brazo se queda donde está.
 - En simulación, con los movimientos de las 119 demos, detecta el final en todas y tarda de 34 a 69 segundos por pieza con pi0.5. Pendiente: probarlo con el robot.
 - **Examen sin robot de pi0.5,** servido desde el GX10, con 20 momentos de 5 demos usadas al entrenar: responde en 0,3 s y sus movimientos se quedan a 1,8 de los de la demo (quedarse quieto daría 6,2). Con las cámaras cambiadas sube a 3,2, así que el orden es el correcto.
+
+### Primeras recogidas con el robot
+
+- **pi0.5 agarra piezas con el robot real,** sin leader: varias moradas y una naranja, unos 30 segundos por intento. También hizo el recorrido completo: coger, llevar a la caja y soltar.
+- **Problema: la pieza cayó fuera de la caja.** El viaje al depósito daba por buena la llegada con 3 cm y hasta 10° de error, y la pinza suelta a unos 35 cm. Ahora corrige sitio y rumbo hasta el final y exige 1 cm y 2°. En 300 viajes simulados con ruido y deriva, el desvío de la pinza baja de 1,6 a 0,3 cm de mediana y de 4,6 a 1,4 en los peores. Si las ruedas no dan para afinar más, vale la llegada de antes. Hay que volver a enseñar el gesto de soltar.
+- **Problema: llegaba a la pieza sin centrarse.** De cara al trípode, el brazo tapa el ArUco del robot y el último tramo se hace contando ruedas. Ahora hay un retoque final con la cámara frontal del robot, hasta ver la pieza donde salía al empezar las demos.
+- La cámara frontal encuentra la pieza por su color: en las 119 demos acierta las 101 piezas de color que salen en la imagen y no marca ninguna que no esté. Las blancas se confunden con reflejos del suelo y, con ellas, no hay retoque. Con mucha menos luz que en las demos falla bastante.
+- **Problema: había que pulsar P entre órdenes** tras Escape, Parar o un corte. Ahora una orden toma el mando sola, sin leader y sin que el brazo se mueva, siempre que esté plegado. P queda solo para volver a mover el brazo con el leader.
+- **Problema: un corte de wifi de algo más de medio segundo cancelaba la orden entera.** En movimiento autónomo, ahora aguanta hasta 3 segundos: la base se para, el brazo sostiene la postura y después sigue el mismo plan.
+- **Dos modelos a elegir en la app,** pi0.5 y VLA-JEPA. `gx10/servir_agarre.sh` sirve los dos a la vez, cada uno en su puerto. Falta comprobar que caben juntos en el GX10.
+- Pendiente: probar todo esto con el robot y volver a enseñar el gesto de soltar, porque ahora se para unos 2 cm más cerca de la caja.

@@ -5,6 +5,7 @@ from dataclasses import replace
 from enum import Enum
 
 import seleccion_piezas
+from ajuste_frontal import AjusteFrontal
 from odometria import Seguimiento
 from piezas_malla import MEMORIA_S, PiezaNoVista
 from plan_ordenes import DEPOSITO_DESTINO
@@ -43,6 +44,7 @@ class _Fase(Enum):
     BUSCAR = "yendo", "Buscando piezas"
     IR = "yendo", "Yendo a la pieza"
     CONFIRMAR = "cogiendo", "Comprobando que sigue ahí"
+    CENTRAR = "cogiendo", "Centrándome en la pieza"
     COGER = "cogiendo", "Cogiendo la pieza"
     REINTENTAR = "cogiendo", "Buscando la pieza tras el intento"
     PAUSA = "cogiendo", "Delante de la pieza, sin agarre"
@@ -111,6 +113,7 @@ class Recogida:
         self._sin_pieza_desde = None
         self._cancelada = False
         self._viaje = None
+        self._ajuste = None
         self._pieza = None
         self._motivo_ausencia = None
         self._cambiar(_Fase.BUSCAR, ahora)
@@ -300,8 +303,8 @@ class Recogida:
                 self._pieza = vista
                 self._vecinas = seleccion_piezas.vecinas(suelo, vista)
                 self._intentos += 1
-                self._brazo.coger(vista.etiqueta)
-                self._cambiar(_Fase.COGER, ahora)
+                self._ajuste = AjusteFrontal(vista.etiqueta, ahora)
+                self._cambiar(_Fase.CENTRAR, ahora)
             return True
         if ahora - self._desde >= MEMORIA_S:
             self._pieza = vista
@@ -311,6 +314,15 @@ class Recogida:
             else:
                 self._ir(vista, lectura, ahora)
         return True
+
+    def _centrar(self, lectura, ahora):
+        situacion = replace(lectura, caja=lectura.caja or self._caja)
+        orden = self._ajuste.actualizar(self._brazo.vista_frontal(), situacion, ahora)
+        if orden is not None:
+            return orden
+        self._brazo.coger(self._pieza.etiqueta)
+        self._cambiar(_Fase.COGER, ahora)
+        return PARADA
 
     def _tras_coger(self, lleva, lectura, ahora):
         if not lleva and not self._sin_agarre:
@@ -453,6 +465,9 @@ class Recogida:
         if not self._situados(lectura, ahora):
             self._esperar_situarse(ahora, SIN_SITUAR)
             return PARADA
+        if self._fase == _Fase.CENTRAR:
+            self._sin_situar_desde = None
+            return self._centrar(lectura, ahora)
         try:
             self._en_parada(estado, lectura, ahora)
             self._sin_situar_desde = None

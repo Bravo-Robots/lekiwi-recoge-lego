@@ -24,6 +24,7 @@ SALTO_MAXIMO_CM = 15
 SALTOS_CONSECUTIVOS = 3
 PROGRESO_MINIMO_CM = 2
 PLAZO_PROGRESO_S = 4
+PLAZO_AFINAR_S = 3
 RETROCESO_MAXIMO_CM = 10
 SEPARACION_MINIMA_CM = 18
 SEPARACION_VIGILANCIA_CM = 15
@@ -63,6 +64,9 @@ ESPERA_CM = 25
 DERIVA_GIRO_MAXIMA_CM = 10
 TOLERANCIA_GIRO_GRADOS = 3
 TOLERANCIA_LLEGADA_GRADOS = 10
+# La pinza suelta a unos 35 cm y la caja solo perdona unos 4: aquí se llega más fino.
+RADIO_DEPOSITO_CM = 1
+TOLERANCIA_DEPOSITO_GRADOS = 2
 SEMIANCHO_ACCESO_CM = 8
 VELOCIDAD_BASE_CM_S = 10
 # La base sigue avanzando entre la captura y la última orden que usa esa imagen.
@@ -194,9 +198,15 @@ class Tramo:
     mira: tuple[float, float] | None = None
 
     def colocado(self, robot):
+        return self._dentro(robot, RADIO_LLEGADA_CM, TOLERANCIA_LLEGADA_GRADOS)
+
+    def centrado(self, robot):
+        return self._dentro(robot, RADIO_DEPOSITO_CM, TOLERANCIA_DEPOSITO_GRADOS)
+
+    def _dentro(self, robot, radio, holgura):
         return (
-            _distancia(robot, self.centro) <= RADIO_LLEGADA_CM
-            and abs(_error_angular(robot, self.rumbo)) <= TOLERANCIA_LLEGADA_GRADOS
+            _distancia(robot, self.centro) <= radio
+            and abs(_error_angular(robot, self.rumbo)) <= holgura
         )
 
 
@@ -504,21 +514,23 @@ def nombre_giro(grados: int) -> str:
     return f"Girar {abs(grados)}° a la {sentido}"
 
 
-def calcular_orden(robot, tramo, marcha=1.0):
-    centro = tramo.centro
+def _desplazamiento(robot, centro, marcha):
     distancia = _distancia(robot, centro)
-    if distancia <= RADIO_LLEGADA_CM:
-        return PARADA
+    if not distancia:
+        return 0.0, 0.0
     factor = min(GANANCIA_POR_CM, VELOCIDAD_MAXIMA * marcha / distancia)
     error_x, error_y = centro[0] - robot.x, centro[1] - robot.y
     angulo = math.radians(robot.angulo)
     avance = error_x * math.cos(angulo) + error_y * math.sin(angulo)
     lateral = -error_x * math.sin(angulo) + error_y * math.cos(angulo)
-    return (
-        avance * factor,
-        lateral * factor,
-        _giro(_error_angular(robot, tramo.rumbo), marcha),
-    )
+    return avance * factor, lateral * factor
+
+
+def calcular_orden(robot, tramo, marcha=1.0):
+    if _distancia(robot, tramo.centro) <= RADIO_LLEGADA_CM:
+        return PARADA
+    giro = _giro(_error_angular(robot, tramo.rumbo), marcha)
+    return *_desplazamiento(robot, tramo.centro, marcha), giro
 
 
 class Viaje:
@@ -723,18 +735,34 @@ class Viaje:
         )
         return min(1.0, self.marcha) if con_cuidado else self.marcha
 
+    def _orden_entrada(self, robot):
+        """Corrige sin parar sitio y rumbo: después ya no hay tramo que los afine."""
+        marcha = self._marcha_tramo()
+        error = _error_angular(robot, self.tramo.rumbo)
+        caja = self.ruta.obstaculos[malla.ID_CAJA]
+        cerca = min(self.distancia, _distancia(robot, caja)) < FIN_CORRECCION_CM
+        # Junto a la caja solo caben retoques: girar más la golpearía.
+        cabe = not cerca or abs(error) <= TOLERANCIA_LLEGADA_GRADOS
+        giro = _giro(error, marcha) if cabe else 0.0
+        return *_desplazamiento(robot, self.tramo.centro, marcha), giro
+
+    def _en_deposito(self, robot, ahora):
+        # Las ruedas pueden no dar para afinar más: así ya suele caer dentro.
+        plazo = PLAZO_AFINAR_S + self._pausa_total(ahora)
+        if ahora - self.progreso_desde >= plazo:
+            return self.tramo.colocado(robot)
+        return self.tramo.centrado(robot)
+
     def _orden_tramo(self, robot):
         if self.tramo.nombre == GIRO:
             error = self._error_giro()
             if abs(error) <= TOLERANCIA_GIRO_GRADOS:
                 return PARADA
             return 0.0, 0.0, _giro(error, self._marcha_tramo())
-        rumbo = self._rumbo_tramo(robot)
         if self.tramo.nombre == ENTRADA:
-            caja = self.ruta.obstaculos[malla.ID_CAJA]
-            if min(self.distancia, _distancia(robot, caja)) < FIN_CORRECCION_CM:
-                rumbo = robot.angulo
-        elif self.tramo.nombre == SALIDA or self.ruta.cerca_de_caja(
+            return self._orden_entrada(robot)
+        rumbo = self._rumbo_tramo(robot)
+        if self.tramo.nombre == SALIDA or self.ruta.cerca_de_caja(
             robot, FIN_CORRECCION_CM
         ):
             rumbo = robot.angulo
@@ -745,7 +773,7 @@ class Viaje:
         orden = self._orden_tramo(robot)
         llegado = orden == PARADA
         if self.tramo.nombre == ENTRADA:
-            llegado = self.tramo.colocado(robot)
+            llegado = self._en_deposito(robot, ahora)
         self.llegadas = self.llegadas + 1 if llegado else 0
         if self.llegadas >= LECTURAS_LLEGADA:
             if not self.tramos:

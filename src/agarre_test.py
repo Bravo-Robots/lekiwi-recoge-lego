@@ -191,7 +191,7 @@ def test_ida_y_vuelta_solo_la_primera_parte_y_otra_vista(tmp_path, nombre):
     ruta = _ajustes(tmp_path, nombre)
     with _servidor(nombre) as politica, _conexion(ruta) as conexion:
         _esperar(lambda: conexion.disponible() is None)
-        assert conexion._config.encoding == "jpeg"
+        assert conexion._conexion._config.encoding == "jpeg"
         vista = _vista()
         piloto = conexion.piloto(ETIQUETA)(PLEGADO, lambda: vista)
         assert next(piloto) == PLEGADO
@@ -243,6 +243,78 @@ def test_caido_al_empezar_reintenta_sin_bloquear(tmp_path, monkeypatch):
         _esperar(lambda: conexion.disponible() == agarre.SIN_SERVIDOR)
 
 
+def test_cambio_descarta_respuesta_sin_esperar_al_cliente_anterior(tmp_path):
+    liberar = Event()
+    anterior, nuevo = _cliente(), _cliente()
+    nuevo.capabilities.execution_steps = CANTIDADES["vla_jepa"][0]
+    nuevo.infer.return_value = _tanda("vla_jepa", PLEGADO | {HOMBRO: -104.0})
+
+    def responder(solicitud, cancelled):
+        liberar.wait(PLAZO)
+        return _tanda(postura=DESPLEGADO)
+
+    anterior.infer.side_effect = responder
+    with (
+        patch.object(agarre.RemoteClient, "connect", side_effect=[anterior, nuevo]),
+        _conexion(_ajustes(tmp_path)) as conexion,
+    ):
+        _esperar(lambda: conexion.disponible() is None)
+        piloto = conexion.piloto(ETIQUETA)(PLEGADO, _vista)
+        assert next(piloto) == PLEGADO
+        _esperar(lambda: anterior.infer.called)
+        conexion.cambiar_modelo("vla_jepa")
+        _esperar(lambda: conexion.disponible() is None)
+        anterior.close.assert_not_called()
+        liberar.set()
+        _esperar(lambda: anterior.close.called)
+        with pytest.raises(motor.FalloAgarre):
+            next(piloto)
+        actual = conexion.piloto(ETIQUETA)(PLEGADO, _vista)
+        _esperar(lambda: next(actual)[HOMBRO] == -104.0)
+        actual.close()
+    nuevo.close.assert_called_once()
+
+
+def test_cambio_conserva_ajustes_y_permite_volver_si_no_responde(tmp_path):
+    ruta = _ajustes(tmp_path)
+    ajustes = json.loads(ruta.read_text()) | {"otros": {"clave": "ñ"}}
+    ruta.write_text(json.dumps(ajustes))
+    conexiones = [_cliente(), ConnectionError(), _cliente()]
+    with (
+        patch.object(
+            agarre.RemoteClient, "connect", side_effect=conexiones
+        ) as conectar,
+        _conexion(ruta) as conexion,
+    ):
+        _esperar(lambda: conexion.disponible() is None)
+        conexion.cambiar_modelo("vla_jepa")
+        _esperar(lambda: conexion.disponible() == agarre.SIN_SERVIDOR)
+        assert conexion.modelo == "vla_jepa"
+        assert json.loads(ruta.read_text()) == ajustes | {"modelo": "vla_jepa"}
+        conexion.cambiar_modelo("pi05")
+        _esperar(lambda: conexion.disponible() is None)
+        assert json.loads(ruta.read_text()) == ajustes
+        assert [llamada.args[0].endpoint for llamada in conectar.call_args_list] == [
+            DIRECCION,
+            "tcp/127.0.0.1:7448",
+            DIRECCION,
+        ]
+
+
+def test_fallo_al_reemplazar_conserva_modelo_y_archivo(tmp_path):
+    ruta = _ajustes(tmp_path)
+    original = ruta.read_bytes()
+    with _conectado(ruta, _cliente()) as conexion:
+        with (
+            patch.object(agarre.Path, "replace", side_effect=OSError),
+            pytest.raises(motor.OrdenNoPermitida, match="guardar"),
+        ):
+            conexion.cambiar_modelo("vla_jepa")
+        assert conexion.modelo == "pi05" and conexion.disponible() is None
+        assert ruta.read_bytes() == original
+        assert list(tmp_path.iterdir()) == [ruta]
+
+
 def test_respuesta_tardia_tras_cancelar(tmp_path):
     liberar = Event()
     cliente = _cliente()
@@ -271,6 +343,23 @@ def test_respuesta_tardia_tras_cancelar(tmp_path):
         nuevo.close()
 
 
+def test_una_peticion_anulada_no_tira_la_conexion_al_caducar():
+    conexion = agarre._Conexion()
+    conexion._modelo = agarre.MODELOS["pi05"]
+    cliente = Mock(present=True)
+    cliente.capabilities.execution_steps = conexion._modelo.cantidad
+    vieja = (monotonic() - 2 * agarre.PLAZO_S, {})
+
+    def anular(cliente, peticion):
+        peticion.anulada = True
+        conexion.parar()
+
+    conexion._inferir = anular
+    with patch.object(agarre, "SimpleQueue") as cola:
+        cola.return_value.get.return_value = agarre._Peticion(vieja, TAREA, True)
+        conexion._sesion(cliente)
+
+
 @pytest.mark.parametrize("valor", [np.nan, np.inf, -np.inf, None])
 def test_tanda_invalida_incluso_en_la_parte_descartada(tmp_path, valor):
     cliente = _cliente()
@@ -291,7 +380,7 @@ def test_tras_reconectar_no_continua_la_tanda_anterior(tmp_path):
     with _conectado(_ajustes(tmp_path), _cliente()) as conexion:
         piloto = conexion.piloto(ETIQUETA)(PLEGADO, _vista)
         _esperar(lambda: next(piloto)[HOMBRO] > PLEGADO[HOMBRO])
-        conexion._estado = SimpleQueue()
+        conexion._conexion.estado = SimpleQueue()
         with pytest.raises(motor.FalloAgarre, match="no responde"):
             next(piloto)
 
@@ -327,7 +416,7 @@ class _Simulacion:
         self.motor._articulaciones = tuple(motor.RANGO_BRAZO)
         self.motor._fase = "listo"
         self.brazo = Brazo(self.motor, carpeta / "soltar.json")
-        self.brazo._agarre._estado = self.peticiones
+        self.brazo._agarre._conexion.estado = self.peticiones
 
     def _observar(self):
         self.motor._observacion = self.postura | IMAGENES

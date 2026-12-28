@@ -80,6 +80,7 @@ MAX_ADELANTO_RELOJ_MS = 500.0
 LIMITE_VELOCIDAD_BASE = 1.0
 BRAZO_AUTONOMO = "autonomo"
 SALIDA_ANULADA = "Orden anulada por una parada. Repítela si aún la quieres."
+MODELOS_AGARRE = ("pi05", "vla_jepa")
 BRAZO_SIN_PARAR = "No se pudo parar el brazo. Todo queda en pausa."
 MAX_LONGITUD_LUGAR = 64
 
@@ -173,6 +174,8 @@ class ContextoServidor:
             raise ViajeRechazado(
                 "El brazo se está moviendo. Espera a que acabe o pulsa Parar."
             )
+        if (self.panel_brazo() or {}).get("ensenando"):
+            raise ViajeRechazado("Guarda o descarta antes el gesto que enseñas.")
         orden()
         self.cambio_plazo.set()
 
@@ -185,7 +188,7 @@ class ContextoServidor:
     def soltar(self):
         if self.navegacion.estado()["activo"]:
             raise ViajeRechazado("Hay un viaje en curso. Pulsa Parar antes de soltar.")
-        self._salir(self.brazo.soltar)
+        self._salir(partial(self.brazo.soltar, probar=True))
 
     def parar_viaje(self, mensaje="Viaje detenido por el operador."):
         self.version_base += 1
@@ -196,12 +199,12 @@ class ContextoServidor:
                 self.brazo.cancelar()
 
     def pausar(self):
-        gesto_en_marcha = self.brazo_moviendo()
+        en_marcha = self.brazo_moviendo() or self.navegacion.estado()["activo"]
         try:
             self.parar_viaje("Viaje cancelado por pausa.")
         finally:
-            # Cortar el gesto ya deja el motor en pausa y pedirla otra vez sería un error.
-            if gesto_en_marcha:
+            # Cortarlo puede dejar ya el motor en pausa y pedirla otra vez sería un error.
+            if en_marcha:
                 _pausar_si_listo(self.motor)
             else:
                 self.motor.pausar_seguimiento()
@@ -467,6 +470,12 @@ def _ordenar_brazo(contexto: ContextoServidor, orden: str) -> None:
     if contexto.brazo is None:
         raise ViajeRechazado("El brazo no está disponible.")
     try:
+        if orden in MODELOS_AGARRE:
+            if contexto.en_marcha():
+                raise ViajeRechazado(
+                    "Espera a que termine el movimiento o pulsa Parar."
+                )
+            return contexto.brazo.cambiar_modelo(orden)
         getattr(contexto if orden == "soltar" else contexto.brazo, orden)()
     except ValueError as error:
         raise ViajeRechazado(str(error)) from error
@@ -1031,6 +1040,14 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             )
         ),
         _ruta_accion("/api/base/parar", contexto, contexto.parar_viaje),
+        *(
+            _ruta_accion(
+                f"/api/brazo/modelo/{nombre}",
+                contexto,
+                partial(_ordenar_brazo, contexto, nombre),
+            )
+            for nombre in MODELOS_AGARRE
+        ),
         *(
             _ruta_accion(
                 f"/api/brazo/{orden}",

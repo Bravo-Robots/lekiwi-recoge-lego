@@ -521,7 +521,7 @@ class PruebasMotor(unittest.TestCase):
 
     def _reactivar(self, grabador, host):
         _fase(grabador, "pausado")
-        self.assertIn("pulsa p para seguir", grabador.estado()["mensaje"].lower())
+        self.assertNotIn("pulsa p para seguir", grabador.estado()["mensaje"].lower())
         cantidad = len(host.ordenes)
         _esperar(lambda: not grabador._impedimento_para_seguir())
         grabador.activar_seguimiento()
@@ -1102,6 +1102,10 @@ class PruebasLecturasAleatorias(unittest.TestCase):
         grabador._piloto = iter([grabador._orden | {motor.PINZA: 10.8}])
         grabador._cliente.send_action.side_effect = zmq.Again
         self._ver(grabador, frenada)
+        self.assertIsNotNone(grabador._espera_wifi)
+        grabador._detectar_cortes(
+            time.monotonic() + motor.CORTE_BREVE_S + motor.PERIODO
+        )
         self.assertEqual(grabador._fase, "pausado")
         grabador._cliente.send_action.side_effect = None
         grabador._cliente.send_action.reset_mock()
@@ -1812,6 +1816,232 @@ class PruebasBrazoSolo(unittest.TestCase):
                     self.grabador.escuchar_brazo(lambda *_: None)
                 if self.host.activo:
                     self._volver_al_leader()
+
+
+class PruebasOrdenEnPausa(unittest.TestCase):
+    def setUp(self):
+        self.reloj = self.enterContext(patch.object(motor, "time", wraps=time))
+        self.ahora = 10.0
+        self.postura = dict.fromkeys(motor.RANGO_BRAZO, 0.0) | motor.PLEGADO
+        self.grabador = motor.MotorGrabacion(motor.ConfigGrabacion(DIRECCION))
+        self.grabador._cliente = Mock()
+        self.grabador._articulaciones = tuple(motor.RANGO_BRAZO)
+        self.grabador._hilo = Mock()
+        self.grabador._maestro = None
+        self.enviar = self.grabador._cliente.send_action
+        self.enterContext(patch.object(motor, "_imagenes", return_value={}))
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+
+    def _paso(self, segundos=motor.PERIODO, nueva=True):
+        self.ahora += segundos
+        self.reloj.monotonic.return_value = self.ahora
+        if nueva:
+            vista = self.postura | motor.BASE_QUIETA | dict.fromkeys(CAMARAS)
+            self.grabador._cliente.get_observation.return_value = vista
+        self.grabador._paso()
+
+    def _salir(self):
+        self.grabador.iniciar_viaje()
+        self.grabador.mover_base(1, 0, 0, instante=self.ahora)
+        self._paso()
+        self._paso()
+        self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+
+    def test_sin_leader_ni_salto_desde_una_orden_anterior_lejana(self):
+        self.assertIn(motor.LEADER, self.grabador._cortes)
+        self.grabador._orden = self.postura | {HOMBRO: -50}
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self.enviar.assert_not_called()
+        self._salir()
+        self.assertEqual(self.grabador.estado()["brazo"], motor.SOSTENIDO)
+        self.assertEqual(self.grabador.estado()["fase"], "listo")
+        self.assertEqual(
+            self.enviar.call_args_list[0].args[0], self.postura | motor.BASE_QUIETA
+        )
+        self.assertEqual(_brazo(self.enviar.call_args.args[0]), self.postura)
+        self.grabador.pausar_seguimiento()
+        self._paso()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.assertEqual(
+            self.enviar.call_args.args[0], self.postura | motor.BASE_QUIETA
+        )
+
+    def test_arranca_con_el_leader_desenchufado(self):
+        config = motor.ConfigGrabacion(DIRECCION)
+        grabador = motor.MotorGrabacion(config)
+        cliente = self.grabador._cliente
+        cliente.action_features = motor.RANGO_BRAZO
+        with (
+            patch.object(motor, "ruta_estable", return_value="simulado"),
+            patch.object(motor, "conectar_cliente", return_value=cliente),
+            patch.object(motor, "Archivo") as archivo,
+            patch.object(motor, "conectar_maestro", side_effect=OSError("Sin USB")),
+            patch.object(threading.Thread, "start"),
+        ):
+            archivo.return_value.iniciar.return_value = []
+            grabador.iniciar()
+        self.addCleanup(grabador.cerrar)
+        self.grabador = grabador
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self.enviar.assert_not_called()
+        self._salir()
+
+    def test_con_pieza_mantiene_la_presion_sin_abrir(self):
+        self.postura[motor.PINZA] = PIEZA
+        self.grabador._orden = self.postura | {motor.PINZA: 1.5}
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self._salir()
+        self.assertEqual(self.enviar.call_args.args[0][motor.PINZA], 1.5)
+
+    def test_no_toma_el_mando_sin_saber_cuanto_aprieta_la_pinza(self):
+        self.postura[motor.PINZA] = PIEZA
+        self.grabador._orden = self.postura | {motor.PINZA: 1.5}
+        self.grabador._olvidar_postura()
+        for _ in range(motor.IMAGENES_QUIETAS - 1):
+            self._paso()
+            with self.assertRaisesRegex(motor.OrdenNoPermitida, "quieto"):
+                self.grabador.iniciar_viaje()
+        self._paso()
+        self._salir()
+        self.assertEqual(self.enviar.call_args.args[0][motor.PINZA], 1.5)
+
+    def test_una_pinza_vacia_que_tiembla_no_impide_tomar_el_mando(self):
+        self.grabador._orden = self.postura | {motor.PINZA: 1.5}
+        self.grabador._olvidar_postura()
+        self.postura[motor.PINZA] = 1.5
+        self._paso()
+        for paso in range(2 * motor.IMAGENES_QUIETAS):
+            self.postura[motor.PINZA] = 1.5 + (0.35 if paso % 2 else -0.35)
+            self._paso()
+        self.assertIsNone(self.grabador._pinza_quieta)
+        self._salir()
+
+    def test_escape_antes_del_primer_envio(self):
+        self.grabador.iniciar_viaje()
+        self.grabador.pausar_seguimiento()
+        self._paso()
+        self.enviar.assert_not_called()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+
+    def test_si_se_despliega_antes_del_primer_envio_no_manda_nada(self):
+        self.grabador.iniciar_viaje()
+        self.postura[HOMBRO] = -70
+        self._paso()
+        self.assertEqual(self.grabador.estado()["mensaje"], motor.DESPLEGADO)
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "desplegado.*Pulsa P"):
+            self.grabador.iniciar_viaje()
+        self.enviar.assert_not_called()
+
+    def test_rechaza_datos_viejos_corte_reconexion_y_episodio(self):
+        self._paso(motor.SIN_IMAGEN_MAXIMO + motor.PERIODO, nueva=False)
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "recientes"):
+            self.grabador.iniciar_viaje()
+        self._paso(motor.CADUCIDAD_DATOS, nueva=False)
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "cortado"):
+            self.grabador.iniciar_viaje()
+        self.grabador.reconectar()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Reconexión"):
+            self.grabador.iniciar_viaje()
+        self.grabador._reconexion = None
+        for fase in ("grabando", "revision", "guardando"):
+            self.grabador._fase = fase
+            with self.assertRaisesRegex(motor.OrdenNoPermitida, fase):
+                self.grabador.iniciar_viaje()
+        self.enviar.assert_not_called()
+
+    def test_no_interrumpe_la_ensenanza(self):
+        self.grabador._fase = "listo"
+        self.grabador.escuchar_brazo(Mock())
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "gesto"):
+            self.grabador.iniciar_viaje()
+        self.assertTrue(self.grabador.dejar_de_escuchar())
+        self.enviar.assert_not_called()
+
+    def test_un_segundo_sin_imagen_no_repite_velocidad_anterior(self):
+        self._salir()
+        antes = self.ahora
+        self.enviar.reset_mock()
+        registro = io.StringIO()
+        with redirect_stderr(registro):
+            self._paso(0.6, nueva=False)
+            self.assertEqual(self.grabador.estado()["mensaje"], motor.ESPERA_WIFI)
+            self.grabador.mover_base(1, 0, 0, instante=self.ahora)
+            self._paso(0.4)
+        self.assertIn("Inicio de corte", registro.getvalue())
+        self.assertIn(
+            "Fin de corte de imagen del robot, fase listo, duración 1.000 s",
+            registro.getvalue(),
+        )
+        self.grabador.mover_base(1, 0, 0, instante=antes)
+        self._paso()
+        for llamada in self.enviar.call_args_list:
+            self.assertEqual(llamada.args[0], self.postura | motor.BASE_QUIETA)
+        self.grabador.mover_base(1, 0, 0, instante=self.ahora)
+        self._paso()
+        self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+
+    def test_corte_largo_aunque_vuelva_la_imagen_en_el_mismo_ciclo(self):
+        self._salir()
+        self._paso(motor.CORTE_BREVE_S + motor.PERIODO)
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.assertEqual(
+            self.enviar.call_args.args[0], self.postura | motor.BASE_QUIETA
+        )
+
+    def test_fallo_breve_de_envio_no_salta_un_paso_de_soltar(self):
+        self._salir()
+        self.grabador.conducir(lambda orden, _: _tramo(orden, HOMBRO, -99))
+        self.enviar.side_effect = zmq.Again
+        self._paso()
+        fallida = self.enviar.call_args.args[0]
+        self.enviar.side_effect = None
+        self._paso()
+        self.assertEqual(
+            self.enviar.call_args.args[0], self.postura | motor.BASE_QUIETA
+        )
+        self._paso()
+        self.assertEqual(self.enviar.call_args.args[0], fallida)
+        self.assertEqual(self.grabador.lectura_brazo().fase, "moviendo")
+
+    def test_envio_cortado_con_imagen_viva_tambien_tiene_limite(self):
+        self._salir()
+        self.enviar.side_effect = zmq.Again
+        self._paso()
+        self._paso(0.5)
+        self.assertIsNotNone(self.grabador.estado()["espera_wifi"])
+        self._paso(motor.CORTE_BREVE_S)
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+
+    def test_un_retraso_corriente_no_frena_la_base(self):
+        self._salir()
+        self.enviar.reset_mock()
+        for _ in range(3):
+            self._paso(0.1, nueva=False)
+            self.grabador.mover_base(1, 0, 0, instante=self.ahora)
+            self._paso(nueva=False)
+            self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+        self.assertIsNone(self.grabador.estado()["espera_wifi"])
+
+    def test_la_vista_frontal_caduca_antes_que_la_conexion(self):
+        self.assertEqual(self.grabador.vista_frontal()[0], self.ahora)
+        self._paso(motor.CADUCIDAD_BASE + motor.PERIODO, nueva=False)
+        self.assertIsNone(self.grabador.vista_frontal())
+
+    def test_parar_en_plena_espera(self):
+        self._salir()
+        self._paso(motor.CADUCIDAD_DATOS + motor.PERIODO, nueva=False)
+        self.assertEqual(self.grabador.estado()["mensaje"], motor.ESPERA_WIFI)
+        self.grabador.terminar_viaje()
+        self._paso(nueva=False)
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.enviar.reset_mock()
+        self._paso()
+        self.enviar.assert_not_called()
 
 
 # --- Entrada ---

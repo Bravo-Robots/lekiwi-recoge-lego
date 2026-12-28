@@ -293,6 +293,17 @@ class MotorGrabacionFalso:
         with self._bloqueo:
             return self._fotogramas.get(camara)
 
+    def iniciar_viaje(self) -> None:
+        with self._bloqueo:
+            if self._fase == "pausado":
+                self._fase = "listo"
+                self._brazo = "sostenido"
+                self._mensaje = ""
+
+    def terminar_viaje(self) -> None:
+        with self._bloqueo:
+            self._velocidad_base = (0.0, 0.0, 0.0)
+
     def activar_seguimiento(self) -> None:
         with self._bloqueo:
             if self._fase != "pausado" and self._brazo != "sostenido":
@@ -392,7 +403,9 @@ class MotorGrabacionFalso:
             self._fotogramas_episodio = 0
             self._mensaje = "Demo descartada."
 
-    def mover_base(self, avance: float, lateral: float, giro: float) -> None:
+    def mover_base(
+        self, avance: float, lateral: float, giro: float, *, instante=None
+    ) -> None:
         with self._bloqueo:
             if self._fase != "listo":
                 raise OrdenNoPermitida("La base solo se puede mover en estado listo.")
@@ -420,7 +433,7 @@ class BrazoFalso:
     def _acabar_a_tiempo(self) -> None:
         if self._fase == "moviendo" and self._segundos() >= DURACION_GESTO_SEGUNDOS:
             self._fase = "hecho"
-            self._mensaje = "El brazo espera plegado. Pulsa P para volver al leader."
+            self._mensaje = "El brazo mantiene la postura. Puedes dar otra orden."
             self._motor.acabar_gesto(completo=True)
 
     def _exigir_ensenanza(self) -> None:
@@ -430,14 +443,19 @@ class BrazoFalso:
     def disponible(self) -> str:
         return "En la demo no hay agarre."
 
+    def cambiar_modelo(self, nombre: str) -> None:
+        raise OrdenNoPermitida(self.disponible())
+
     def coger(self, etiqueta: str) -> None:
         raise OrdenNoPermitida(self.disponible())
 
-    def soltar(self) -> None:
+    def soltar(self, *, probar=False) -> None:
         if self._ensenando:
             raise OrdenNoPermitida("Guarda o descarta antes el gesto que enseñas.")
         if not self._aprendido:
             raise OrdenNoPermitida(SIN_GESTO)
+        if probar:
+            self._motor.iniciar_viaje()
         self._motor.empezar_gesto()
         self._fase = "moviendo"
         self._inicio = time.monotonic()
@@ -479,6 +497,7 @@ class BrazoFalso:
     def panel(self) -> dict[str, Any]:
         self._acabar_a_tiempo()
         return {
+            "agarre": None,
             "aprendido": self._aprendido,
             "ensenando": self._ensenando,
             "moviendo": self._fase == "moviendo",

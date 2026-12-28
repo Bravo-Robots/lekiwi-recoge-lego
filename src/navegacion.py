@@ -6,7 +6,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import malla_vista
@@ -16,6 +16,7 @@ from recogida import IR_A_CAJA, MIRAR_A_CAJA, Recogida
 from viaje import (
     DEPOSITO,
     DESFASE_CAJA_GRADOS,
+    EDAD_MAXIMA_S,
     PARADA,
     VELOCIDAD_BASE_CM_S,
     VUELTA_GRADOS,
@@ -120,6 +121,8 @@ class Navegacion:
         self._salida = None
         self._inicio = None
         self._ultimo_plan = None
+        self._pausa_wifi = 0.0
+        self._ultimo_ciclo = None
 
     def _finalizar(self, mensaje):
         viaje, self._viaje = self._viaje, None
@@ -133,6 +136,8 @@ class Navegacion:
             self._motor.mover_base(*PARADA)
         except Exception as error:  # noqa: BLE001
             self._mensaje += f" No se pudo enviar la parada: {error}"
+        if viaje is not None:
+            self._motor.terminar_viaje()
         if isinstance(viaje, Recogida):
             self._parar_brazo(viaje)
 
@@ -158,10 +163,35 @@ class Navegacion:
         except Exception as error:  # noqa: BLE001
             self._mensaje += f" No se pudo parar el brazo: {error}"
 
+    def _ahora(self):
+        return self._reloj() - self._pausa_wifi
+
+    def _falta_vista(self, lectura, recuperada):
+        """Recién vuelta la wifi, el trípode aún no ha mirado dónde quedó el robot."""
+        if recuperada is None or self._reloj() - recuperada >= EDAD_MAXIMA_S:
+            return False
+        return lectura is None or lectura.instante <= recuperada
+
+    def _lectura_tras_corte(self, lectura, recuperada):
+        # Viaje y Recogida comparan sus plazos con las marcas del trípode.
+        if recuperada is not None and recuperada > self._ultimo_ciclo:
+            self._pausa_wifi += recuperada - self._ultimo_ciclo
+        self._ultimo_ciclo = self._reloj()
+        if lectura is None or (
+            recuperada is not None and lectura.instante <= recuperada
+        ):
+            return None
+        if not self._pausa_wifi:
+            return lectura
+        return replace(lectura, instante=lectura.instante - self._pausa_wifi)
+
     def _mover_hacia(self, viaje, lectura):
         viaje.marcha = self._velocidad / VELOCIDAD_BASE_CM_S
-        orden = viaje.actualizar(lectura, self._reloj())
-        self._motor.mover_base(*orden)
+        orden = viaje.actualizar(lectura, self._ahora())
+        if orden == PARADA:
+            self._motor.mover_base(*PARADA)
+        else:
+            self._motor.mover_base(*orden, instante=lectura.instante + self._pausa_wifi)
         # Una parada se admite siempre, así que no avisa de que hay pausa.
         if self._motor.estado()["fase"] != "listo":
             raise FinViaje(f"Viaje cancelado. {SOLO_LISTO}")
@@ -169,22 +199,34 @@ class Navegacion:
         self._distancia = viaje.distancia
         self._mensaje = _narrar(viaje)
 
+    def _continuar_plan(self, viaje, lectura, mensaje):
+        with self._cerrojo:
+            if self._viaje is not viaje or not self._pasos:
+                return False
+            if isinstance(viaje, Recogida):
+                self._resumenes.append(mensaje)
+            self._continuar(lectura)
+            return True
+
     def _paso(self, viaje):
         try:
             lectura = self._tripode.lectura_navegacion()
             with self._cerrojo:
                 if self._viaje is not viaje:
                     return False
+                estado = self._motor.estado()
+                recuperada = estado.get("wifi_recuperada")
+                esperando = estado.get("espera_wifi") is not None
+                if esperando or self._falta_vista(lectura, recuperada):
+                    self._motor.mover_base(*PARADA)
+                    return True
+                lectura = self._lectura_tras_corte(lectura, recuperada)
                 self._mover_hacia(viaje, lectura)
                 return True
         except Completado as fin:
             mensaje = str(fin)
-            with self._cerrojo:
-                if self._viaje is viaje and self._pasos:
-                    if isinstance(viaje, Recogida):
-                        self._resumenes.append(mensaje)
-                    self._continuar(lectura)
-                    return False
+            if self._continuar_plan(viaje, lectura, mensaje):
+                return False
         except FinViaje as fin:
             mensaje = str(fin)
         except Exception as error:  # noqa: BLE001
@@ -282,7 +324,7 @@ class Navegacion:
         raise ViajeRechazado(f"Acción desconocida: {paso['accion']}.")
 
     def _crear_viaje(self, paso, lectura):
-        ahora = self._reloj()
+        ahora = self._ahora()
         if paso["accion"] == "esperar":
             return Espera(paso["segundos"], ahora)
         validar_salida(lectura, ahora)
@@ -306,11 +348,18 @@ class Navegacion:
         if paso["accion"] == "velocidad":
             self._fijar_velocidad(paso["cm_s"])
         elif paso["accion"] == "guardar_inicio":
-            validar_salida(lectura, self._reloj())
+            validar_salida(lectura, self._ahora())
             self._inicio = lectura.robot
         else:
             return False
         return True
+
+    def _iniciar_viaje(self):
+        try:
+            self._motor.iniciar_viaje()
+        except Exception as error:
+            raise ViajeRechazado(str(error)) from error
+        self._ultimo_ciclo = self._reloj()
 
     def _empezar_paso(self, lectura):
         while self._pasos:
@@ -318,8 +367,10 @@ class Navegacion:
             if self._aplicar_ajuste(paso, lectura):
                 continue
             viaje = self._crear_viaje(paso, lectura)
-            self._motor.mover_base(*PARADA)
+            if self._viaje is None:
+                self._iniciar_viaje()
             self._viaje = viaje
+            self._motor.mover_base(*PARADA)
             self._destino = viaje.destino
             self._mensaje = viaje.tramo.nombre
             self._distancia = viaje.distancia
@@ -340,8 +391,9 @@ class Navegacion:
                 )
             if self._tripode is None:
                 raise ViajeRechazado("Trípode no disponible.")
-            if self._motor.estado()["fase"] != "listo":
-                raise ViajeRechazado(SOLO_LISTO)
+            fase = self._motor.estado()["fase"]
+            if fase not in ("pausado", "listo"):
+                raise ViajeRechazado(f"Orden no disponible en fase {fase}.")
             self._exigir_brazo_quieto()
             lectura = self._tripode.lectura_navegacion()
             if version_malla is not None and (
@@ -351,6 +403,7 @@ class Navegacion:
             self._pasos, self._exacta = deque(pasos), exacta
             self._total_pasos = len(pasos)
             self._plan_movido = False
+            self._pausa_wifi = 0.0
             previo = self._velocidad, self._inicio, self._salida
             try:
                 self._empezar_paso(lectura)

@@ -4,7 +4,9 @@ import json
 import math
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from queue import Empty, SimpleQueue
+from tempfile import NamedTemporaryFile
 from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
@@ -29,8 +31,11 @@ from conexion_lekiwi import ALTO_CAMARA, ANCHO_CAMARA
 from grabacion_dataset import TAMANOS, TRADUCCION
 from grabacion_motor import (
     BASE_QUIETA,
+    GIRO_PLEGADO,
     PERIODO,
+    PLEGADO,
     RANGO_BRAZO,
+    TOLERANCIA_PLEGADO,
     VELOCIDAD_BRAZO,
     FalloAgarre,
     OrdenNoPermitida,
@@ -47,14 +52,8 @@ PLAZO_S = 5.0
 REINTENTO_S = 2.0
 VIGILANCIA_S = 0.1
 PLEGADO_S = 1.0
-PLEGADO = {
-    "arm_shoulder_lift.pos": -102.5,
-    "arm_elbow_flex.pos": 95.5,
-    "arm_wrist_flex.pos": 72.2,
-}
-TOLERANCIA_GRADOS = 5
-GIRO_MAXIMO_GRADOS = 20
 SALIDA_GRADOS = 15
+AJUSTES_INVALIDOS = "Revisa la dirección y el modelo en agarre.json."
 SIN_AGARRE = "Todavía no sé agarrar piezas."
 SIN_SERVIDOR = (
     "El servidor de agarre no responde. Comprueba que esté encendido y conectado."
@@ -70,6 +69,7 @@ class _Modelo:
     camaras: dict[str, str]
     cantidad: int
     ejecutar: int
+    puerto: int
 
 
 @dataclass
@@ -87,9 +87,9 @@ class _Peticion:
 # --- Estado ---
 
 MODELOS = {
-    "pi05": _Modelo({"wrist": "left_wrist_0_rgb", "front": "base_0_rgb"}, 50, 25),
+    "pi05": _Modelo({"wrist": "left_wrist_0_rgb", "front": "base_0_rgb"}, 50, 25, 7447),
     "vla_jepa": _Modelo(
-        {"front": "exterior_1_left", "wrist": "exterior_2_left"}, 15, 15
+        {"front": "exterior_1_left", "wrist": "exterior_2_left"}, 15, 15, 7448
     ),
 }
 
@@ -226,7 +226,7 @@ class _Intento:
         if lejos >= SALIDA_GRADOS:
             self._salio = True
         giro = abs(postura["arm_shoulder_pan.pos"])
-        if not self._salio or lejos > TOLERANCIA_GRADOS or giro > GIRO_MAXIMO_GRADOS:
+        if not self._salio or lejos > TOLERANCIA_PLEGADO or giro > GIRO_PLEGADO:
             self._desde = None
             return False
         if self._desde is None:
@@ -234,38 +234,48 @@ class _Intento:
         return instante - self._desde >= PLEGADO_S
 
 
-# --- API pública ---
+def _guardar(ruta, ajustes):
+    with NamedTemporaryFile(
+        dir=ruta.parent, mode="w", encoding="utf-8", delete=False
+    ) as archivo:
+        temporal = Path(archivo.name)
+        try:
+            json.dump(ajustes, archivo, ensure_ascii=False, indent=2)
+            archivo.flush()
+            temporal.replace(ruta)
+        finally:
+            temporal.unlink(missing_ok=True)
 
 
-class Agarre:
-    def __init__(self, ruta):
+class _Conexion:
+    def __init__(self):
         self._parar = Event()
         self._hilo = None
-        self._estado: str | SimpleQueue[_Peticion] = SIN_AGARRE
-        self.configurado = True
-        try:
-            ajustes = json.loads(ruta.read_text(encoding="utf-8"))
-            nombre, direccion = ajustes["modelo"], ajustes["direccion"]
-            self._modelo = MODELOS[nombre]
-            if not isinstance(direccion, str) or not direccion.startswith("tcp/"):
-                raise ValueError
-            self._config = RemoteInferenceConfig(
-                deployment=f"lekiwi_{nombre}",
-                endpoint=direccion,
-                semantics=SEMANTICA,
-                mode="chunk",
-                chunk_merge="append",
-                encoding="jpeg",
-                handshake_timeout_s=PLAZO_S,
-                action_timeout_s=PLAZO_S,
-            )
-        except FileNotFoundError:
-            self.configurado = False
-            return
-        except (OSError, KeyError, TypeError, ValueError):
-            self._estado = "Revisa la dirección y el modelo en agarre.json."
-            return
-        self._estado = "Estoy conectando con el servidor de agarre."
+        self.estado: str | SimpleQueue[_Peticion] = SIN_AGARRE
+        self.nombre = None
+
+    def configurar(self, ajustes):
+        nombre, direccion = ajustes["modelo"], ajustes["direccion"]
+        self._modelo = MODELOS[nombre]
+        if not isinstance(direccion, str) or not direccion.startswith("tcp/"):
+            raise ValueError
+        equipo, _, puerto = direccion.rpartition(":")
+        if not equipo.removeprefix("tcp/") or not puerto.isdecimal():
+            raise ValueError
+        self._config = RemoteInferenceConfig(
+            deployment=f"lekiwi_{nombre}",
+            endpoint=f"{equipo}:{self._modelo.puerto}",
+            semantics=SEMANTICA,
+            mode="chunk",
+            chunk_merge="append",
+            encoding="jpeg",
+            handshake_timeout_s=PLAZO_S,
+            action_timeout_s=PLAZO_S,
+        )
+        self.nombre = nombre
+        self.estado = "Estoy conectando con el servidor de agarre."
+
+    def iniciar(self):
         self._hilo = Thread(target=self._conectar, name="agarre", daemon=True)
         self._hilo.start()
 
@@ -274,9 +284,10 @@ class Agarre:
             cliente = None
             try:
                 cliente = RemoteClient.connect(self._config)
-                self._sesion(cliente)
+                if not self._parar.is_set():
+                    self._sesion(cliente)
             except Exception as error:  # noqa: BLE001
-                self._estado = _motivo(error)
+                self.estado = _motivo(error)
             if cliente is not None:
                 with suppress(Exception):
                     cliente.close()
@@ -294,7 +305,7 @@ class Agarre:
         )
         # La identidad de la cola invalida también las tandas en curso al reconectar.
         peticiones = SimpleQueue()
-        self._estado = peticiones
+        self.estado = peticiones
         while not self._parar.is_set():
             if not cliente.present:
                 raise ConnectionError
@@ -304,7 +315,7 @@ class Agarre:
                 continue
             with suppress(RequestCancelled):
                 self._inferir(cliente, peticion)
-            if peticion.caducada():
+            if peticion.caducada() and not peticion.anulada:
                 raise TimeoutError
 
     def _inferir(self, cliente, peticion):
@@ -325,13 +336,65 @@ class Agarre:
         if not cancelada():
             peticion.respuesta = _acciones(self._modelo, tanda)
 
+    def parar(self):
+        self._parar.set()
+
+    def cerrar(self):
+        self.parar()
+        if self._hilo:
+            self._hilo.join()
+        self.estado = SIN_AGARRE
+
+
+# --- API pública ---
+
+
+class Agarre:
+    def __init__(self, ruta):
+        self._ruta = ruta
+        self._conexion = _Conexion()
+        self.configurado = True
+        try:
+            ajustes = json.loads(ruta.read_text(encoding="utf-8"))
+            self._conexion.configurar(ajustes)
+        except FileNotFoundError:
+            self.configurado = False
+            return
+        except (OSError, KeyError, TypeError, ValueError):
+            self._conexion.estado = AJUSTES_INVALIDOS
+            return
+        self._conexion.iniciar()
+
+    @property
+    def modelo(self):
+        return self._conexion.nombre
+
+    def cambiar_modelo(self, nombre):
+        if not self.configurado or nombre not in MODELOS:
+            raise OrdenNoPermitida(AJUSTES_INVALIDOS)
+        if nombre == self.modelo:
+            return
+        nueva = _Conexion()
+        try:
+            ajustes = json.loads(self._ruta.read_text(encoding="utf-8"))
+            ajustes["modelo"] = nombre
+            nueva.configurar(ajustes)
+            _guardar(self._ruta, ajustes)
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise OrdenNoPermitida(
+                "No he podido guardar el modelo en agarre.json."
+            ) from error
+        self._conexion.parar()
+        self._conexion = nueva
+        nueva.iniciar()
+
     def disponible(self) -> str | None:
-        estado = self._estado
+        estado = self._conexion.estado
         return estado if isinstance(estado, str) else None
 
     def piloto(self, etiqueta: str):
         """Genera órdenes sin esperar al servidor. Cerrar el generador anula la petición."""
-        sesion = self._estado
+        sesion = self._conexion.estado
         if isinstance(sesion, str):
             raise OrdenNoPermitida(sesion)
         tarea = _tarea(etiqueta)
@@ -339,7 +402,7 @@ class Agarre:
         def planificar(orden, ver):
             intento = _Intento(sesion, tarea)
             try:
-                while self._estado is sesion:
+                while self._conexion.estado is sesion:
                     vista = ver()
                     if intento.plegado(*vista):
                         return
@@ -352,7 +415,4 @@ class Agarre:
         return planificar
 
     def cerrar(self):
-        self._parar.set()
-        if self._hilo:
-            self._hilo.join()
-        self._estado = SIN_AGARRE
+        self._conexion.cerrar()

@@ -2,14 +2,25 @@
 
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 import agarre
 import gesto_soltar
-from agarre_test import DESPLEGADO, ETIQUETA, _ajustes, _cliente, _tanda
-from brazo import CORTADO, ENSENANDO, ESPERANDO, SIN_GESTO, Brazo
+import grabacion_motor
+from agarre_test import (
+    DESPLEGADO,
+    ETIQUETA,
+    PLEGADO,
+    _ajustes,
+    _cliente,
+    _postura,
+    _Simulacion,
+    _tanda,
+)
+from brazo import CORTADO, ENSENANDO, ESPERANDO, SIN_GESTO, Brazo, _piloto_recuperable
 from gesto_soltar import crear_gesto, escribir_gesto
 from gesto_soltar_test import APERTURA, SOBRE_LA_CAJA, _con, _ensenanza
 from grabacion_motor import PINZA, LecturaBrazo, OrdenNoPermitida
@@ -29,6 +40,7 @@ from grabacion_motor_test import (
 
 # --- Constantes ---
 
+GIRO_MUNECA = "arm_wrist_roll.pos"
 NATURAL = dict(zip(ARTICULACIONES, map(float, gesto_soltar.NATURAL)))
 CERRADA = 1.2
 PASO_LEADER = 4.0
@@ -56,7 +68,7 @@ class MotorFalso:
         escuchando, self.oyente = self.oyente is not None, None
         return escuchando
 
-    def conducir(self, planificar):
+    def conducir(self, planificar, *, probar=False):
         self.planificar = planificar
         self.lectura = LecturaBrazo("moviendo")
 
@@ -169,6 +181,30 @@ def test_ajustes_invalidos_no_impiden_usar_el_brazo(motor_falso, ruta):
     assert brazo.panel()["ensenando"]
 
 
+def test_selector_del_brazo_rechaza_cambio_en_movimiento(
+    motor_falso, ruta, monkeypatch
+):
+    _ajustes(ruta.parent)
+    monkeypatch.setattr(agarre.RemoteClient, "connect", lambda _: _cliente())
+    brazo = Brazo(motor_falso, ruta)
+    try:
+        _esperar(lambda: brazo.disponible() is None)
+        assert brazo.panel()["agarre"] == {"modelo": "pi05", "motivo": None}
+        motor_falso.lectura = LecturaBrazo("moviendo")
+        with pytest.raises(OrdenNoPermitida, match="moviendo"):
+            brazo.cambiar_modelo("vla_jepa")
+        assert brazo.panel()["agarre"]["modelo"] == "pi05"
+        motor_falso.lectura = LecturaBrazo()
+        brazo.cambiar_modelo("vla_jepa")
+        _esperar(lambda: brazo.disponible() == agarre.INCOMPATIBLE)
+        assert brazo.panel()["agarre"] == {
+            "modelo": "vla_jepa",
+            "motivo": agarre.INCOMPATIBLE,
+        }
+    finally:
+        motor_falso.cerrar()
+
+
 def test_servidor_caido_a_mitad_del_agarre(tmp_path, monkeypatch):
     cliente = _cliente()
     cliente.infer.side_effect = [_tanda(postura=DESPLEGADO), TimeoutError()]
@@ -217,6 +253,7 @@ def test_sabe_si_lleva_pieza(motor_falso, ruta, caso):
 def test_sin_gesto_no_suelta(motor_falso, ruta):
     brazo = Brazo(motor_falso, ruta)
     assert brazo.panel() == {
+        "agarre": None,
         "aprendido": False,
         "ensenando": False,
         "moviendo": False,
@@ -247,7 +284,7 @@ def test_soltar_empieza_moviendo_y_cancelar_llega_al_motor(motor_falso, aprendid
 
 def test_lejos_de_la_natural_es_una_orden_no_permitida(motor_falso, aprendido):
     lejos = dict.fromkeys(gesto_soltar.ARTICULACIONES, 0.0)
-    motor_falso.conducir = lambda planificar: planificar(lejos, dict)
+    motor_falso.conducir = lambda planificar, **_: planificar(lejos, dict)
     with pytest.raises(OrdenNoPermitida, match="lejos"):
         aprendido.soltar()
 
@@ -417,3 +454,97 @@ def test_parar_a_mitad_del_gesto_no_suelta_la_pieza(tmp_path):
         assert brazo.estado().lleva_pieza
         with pytest.raises(OrdenNoPermitida):
             brazo.soltar()
+
+
+def test_probar_en_pausa_sin_leader_y_escape(tmp_path):
+    ruta = tmp_path / "soltar.json"
+    escribir_gesto(crear_gesto(_ensenanza()), ruta)
+    with _sesion(tmp_path / "dataset", HostPlegado) as (motor, host):
+        host.maestro.falla = True
+        _esperar(lambda: "leader" in motor.estado()["mensaje"])
+        brazo = Brazo(motor, ruta)
+        brazo.soltar(probar=True)
+        _esperar(lambda: host.ordenes)
+        for nombre, valor in NATURAL.items():
+            assert host.ordenes[0][f"arm_{nombre}.pos"] == valor
+        brazo.cancelar()
+        _fase(motor, "pausado")
+        assert brazo.estado().fase == "quieto"
+
+
+def _cortar_wifi(simulacion):
+    motor = simulacion.motor
+    motor._ultima_lectura[grabacion_motor.IMAGEN] = simulacion.ahora
+    simulacion.ahora += 0.6
+    motor._postura_nueva = False
+    motor._detectar_cortes(simulacion.ahora)
+    motor._dirigir(None, simulacion.ahora)
+    assert motor.estado()["mensaje"] == "Wifi floja, espero…"
+    simulacion.ahora += 0.4
+    simulacion._observar()
+    motor._recibir(grabacion_motor.IMAGEN, simulacion.ahora)
+    motor._dirigir(None, simulacion.ahora)
+    assert motor.estado()["espera_wifi"] is None
+
+
+@pytest.fixture
+def agarre_simulado(tmp_path):
+    simulacion = _Simulacion(tmp_path)
+
+    def reloj():
+        return simulacion.ahora
+
+    with (
+        patch.object(grabacion_motor.time, "monotonic", reloj),
+        patch.object(agarre, "monotonic", reloj),
+    ):
+        yield simulacion
+
+
+@pytest.mark.parametrize("de_vuelta", [False, True])
+def test_un_segundo_de_corte_en_agarre_con_peticion_pendiente(
+    agarre_simulado, de_vuelta
+):
+    simulacion = agarre_simulado
+    motor = simulacion.motor
+    simulacion.iniciar()
+    primera = simulacion.hasta_peticion()
+    primera.respuesta = [_postura(DESPLEGADO)]
+    simulacion.pieza = PIEZA
+    if de_vuelta:
+        primera.respuesta.append(_postura(PLEGADO))
+    anterior = simulacion.hasta_peticion()
+    orden = dict(motor._orden)
+    limite = motor._limite_piloto
+    anterior.respuesta = [_postura(DESPLEGADO | {HOMBRO: -40})]
+    _cortar_wifi(simulacion)
+    assert anterior.anulada and motor._orden == orden
+    assert motor._limite_piloto == pytest.approx(limite + 1)
+    if not de_vuelta:
+        nueva = simulacion.hasta_peticion()
+        assert nueva.vista[0] > anterior.vista[0]
+        assert nueva.vista[1] is not anterior.vista[1]
+        assert motor._orden == orden
+        nueva.respuesta = [_postura(PLEGADO)]
+    while peticion := simulacion.hasta_peticion():
+        peticion.respuesta = [_postura(PLEGADO)]
+    assert simulacion.brazo.estado().fase == "hecho"
+    assert simulacion.brazo.estado().lleva_pieza
+
+
+def test_a_la_vuelta_no_acaba_con_la_muneca_girada():
+    plegado = grabacion_motor.PLEGADO | {"arm_shoulder_pan.pos": 0, GIRO_MUNECA: 0}
+    girada = plegado | {GIRO_MUNECA: grabacion_motor.GIRO_PLEGADO + 15}
+    vista = [0.0, plegado | {"arm_shoulder_lift.pos": -50}]
+
+    def enderezar(orden, _):
+        while orden[GIRO_MUNECA] > 0:
+            orden = orden | {GIRO_MUNECA: orden[GIRO_MUNECA] - 1}
+            yield orden
+
+    conducir = _piloto_recuperable(enderezar)
+    next(conducir(girada, lambda: vista))
+    vista[1] = girada
+    for orden in conducir(girada, lambda: vista):
+        vista[:] = vista[0] + grabacion_motor.PERIODO, orden
+    assert grabacion_motor.esta_plegado(vista[1])

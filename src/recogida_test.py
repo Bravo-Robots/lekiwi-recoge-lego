@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import recogida
 from malla import Postura
 from malla_test import _malla_real
 from odometria import Seguimiento
@@ -78,6 +79,9 @@ class _Brazo:
 
     def panel(self):
         return {"aprendido": self.aprendido}
+
+    def vista_frontal(self):
+        return None
 
     def _pedir(self, orden):
         assert not self.cancelado and self.actual.fase != "moviendo"
@@ -1157,3 +1161,29 @@ def test_coge_la_tapada_aunque_se_vea_su_vecina_pegada(numero):
     mundo.piezas = lambda: (pegada,)
     mundo.hasta(lambda: mundo.brazo.ordenes)
     assert mundo.brazo.ordenes == ["coger"]
+
+
+def test_se_centra_con_su_camara_antes_de_coger(monkeypatch):
+    ordenes = deque([(0.2, 0, 0), (0, 0.1, 0), PARADA, None])
+    ajuste = SimpleNamespace(actualizar=lambda *_: ordenes.popleft())
+    monkeypatch.setattr(recogida, "AjusteFrontal", lambda *_: ajuste)
+    mundo = _Mundo().iniciar(SOLO_COGER)
+    mundo.hasta(lambda: len(ordenes) == 3)
+    assert mundo.ultima_orden == (0.2, 0, 0)
+    mundo.ciclo()
+    assert mundo.ultima_orden == (0, 0.1, 0)
+    mundo.ciclo()
+    assert mundo.ultima_orden == PARADA and not mundo.brazo.ordenes
+    mundo.ciclo()
+    assert mundo.brazo.ordenes == ["coger"]
+
+
+def test_centrandose_recuerda_la_caja_que_deja_de_verse(monkeypatch):
+    vistas = []
+    ajuste = SimpleNamespace(actualizar=lambda *datos: vistas.append(datos) or PARADA)
+    monkeypatch.setattr(recogida, "AjusteFrontal", lambda *_: ajuste)
+    mundo = _Mundo().iniciar(SOLO_COGER)
+    mundo.hasta(lambda: vistas)
+    mundo.caja = None
+    mundo.ciclo()
+    assert vistas[-1][1].caja == CAJA

@@ -209,7 +209,14 @@ class Simulador:
     def estado(self):
         return {"fase": self.fase}
 
-    def mover_base(self, avance, lateral, giro):
+    def iniciar_viaje(self):
+        if self.fase == "pausado":
+            self.fase = "listo"
+
+    def terminar_viaje(self):
+        self.orden = PARADA
+
+    def mover_base(self, avance, lateral, giro, *, instante=None):
         if self.fase != "listo":
             raise OrdenNoPermitida("Motor en pausa.")
         self.orden = avance, lateral, giro
@@ -315,6 +322,11 @@ def _distancia_real(simulador, centro):
     return math.dist((simulador.robot.x, simulador.robot.y), centro)
 
 
+def _comprobar_centrado(simulador):
+    assert _distancia_real(simulador, CENTRO_CAJA) <= 1.5
+    assert abs(math.remainder(simulador.robot.angulo - RUMBO_CAJA, 360)) <= 2.5
+
+
 def _comprobar_recorrido(simulador):
     limite = simulador.reloj() + LIMITE_SIMULACION_S
     tramos = []
@@ -332,8 +344,12 @@ def _comprobar_recorrido(simulador):
             assert _distancia_real(simulador, CENTRO_CAJA) >= 18
         if tramo == modulo_viaje.GIRO:
             assert simulador.orden[:2] == (0, 0)
-        if tramo == modulo_viaje.SALIDA or _distancia_real(simulador, CENTRO_CAJA) < 18:
+        if tramo == modulo_viaje.SALIDA:
             assert simulador.orden[2] == 0
+        elif _distancia_real(simulador, CENTRO_CAJA) < 18:
+            desviado = abs(math.remainder(robot.angulo - RUMBO_CAJA, 360))
+            holgura = modulo_viaje.TOLERANCIA_LLEGADA_GRADOS + 3
+            assert simulador.orden[2] == 0 or desviado <= holgura
         if tramo == modulo_viaje.SALIDA:
             assert simulador.orden[0] <= 0
         simulador.avanzar(navegacion.PERIODO_CONTROL_S)
@@ -745,8 +761,7 @@ def test_deposito_con_ruido_retardo_ocultacion_y_salida(casilla, rumbo):
         modulo_viaje.ENTRADA,
     ]
     assert simulador.ocultaciones > 0
-    assert _distancia_real(simulador, CENTRO_CAJA) <= 3
-    assert abs(math.remainder(simulador.robot.angulo - RUMBO_CAJA, 360)) <= 5
+    _comprobar_centrado(simulador)
     simulador.control.ir("11g")
     assert simulador.control.estado()["destino"] == "G11"
     assert _comprobar_recorrido(simulador) == [modulo_viaje.SALIDA, modulo_viaje.MARCHA]
@@ -1151,25 +1166,36 @@ def test_giro_no_termina_con_cuatro_grados_y_medio():
 
 
 @pytest.mark.parametrize("deriva", [0.07, 0.3])
-def test_entrada_con_deriva_angular_solo_corrige_lejos_de_la_hoja(deriva):
+def test_entrada_con_deriva_angular_llega_centrada(deriva):
     inicio = replace(ESPERA, angulo=RUMBO_CAJA + 4.5)
     simulador = Simulador(inicio, caja=CAJA)
     simulador.control.ir("Depósito")
     simulador.hasta_tramo(modulo_viaje.ENTRADA)
     simulador.deriva_angular_por_cm = deriva
-    correcciones = []
-    while simulador.control.estado()["activo"]:
-        assert simulador.reloj() < LIMITE_SIMULACION_S
-        if simulador.orden[2]:
-            correcciones.append(_distancia_real(simulador, CENTRO_CAJA))
+    assert simulador.terminar() == "Destino alcanzado."
+    _comprobar_centrado(simulador)
+
+
+@pytest.mark.parametrize(
+    "error, gira", [(9, True), (-9, True), (11, False), (-11, False)]
+)
+def test_sobre_la_hoja_solo_retoca_el_rumbo(error, gira):
+    robot = Postura(*CENTRO_CAJA, RUMBO_CAJA)
+    lectura = LecturaNavegacion(0, MALLA, robot, CAJA)
+    viaje = modulo_viaje.Viaje(lectura, modulo_viaje.Llegada("Depósito"), 0)
+    giro = viaje._orden_tramo(replace(robot, angulo=RUMBO_CAJA + error))[2]
+    assert (giro * error < 0) if gira else giro == 0
+
+
+@pytest.mark.parametrize("falta, mensaje", [(2, "Destino alcanzado."), (6, "progreso")])
+def test_si_las_ruedas_no_afinan_vale_la_llegada_de_antes(falta, mensaje):
+    simulador = Simulador(replace(ESPERA, angulo=RUMBO_CAJA), caja=CAJA)
+    simulador.control.ir("Depósito")
+    simulador.hasta_tramo(modulo_viaje.ENTRADA)
+    while _distancia_real(simulador, CENTRO_CAJA) > falta:
         simulador.avanzar(navegacion.PERIODO_CONTROL_S)
-    assert correcciones and min(correcciones) >= 18
-    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
-    assert _distancia_real(simulador, CENTRO_CAJA) <= 3
-    error = abs(simulador.robot.angulo - RUMBO_CAJA)
-    assert error <= 10
-    if deriva == 0.3:
-        assert error > 5
+    simulador.traccion = simulador.traccion_giro = 0
+    assert mensaje in simulador.terminar()
 
 
 @pytest.mark.parametrize("lateral", [-8, 8])
@@ -1286,7 +1312,8 @@ def test_sobrepaso_respecto_al_objetivo_promediado_y_al_ultimo_centro(
         )
         assert control._paso(viaje) == (indice < 9 or not cancela)
     assert ("sobrepasó" in control.estado()["mensaje"]) == cancela
-    motor.mover_base.assert_called_with(*PARADA)
+    if cancela:
+        motor.mover_base.assert_called_with(*PARADA)
 
 
 def test_abandonar_zona_exige_haber_iniciado_ese_tramo_dentro():
@@ -1595,10 +1622,10 @@ def test_giro_rechaza_grados_invalidos(grados):
     control._lanzar.assert_not_called()
 
 
-def test_giro_exige_fase_lista_y_ningun_viaje_en_curso():
+def test_giro_exige_fase_disponible_y_ningun_viaje_en_curso():
     control, motor, _ = _control_manual(LecturaNavegacion(0, MALLA, INICIO))
-    motor.estado.return_value = {"fase": "pausado"}
-    with pytest.raises(ViajeRechazado, match="fase listo"):
+    motor.estado.return_value = {"fase": "grabando"}
+    with pytest.raises(ViajeRechazado, match="grabando"):
         control.girar(GIRO_DERECHA)
     motor.mover_base.assert_not_called()
     motor.estado.return_value = {"fase": "listo"}
@@ -2440,3 +2467,121 @@ def test_numero_duplicado_en_acercarse_avisa_y_no_mueve_el_robot():
     assert simulador.orden == PARADA
     assert not simulador.control.estado()["activo"]
     assert simulador.robot == inicio
+
+
+def test_solo_toma_el_mando_al_ejecutar_una_salida_valida():
+    lectura = LecturaNavegacion(0, MALLA, INICIO, version_malla="actual")
+    control, motor, _ = _control_manual(lectura)
+    motor.estado.return_value = {"fase": "pausado"}
+    with pytest.raises(ViajeRechazado, match="malla"):
+        control.ir(DESTINO, "antigua")
+    with pytest.raises(ViajeRechazado):
+        control.ir("Z99")
+    motor.iniciar_viaje.assert_not_called()
+    control.ir(DESTINO, "actual")
+    motor.iniciar_viaje.assert_called_once_with()
+    viaje = control._viaje
+    control.cancelar()
+    assert not control._paso(viaje)
+    motor.terminar_viaje.assert_called_once_with()
+    motor.mover_base.assert_called_with(*PARADA)
+
+
+@pytest.mark.parametrize("duracion", [1.0, 3.0])
+def test_wifi_detiene_viaje_y_exige_otra_lectura_antes_de_seguir(duracion):
+    simulador = Simulador()
+    simulador.fase = "pausado"
+    control = simulador.control
+    control.ir(DESTINO)
+    simulador.avanzar(1)
+    assert simulador.orden != PARADA
+    viaje = control._viaje
+    inicio = simulador.reloj()
+    estado = {"fase": "listo", "espera_wifi": inicio}
+    simulador.estado = lambda: estado
+    lectura = simulador.lectura_navegacion
+    simulador.lectura_navegacion = lambda: replace(
+        lectura(), robot=Postura(10, 10, 180)
+    )
+    simulador.avanzar(duracion)
+    assert simulador.orden == PARADA and viaje.saltos == 0
+    assert control._viaje is viaje
+    simulador.lectura_navegacion = lectura
+    estado.update(espera_wifi=None, wifi_recuperada=simulador.reloj())
+    simulador.avanzar(RETRASO_S)
+    assert simulador.orden == PARADA
+    assert simulador.terminar() == "Destino alcanzado."
+
+
+def test_la_espera_wifi_no_cuenta_como_atasco_ni_borra_el_atasco_anterior():
+    simulador = Simulador()
+    simulador.traccion = 0
+    simulador.control.ir(DESTINO)
+    simulador.avanzar(3)
+    estado = {"fase": "listo", "espera_wifi": simulador.reloj()}
+    simulador.estado = lambda: estado
+    simulador.avanzar(1)
+    estado.update(espera_wifi=None, wifi_recuperada=simulador.reloj())
+    assert "progreso" in simulador.terminar()
+    limite = modulo_viaje.PLAZO_PROGRESO_S + 1
+    assert simulador.reloj() == pytest.approx(limite, abs=0.1)
+
+
+def _ante_la_caja(distancia=2.5):
+    """A falta de afinar, con las ruedas sin dar más de sí."""
+    robot = Postura(CAJA.x - distancia, CAJA.y, RUMBO_CAJA)
+    lectura = LecturaNavegacion(0.0, MALLA, robot, CAJA)
+    viaje = modulo_viaje.Viaje(lectura, modulo_viaje.Llegada("Depósito"), 0.0)
+    assert viaje.tramo.nombre == modulo_viaje.ENTRADA
+    for paso in range(1, 10 * modulo_viaje.PLAZO_AFINAR_S):
+        viaje.actualizar(replace(lectura, instante=paso / 10), paso / 10)
+    return viaje, lectura
+
+
+def _fin_ante_la_caja(cambios, distancia=2.5):
+    viaje, lectura = _ante_la_caja(distancia)
+    with pytest.raises((modulo_viaje.FinViaje, modulo_viaje.Completado)) as fin:
+        for paso in range(10 * modulo_viaje.PLAZO_AFINAR_S, 80):
+            nueva = replace(lectura, instante=paso / 10, **cambios)
+            viaje.actualizar(nueva, paso / 10)
+    return fin.value
+
+
+@pytest.mark.parametrize("distancia", [2.5, 2.9])
+def test_si_no_afina_mas_da_la_llegada_por_buena(distancia):
+    assert isinstance(_fin_ante_la_caja({}, distancia), modulo_viaje.Completado)
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"caja": replace(CAJA, x=CAJA.x - 30)},
+        {"caja_dudosa": True},
+        {"robot": Postura(CAJA.x + 6, CAJA.y, RUMBO_CAJA)},
+        {"robot": Postura(CAJA.x - 25, CAJA.y, RUMBO_CAJA)},
+        {"robot": Postura(-50, -50, RUMBO_CAJA)},
+        {"robot": None},
+    ],
+)
+def test_sin_afinar_no_vale_una_llegada_dudosa(cambios):
+    assert isinstance(_fin_ante_la_caja(cambios), modulo_viaje.FinViaje)
+
+
+def test_junto_a_la_caja_medida_no_gira_aunque_el_objetivo_este_mas_lejos():
+    viaje, _ = _ante_la_caja()
+    viaje.ruta.obstaculos[modulo_viaje.malla.ID_CAJA] = (CAJA.x - 4.5, CAJA.y)
+    cerca = CAJA.x - modulo_viaje.FIN_CORRECCION_CM - 0.5
+    viaje.distancia = CAJA.x - cerca
+    assert viaje._orden_entrada(Postura(cerca, CAJA.y, RUMBO_CAJA + 30))[2] == 0
+
+
+def test_una_espera_que_acaba_al_volver_la_wifi_no_corta_el_plan():
+    simulador = Simulador()
+    pasos = [{"accion": "esperar", "segundos": 1}, {"accion": "ir", "casilla": DESTINO}]
+    simulador.control.ejecutar(pasos)
+    simulador.avanzar(0.95)
+    estado = {"fase": "listo", "espera_wifi": simulador.reloj()}
+    simulador.estado = lambda: estado
+    simulador.avanzar(0.5)
+    estado.update(espera_wifi=None, wifi_recuperada=simulador.reloj())
+    assert simulador.terminar() == "Destino alcanzado."

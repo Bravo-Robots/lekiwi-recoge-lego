@@ -2,12 +2,19 @@
 
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from agarre import Agarre
+from agarre import PLEGADO_S, SALIDA_GRADOS, Agarre
 from gesto_soltar import Ensenanza, escribir_gesto, leer_gesto
-from grabacion_motor import SOSTENIDO, FalloAgarre, OrdenNoPermitida
+from grabacion_motor import (
+    PLEGADO,
+    SOSTENIDO,
+    FalloAgarre,
+    OrdenNoPermitida,
+    esta_plegado,
+)
 
 # --- Constantes ---
 
@@ -21,7 +28,7 @@ ENSENANDO = (
     "Haz el gesto con el leader y, con el brazo otra vez plegado, pulsa Guardar."
 )
 CORTADO = "La enseñanza se ha cortado a mitad. Repite el gesto entero sin pausas."
-ESPERANDO = "El brazo espera plegado. Pulsa P para volver a moverlo con el leader."
+ESPERANDO = "El brazo mantiene la postura. Puedes dar otra orden."
 
 # --- Tipos ---
 
@@ -48,6 +55,37 @@ def _lleva_pieza(lectura):
 def _comprobar_agarre(lectura):
     if not _lleva_pieza(lectura):
         raise FalloAgarre("No he podido coger la pieza.")
+
+
+def _piloto_recuperable(planificar):
+    # Cada piloto nuevo pierde la salida del plegado. Si el corte fue de vuelta,
+    # hay que reconocer el final sin pedirle al modelo que agarre otra vez.
+    salio = False
+
+    def conducir(orden, ver):
+        nonlocal salio
+        volviendo = salio
+        desde = None
+        with closing(planificar(orden, ver)) as piloto:
+            while True:
+                instante, postura = ver()
+                salio |= any(
+                    abs(postura[clave] - valor) >= SALIDA_GRADOS
+                    for clave, valor in PLEGADO.items()
+                )
+                if volviendo and esta_plegado(postura):
+                    desde = instante if desde is None else desde
+                    if instante - desde >= PLEGADO_S:
+                        return
+                    yield orden
+                    continue
+                desde = None
+                orden = next(piloto, None)
+                if orden is None:
+                    return
+                yield orden
+
+    return conducir
 
 
 # --- API pública ---
@@ -78,20 +116,26 @@ class Brazo:
     def disponible(self) -> str | None:
         return self._agarre.disponible()
 
+    def cambiar_modelo(self, nombre: str) -> None:
+        with self._cerrojo:
+            if self._motor.lectura_brazo().fase == "moviendo":
+                raise OrdenNoPermitida("El brazo se está moviendo.")
+            self._agarre.cambiar_modelo(nombre)
+
     def coger(self, etiqueta: str) -> None:
         with self._cerrojo:
             self._exigir_sin_ensenanza()
-            piloto = self._agarre.piloto(etiqueta)
+            piloto = _piloto_recuperable(self._agarre.piloto(etiqueta))
             self._motor.conducir(piloto, comprobar_agarre=_comprobar_agarre)
             self._cogiendo = True
 
-    def soltar(self) -> None:
+    def soltar(self, *, probar=False) -> None:
         with self._cerrojo:
             self._exigir_sin_ensenanza()
             if self._gesto is None:
                 raise OrdenNoPermitida(SIN_GESTO)
             try:
-                self._motor.conducir(self._gesto.trayectoria)
+                self._motor.conducir(self._gesto.trayectoria, probar=probar)
                 self._cogiendo = False
             except ValueError as error:
                 raise OrdenNoPermitida(str(error)) from error
@@ -139,6 +183,9 @@ class Brazo:
             self._ensenanza = None
             self._mensaje = "" if self._gesto else SIN_GESTO
 
+    def vista_frontal(self):
+        return self._motor.vista_frontal()
+
     def panel(self) -> dict:
         """`segundos`: lo que se lleva enseñando o, si no, lo que dura el gesto al repetirlo."""
         with self._cerrojo:
@@ -148,6 +195,9 @@ class Brazo:
             if self._ensenanza:
                 segundos = time.monotonic() - self._desde
             return {
+                "agarre": {"modelo": self._agarre.modelo, "motivo": self.disponible()}
+                if self.agarre_configurado
+                else None,
                 "aprendido": self._gesto is not None,
                 "ensenando": self._ensenanza is not None,
                 "moviendo": lectura.fase == "moviendo",

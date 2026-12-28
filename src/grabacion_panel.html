@@ -687,6 +687,7 @@
       font-size: 13px;
     }
     .bloque-soltar .boton-accion { padding: 6px 12px; font-size: 14px; }
+    #bloque-agarre [aria-pressed="true"] { opacity: 1; cursor: default; }
     .bloque-soltar.en-marcha {
       padding: 6px 12px;
       border: 2px solid var(--ambar);
@@ -987,7 +988,7 @@
       <div class="tarjeta">
         <div class="titulo-seccion">
           <span>Control de grabación</span>
-          <span id="etiqueta-estado-base">Base: solo en listo</span>
+          <span id="etiqueta-estado-base">WASD / ZX: solo en listo</span>
         </div>
         <div class="rejilla-acciones">
           <button id="boton-principal" class="boton-accion accion-primaria ancho" type="button">
@@ -1073,10 +1074,16 @@
           <div id="error-viaje" role="alert"></div>
           <div class="aviso-viaje">Despeja el suelo. La base puede ir en L y no esquiva piezas.</div>
         </div>
+        <div id="bloque-agarre" class="bloque-soltar" role="group" aria-labelledby="titulo-agarre" hidden>
+          <span id="titulo-agarre">Política de agarre</span>
+          <button id="modelo-pi05" class="boton-accion" type="button" aria-pressed="false">pi0.5</button>
+          <button id="modelo-vla_jepa" class="boton-accion" type="button" aria-pressed="false">VLA-JEPA</button>
+          <span id="estado-agarre" role="status"></span>
+        </div>
         <div id="bloque-soltar" class="bloque-soltar" role="group" aria-labelledby="titulo-soltar" hidden>
           <span id="titulo-soltar">Soltar en la caja</span>
           <ol id="pasos-gesto">
-            <li>Lleva el robot al depósito, con el leader en marcha (P).</li>
+            <li>Lleva el robot al depósito. Para enseñar, activa el leader con P.</li>
             <li>Pulsa Enseñar y haz el gesto: extiende, suelta y pliega otra vez.</li>
             <li>Pulsa Guardar.</li>
           </ol>
@@ -1667,11 +1674,11 @@
     }
 
     function pausarConEscape() {
+      detenerMovimientoBase(true);
       const fase = aplicacion.estado?.fase;
       const activando = fase === "pausado" && aplicacion.accionEnCurso;
       const siguiendo = fase === "listo" && !leaderSuelto();
       if (!aplicacion.conectado || viajeEnCurso() || !(siguiendo || activando)) return;
-      detenerMovimientoBase(true);
       // Sin `ejecutarAccion`: descartaría la pausa si hay otra acción en curso.
       enviarOrden("/api/pausar", null, aplicacion.idSesionControl).catch(() => null);
     }
@@ -2029,7 +2036,7 @@
         : "Pausar seguimiento";
       const textoBase = fase === "listo"
         ? "Base: activa (WASD / ZX)"
-        : "Base: solo en listo";
+        : "WASD / ZX: solo en listo";
       elementos.etiquetaEstadoBase.textContent = textoBase;
     }
 
@@ -2394,8 +2401,9 @@
     function motivoBloqueoIr() {
       if (!aplicacion.conectado) return "Sin conexión con la base.";
       const fase = aplicacion.estado?.fase;
-      if (fase === "pausado") return "Base en pausa. Activa el seguimiento en Agarre o pulsa P.";
-      if (fase !== "listo") {
+      if (aplicacion.estado?.espera_wifi != null) return aplicacion.estado.mensaje;
+      if (aplicacion.estado?.reconexion?.en_curso) return "Reconectando…";
+      if (fase !== "listo" && fase !== "pausado") {
         const detalle = aplicacion.estado?.mensaje || "Espera a que la base esté lista.";
         return "Base bloqueada · " + (FASES_VISUALES[fase] || FASES_VISUALES.error).titulo + " · " + detalle;
       }
@@ -2409,11 +2417,14 @@
     function actualizarDisponibilidadIr() {
       const bloqueo = motivoBloqueoIr();
       const motivo = bloqueo || (elementos.campoCasilla.value.trim() ? "" : "Escribe una casilla o pulsa Depósito.");
-      const lista = aplicacion.conectado && aplicacion.estado?.fase === "listo";
+      const lista = aplicacion.conectado && aplicacion.estado?.fase === "listo"
+        && aplicacion.estado.espera_wifi == null;
       // Durante un viaje P lo pausa: aún no devuelve el leader.
       const salidaLeader = viajeEnCurso() ? "" : " (P lo recupera)";
       const mando = leaderSuelto() ? "El leader no manda" + salidaLeader : "Seguimiento activo";
-      const base = lista && !brazoMoviendo() ? "Base lista · " + mando + " · WASD / ZX" : "";
+      const enPausa = aplicacion.estado?.fase === "pausado" && !bloqueo;
+      const base = lista && !brazoMoviendo() ? "Base lista · " + mando + " · WASD / ZX"
+        : enPausa ? "Puedes dar una orden con el brazo plegado" : "";
       elementos.ordenesEstadoBase.textContent = [base, motivo].filter(Boolean).join(" · ");
       elementos.botonIr.disabled = Boolean(motivo);
       elementos.botonDeposito.disabled = Boolean(bloqueo);
@@ -2430,7 +2441,8 @@
 
     function pintarBrazo() {
       const viajando = viajeEnCurso();
-      const bloqueado = !aplicacion.conectado || viajando || aplicacion.ordenBrazoEnCurso;
+      const bloqueado = !aplicacion.conectado || viajando || aplicacion.ordenBrazoEnCurso
+        || !["listo", "pausado"].includes(aplicacion.estado?.fase) || Boolean(aplicacion.estado.reconexion?.en_curso);
       llamarModuloOpcional({ pintar: () => aplicacion.panelBrazo?.pintar(aplicacion.brazo, bloqueado, viajando) }, "pintar");
     }
 
@@ -2445,7 +2457,8 @@
         ? [viaje.destino, viaje.mensaje, distancia]
         : [viaje?.destino, distancia, viaje?.mensaje];
       if (viaje?.pasos > 1) partes.unshift("Paso " + viaje.paso + " de " + viaje.pasos);
-      elementos.estadoViaje.textContent = partes.filter(Boolean).join(" · ");
+      elementos.estadoViaje.textContent = aplicacion.estado?.espera_wifi != null
+        ? aplicacion.estado.mensaje : partes.filter(Boolean).join(" · ");
       llamarModuloOpcional({ seguirRobot }, "seguirRobot");
       pintarVelocidad();
       pintarCasillas();
@@ -2521,6 +2534,11 @@
       socket.close();
       mostrarErrorViaje(AVISO_FALLO_PARADA);
       actualizarViaje();
+    }
+
+    function pararTodo() {
+      detenerMovimientoBase(true);
+      pararViaje();
     }
 
     function casillaEscrita() {
@@ -3010,7 +3028,7 @@
         const escribiendoOrden = document.activeElement?.id === "voz-orden-escrita";
         if (esEscape || esPausa || (esEspacio && (viajeEnCurso() || !escribiendoOrden))) {
           evento.preventDefault();
-          if (!evento.repeat) pararViaje();
+          if (!evento.repeat) pararTodo();
           return true;
         }
       }
@@ -3311,7 +3329,7 @@
       elementos.botonMasLento.addEventListener("click", () => cambiarVelocidad(marchaVecina(-1)));
       elementos.botonMasRapido.addEventListener("click", () => cambiarVelocidad(marchaVecina(1)));
       elementos.botonDeposito.addEventListener("click", () => irACasilla(DEPOSITO));
-      elementos.botonPararViaje.addEventListener("click", pararViaje);
+      elementos.botonPararViaje.addEventListener("click", pararTodo);
       for (const [nombre, boton] of pestanas) {
         if (!boton) continue;
         boton.addEventListener("click", (evento) => {
@@ -3328,8 +3346,7 @@
     }
 
     function pararAlOcultar() {
-      pararViaje();
-      detenerMovimientoBase(true);
+      pararTodo();
     }
 
     function inicializarEventos() {
@@ -3431,7 +3448,7 @@
             enviar: enviarPanelAuxiliar,
             motivoBloqueo: motivoBloqueoIr,
             plan: (pasos) => ejecutarPlan(pasos),
-            parar: () => pararViaje(),
+            parar: () => pararTodo(),
             estaVisible: () => aplicacion.pestanaActiva === PESTANA_ORDENES && !document.hidden,
           });
         }

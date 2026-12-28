@@ -7,7 +7,9 @@ const RUTAS_GESTO = {
   "boton-guardar-gesto": "/api/brazo/guardar",
   "boton-descartar-gesto": "/api/brazo/descartar",
 };
+const MODELOS_AGARRE = ["pi05", "vla_jepa"];
 const NODOS_GESTO = [
+  "bloque-agarre", "estado-agarre", ...MODELOS_AGARRE.map((nombre) => "modelo-" + nombre),
   "bloque-soltar", "pasos-gesto", "estado-gesto", "segundos-gesto",
   "boton-probar-gesto", ...Object.keys(RUTAS_GESTO), "mensaje-brazo", "error-viaje",
 ];
@@ -15,7 +17,7 @@ const MILISEGUNDOS_POR_SEGUNDO = 1000;
 // Lo que puede tardar el segundo clic de un doble clic.
 const ESPERA_BOTONES_NUEVOS_MS = 500;
 const ESTADOS_GESTO = {
-  moviendo: "El brazo se mueve solo. Lo cortan Parar, Escape y P.",
+  moviendo: "El brazo se mueve solo. Pulsa Parar o Escape para detenerlo.",
   ensenando: "Enseñando",
   aprendido: "Gesto aprendido",
   nuevo: "",
@@ -38,6 +40,20 @@ function textoSegundos(situacion, segundos, transcurridos) {
   if (situacion === "ensenando") return `${segundos.toFixed(1).replace(".", ",")} s`;
   // Soltar tarda de 15 a 25 s: sin ver correr el tiempo parecería colgado.
   return `${Math.floor(transcurridos)} s de unos ${Math.ceil(segundos)} s`;
+}
+
+function pintarAgarre(nodos, agarre, bloqueado) {
+  nodos["bloque-agarre"].hidden = !agarre;
+  if (!agarre) return;
+  for (const nombre of MODELOS_AGARRE) {
+    const boton = nodos["modelo-" + nombre];
+    const activo = nombre === agarre.modelo;
+    boton.setAttribute("aria-pressed", activo);
+    boton.classList.toggle("accion-primaria", activo);
+    boton.classList.toggle("accion-pausa", !activo);
+    boton.disabled = bloqueado || activo;
+  }
+  escribirSiCambia(nodos["estado-agarre"], agarre.motivo || "Lista");
 }
 
 function pintarBotonesGesto(nodos, situacion, bloqueado) {
@@ -66,16 +82,19 @@ function montarBrazo(acciones) {
     momentoCambio = performance.now();
     accion();
   });
+  for (const nombre of MODELOS_AGARRE) {
+    vincular("modelo-" + nombre, () => acciones.ordenar("/api/brazo/modelo/" + nombre));
+  }
   vincular("boton-probar-gesto", acciones.probar);
   for (const [id, ruta] of Object.entries(RUTAS_GESTO)) {
     vincular(id, () => acciones.ordenar(ruta));
   }
   return {
     pintar(brazo, bloqueado, viajando) {
+      pintarAgarre(nodos, brazo?.agarre, bloqueado);
       nodos["bloque-soltar"].hidden = !brazo;
       // Un gesto rechazado llega dos veces: como error de la orden y como mensaje del brazo.
       const repetido = brazo?.mensaje === nodos["error-viaje"].textContent;
-      // En pleno viaje «pulsa P» sería falso: P lo pararía. De eso ya informa el viaje.
       const sobra = repetido || (viajando && !brazo?.moviendo);
       escribirSiCambia(nodos["mensaje-brazo"], sobra ? "" : brazo?.mensaje || "");
       if (!brazo) return;

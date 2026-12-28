@@ -73,10 +73,18 @@ RUTA_PLAN = "/api/base/plan"
 GIRO = {"accion": "girar", "grados": -90}
 RUTA_VELOCIDAD = "/api/base/velocidad"
 RUTA_PARAR_VIAJE = "/api/base/parar"
+RUTA_MODELO = "/api/brazo/modelo/"
 RUTA_SOLTAR = "/api/brazo/soltar"
 RUTAS_BRAZO = {
     orden: f"/api/brazo/{orden}"
-    for orden in ("ensenar", "guardar", "descartar", "soltar")
+    for orden in (
+        "ensenar",
+        "guardar",
+        "descartar",
+        "soltar",
+        "modelo/pi05",
+        "modelo/vla_jepa",
+    )
 }
 CASILLA = {"casilla": "g11"}
 MILISEGUNDOS = 1000
@@ -110,6 +118,7 @@ class MotorEspia:
         self.movimientos: list[tuple[float, float, float]] = []
         self.ultima_ficha: Any = None
         self.congelar_camara = False
+        self.viajando = False
 
     def iniciar(self) -> None:
         self.inicios += 1
@@ -141,6 +150,15 @@ class MotorEspia:
         if self.congelar_camara:
             return None
         return FOTOGRAMA_PRUEBA if camara in ("front", "wrist") else None
+
+    def iniciar_viaje(self) -> None:
+        self.viajando = True
+        if self.fase == "pausado":
+            self.fase = "listo"
+            self.brazo = "sostenido"
+
+    def terminar_viaje(self) -> None:
+        self.viajando = False
 
     def activar_seguimiento(self) -> None:
         if self.fase != "pausado":
@@ -177,7 +195,9 @@ class MotorEspia:
             raise OrdenNoPermitida("Nada que descartar")
         self.fase = "listo"
 
-    def mover_base(self, avance: float, lateral: float, giro: float) -> None:
+    def mover_base(
+        self, avance: float, lateral: float, giro: float, *, instante=None
+    ) -> None:
         if self.fase != "listo":
             raise OrdenNoPermitida("La base solo se mueve en listo")
         self.movimientos.append((avance, lateral, giro))
@@ -204,6 +224,9 @@ class BrazoEspia:
         if self.fallo:
             raise self.fallo
 
+    def cambiar_modelo(self, nombre):
+        self._anotar("modelo/" + nombre)
+
     def ensenar(self) -> None:
         self._anotar("ensenar")
 
@@ -213,7 +236,7 @@ class BrazoEspia:
     def descartar(self) -> None:
         self._anotar("descartar")
 
-    def soltar(self) -> None:
+    def soltar(self, *, probar=False) -> None:
         self._anotar("soltar")
         self.moviendo = True
 
@@ -434,10 +457,10 @@ class NavegacionTest(unittest.TestCase):
             self.assertEqual(
                 _salida(cliente, RUTA_IR, {}).status_code, HTTP_PETICION_INVALIDA
             )
-            self.assertEqual(
-                _salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_CONFLICTO
-            )
-            contexto = self._salir(cliente)
+            contexto = cliente.app.state.contexto
+            self.assertEqual(contexto.motor.fase, "pausado")
+            self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
+            self.assertEqual(contexto.motor.brazo, "sostenido")
             self.assertEqual(
                 _salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_CONFLICTO
             )
@@ -445,6 +468,22 @@ class NavegacionTest(unittest.TestCase):
                 self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
             self.assertFalse(contexto.navegacion.estado()["activo"])
             self.assertEqual(contexto.motor.movimientos[-1], PARADA)
+
+    def test_interpretar_latido_y_recargar_no_activan_la_base(self):
+        motor = MotorEspia()
+        with _panel_yolo(self.tripode, motor=motor) as (cliente, control):
+            control.send_json({"tipo": "latido"})
+            with patch("configuracion_ia.conexion_activa", return_value=None):
+                respuesta = cliente.post(
+                    "/api/voz/interpretar", json={"texto": "ve a G11"}
+                )
+            self.assertEqual(respuesta.status_code, HTTP_OK)
+            self.assertEqual(motor.fase, "pausado")
+            self.assertFalse(motor.viajando)
+            self.assertFalse(motor.movimientos)
+        with _panel_yolo(self.tripode, motor=motor):
+            self.assertEqual(motor.fase, "pausado")
+            self.assertFalse(motor.viajando)
 
     def test_velocidad(self):
         with _panel_yolo(self.tripode) as (cliente, _):
@@ -465,10 +504,7 @@ class NavegacionTest(unittest.TestCase):
                 respuesta = _salida(cliente, RUTA_PLAN, {"pasos": pasos})
                 self.assertEqual(respuesta.status_code, HTTP_PETICION_INVALIDA)
             orden = {"pasos": [GIRO, {"accion": "volver"}]}
-            self.assertEqual(
-                _salida(cliente, RUTA_PLAN, orden).status_code, HTTP_CONFLICTO
-            )
-            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+            self.assertEqual(cliente.app.state.contexto.motor.fase, "pausado")
             self.assertEqual(_salida(cliente, RUTA_PLAN, orden).status_code, HTTP_OK)
             contexto = cliente.app.state.contexto
             self.assertEqual(
@@ -652,6 +688,13 @@ class NavegacionTest(unittest.TestCase):
             self.assertFalse(contexto.navegacion.estado()["activo"])
             self.assertEqual(contexto.motor.movimientos[-1], PARADA)
 
+    def test_pausar_no_falla_si_cortar_el_viaje_ya_pausa_el_motor(self):
+        with _panel_yolo(self.tripode) as (cliente, _):
+            motor = self._salir(cliente).motor
+            with patch.object(motor, "terminar_viaje", motor.pausar_seguimiento):
+                self.assertEqual(cliente.post("/api/pausar").status_code, HTTP_OK)
+            self.assertEqual(motor.estado()["fase"], "pausado")
+
     def test_parar_invalida_una_salida_aun_leyendo_el_cuerpo(self):
         for preparar, orden in (
             (_accion_ir, CASILLA),
@@ -748,6 +791,26 @@ class BrazoTest(unittest.TestCase):
                 ):
                     respuesta = cliente.post(ruta, headers={cabecera: "otro"})
                     self.assertEqual(respuesta.status_code, esperado)
+            self.assertEqual(contexto.brazo.llamadas, [])
+
+    def test_no_cambia_modelo_con_brazo_o_viaje_en_marcha(self):
+        with self._panel() as (cliente, _, contexto):
+            respuesta = cliente.post(RUTA_MODELO + "vla_jepa")
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertEqual(contexto.brazo.llamadas, ["soltar"])
+        with self._panel(soltando=False) as (cliente, _, contexto):
+            self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
+            respuesta = cliente.post(RUTA_MODELO + "pi05")
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertNotIn("modelo/pi05", contexto.brazo.llamadas)
+
+    def test_no_cambia_modelo_durante_recogida_con_brazo_quieto(self):
+        with self._panel(soltando=False) as (cliente, _, contexto):
+            estado = contexto.navegacion.estado()
+            estado.update(activo=True, recogida={"fase": "buscando"})
+            with patch.object(contexto.navegacion, "estado", return_value=estado):
+                respuesta = cliente.post(RUTA_MODELO + "vla_jepa")
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
             self.assertEqual(contexto.brazo.llamadas, [])
 
     def test_cada_ruta_llega_al_brazo_y_devuelve_su_motivo(self):
@@ -1007,6 +1070,13 @@ class BrazoTest(unittest.TestCase):
 
             yield pedir, cliente.app.state.contexto
 
+    def test_demo_sin_agarre_rechaza_cambiar_modelo(self):
+        with self._demo() as (pedir, contexto):
+            self.assertIsNone(contexto.panel_brazo()["agarre"])
+            respuesta = pedir("modelo/vla_jepa")
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertEqual(respuesta.json(), {"error": contexto.brazo.disponible()})
+
     def test_demo_ensena_sin_robot(self):
         with self._demo() as (pedir, contexto):
             self.assertIn("pulsa P", pedir("ensenar").json()["error"])
@@ -1030,8 +1100,7 @@ class BrazoTest(unittest.TestCase):
             self.assertEqual(contexto.motor.estado()["brazo"], "autonomo")
             self.assertEqual(pedir(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
             self.assertEqual(contexto.motor.estado()["fase"], "pausado")
-            pedir("/api/activar")
-            pedir("soltar")
+            self.assertEqual(pedir("soltar").status_code, HTTP_OK)
             with patch("grabacion_demo.DURACION_GESTO_SEGUNDOS", 0):
                 self.assertFalse(contexto.panel_brazo()["moviendo"])
             estado = contexto.motor.estado()
@@ -1821,7 +1890,8 @@ console.log("JS_OK");
         motor = MotorEspia()
         configuracion = ConfiguracionServidor(puerto=8790, token="tok-integracion")
         aplicacion = crear_aplicacion(motor, configuracion)
-        with TestClient(aplicacion) as cliente:
+        opciones = {"use_uvloop": find_spec("uvloop") is not None}
+        with TestClient(aplicacion, backend_options=opciones) as cliente:
             js_conf = cliente.get(
                 "/configuracion_panel.js",
                 headers={"host": "127.0.0.1:8790"},
