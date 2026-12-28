@@ -1666,6 +1666,16 @@
       }
     }
 
+    function pausarConEscape() {
+      const fase = aplicacion.estado?.fase;
+      const activando = fase === "pausado" && aplicacion.accionEnCurso;
+      const siguiendo = fase === "listo" && !leaderSuelto();
+      if (!aplicacion.conectado || viajeEnCurso() || !(siguiendo || activando)) return;
+      detenerMovimientoBase(true);
+      // Sin `ejecutarAccion`: descartaría la pausa si hay otra acción en curso.
+      enviarOrden("/api/pausar", null, aplicacion.idSesionControl).catch(() => null);
+    }
+
     // --- Base móvil ---
 
     function algunaCamaraCongelada() {
@@ -3019,7 +3029,9 @@
       ) {
         pararViaje();
       }
-      if (procesarParadaOCampo(evento)) return;
+      const atendida = procesarParadaOCampo(evento);
+      if (evento.code === "Escape" && !evento.repeat) pausarConEscape();
+      if (atendida) return;
       if (tieneModificador(evento)) {
         detenerMovimientoBase(true);
         return;

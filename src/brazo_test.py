@@ -3,9 +3,12 @@
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+import agarre
 import gesto_soltar
+from agarre_test import DESPLEGADO, ETIQUETA, _ajustes, _cliente, _tanda
 from brazo import CORTADO, ENSENANDO, ESPERANDO, SIN_GESTO, Brazo
 from gesto_soltar import crear_gesto, escribir_gesto
 from gesto_soltar_test import APERTURA, SOBRE_LA_CAJA, _con, _ensenanza
@@ -13,7 +16,10 @@ from grabacion_motor import PINZA, LecturaBrazo, OrdenNoPermitida
 from grabacion_motor_test import (
     ARTICULACIONES,
     BASE,
+    COLORES_RGB,
+    HOMBRO,
     PIEZA,
+    TOLERANCIA_COLOR,
     HostConBrazo,
     _esperar,
     _espiar_envios,
@@ -36,6 +42,9 @@ class MotorFalso:
         self.oyente = None
         self.paradas = 0
         self.planificar = None
+
+    def al_cerrar(self, cerrar):
+        self.cerrar = cerrar
 
     def lectura_brazo(self):
         return replace(self.lectura, escuchando=self.oyente is not None)
@@ -128,14 +137,61 @@ def _ensenar_con_el_leader(brazo, host):
     return caja
 
 
+def _comprobar_camaras(muestra):
+    camaras = (
+        "observation.images.base_0_rgb",
+        "observation.images.left_wrist_0_rgb",
+    )
+    for clave, color in zip(camaras, COLORES_RGB.values()):
+        np.testing.assert_allclose(
+            muestra.features[clave][0, 0], color, atol=TOLERANCIA_COLOR
+        )
+
+
 # --- Pruebas ---
 
 
-def test_agarrar_todavia_no(motor_falso, ruta):
+def test_sin_ajustes_no_hay_agarre(motor_falso, ruta):
     brazo = Brazo(motor_falso, ruta)
-    assert brazo.disponible()
+    assert brazo.disponible() and not brazo.agarre_configurado
     with pytest.raises(OrdenNoPermitida, match="no sé agarrar"):
         brazo.coger("2x4 morado")
+
+
+def test_ajustes_invalidos_no_impiden_usar_el_brazo(motor_falso, ruta):
+    ruta.with_name("agarre.json").write_text("{")
+    brazo = Brazo(motor_falso, ruta)
+    assert brazo.agarre_configurado
+    assert "agarre.json" in brazo.disponible()
+    with pytest.raises(OrdenNoPermitida, match="agarre.json"):
+        brazo.coger(ETIQUETA)
+    brazo.ensenar()
+    assert brazo.panel()["ensenando"]
+
+
+def test_servidor_caido_a_mitad_del_agarre(tmp_path, monkeypatch):
+    cliente = _cliente()
+    cliente.infer.side_effect = [_tanda(postura=DESPLEGADO), TimeoutError()]
+    monkeypatch.setattr(agarre.RemoteClient, "connect", lambda _: cliente)
+    _ajustes(tmp_path)
+    with _sesion(tmp_path / "dataset", HostPlegado) as (motor, host):
+        host.topes.clear()
+        enviadas = _espiar_envios(motor)
+        brazo = Brazo(motor, tmp_path / "soltar.json")
+        motor.activar_seguimiento()
+        _esperar(lambda: enviadas and brazo.disponible() is None)
+        brazo.ensenar()
+        with pytest.raises(OrdenNoPermitida, match="Guarda o descarta"):
+            brazo.coger(ETIQUETA)
+        brazo.descartar()
+        brazo.coger(ETIQUETA)
+        _esperar(lambda: brazo.estado().fase == "fallo")
+        assert "no responde" in brazo.estado().motivo
+        assert motor.lectura_brazo().mando == "sostenido"
+        assert enviadas[-1][HOMBRO] == DESPLEGADO[HOMBRO]
+        assert all(orden[clave] == 0 for orden in enviadas for clave in BASE)
+        _comprobar_camaras(cliente.infer.call_args.args[0].observation)
+    cliente.close.assert_called_once()
 
 
 @pytest.mark.parametrize(

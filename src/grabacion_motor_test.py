@@ -1761,11 +1761,23 @@ class PruebasBrazoSolo(unittest.TestCase):
         self.assertIn("Control detenido", lectura.motivo)
         self.assertEqual(self.grabador.estado()["fase"], "error")
 
-    def test_ensenanza_sin_imagen_reciente_se_descarta(self):
+    def test_un_retraso_de_la_imagen_no_corta_la_ensenanza(self):
+        recibidas = []
+        self.grabador.escuchar_brazo(lambda *ciclo: recibidas.append(ciclo))
+        repetida = self.grabador._observacion
+        with patch.object(self.grabador._cliente, "get_observation", lambda: repetida):
+            _esperar(lambda: self.grabador.estado()["antiguedad_imagen_ms"] > 200)
+            cantidad = len(recibidas)
+        self.assertTrue(self.grabador.lectura_brazo().escuchando)
+        _esperar(lambda: len(recibidas) > cantidad)
+
+    def test_abrir_la_pinza_sin_imagen_corta_la_ensenanza(self):
         self.grabador.escuchar_brazo(lambda *_: None)
-        self.host.activo = False
-        _esperar(lambda: self.grabador.estado()["antiguedad_imagen_ms"] > 200)
-        self.assertFalse(self.grabador.lectura_brazo().escuchando)
+        repetida = self.grabador._observacion
+        with patch.object(self.grabador._cliente, "get_observation", lambda: repetida):
+            self.host.maestro.postura["gripper"] = 30
+            _esperar(lambda: not self.grabador.lectura_brazo().escuchando)
+        self.assertLess(self.grabador.estado()["antiguedad_imagen_ms"], 500)
 
     def test_pinza_en_transicion_no_indica_pieza(self):
         self.host.topes[motor.PINZA] = (PIEZA, 100)

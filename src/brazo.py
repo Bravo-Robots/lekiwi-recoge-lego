@@ -5,8 +5,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from agarre import Agarre
 from gesto_soltar import Ensenanza, escribir_gesto, leer_gesto
-from grabacion_motor import SOSTENIDO, OrdenNoPermitida
+from grabacion_motor import SOSTENIDO, FalloAgarre, OrdenNoPermitida
 
 # --- Constantes ---
 
@@ -15,7 +16,6 @@ RUTA = Path.home() / ".config" / "lekiwi" / "soltar.json"
 PINZA_CON_PIEZA = 4.3
 # Con el leader flojo, vacía también llega a 4,6, pero entonces está donde se le ordena.
 HOLGURA_CON_PIEZA = 2.0
-SIN_AGARRE = "Todavía no sé agarrar piezas."
 SIN_GESTO = "Todavía no sé soltar la pieza. Enséñame el gesto con el leader."
 ENSENANDO = (
     "Haz el gesto con el leader y, con el brazo otra vez plegado, pulsa Guardar."
@@ -33,6 +33,23 @@ class EstadoBrazo:
     lleva_pieza: bool = False
 
 
+# --- Internas ---
+
+
+def _lleva_pieza(lectura):
+    return (
+        lectura.pinza is not None
+        and lectura.pinza_ordenada is not None
+        and lectura.pinza >= PINZA_CON_PIEZA
+        and lectura.pinza - lectura.pinza_ordenada >= HOLGURA_CON_PIEZA
+    )
+
+
+def _comprobar_agarre(lectura):
+    if not _lleva_pieza(lectura):
+        raise FalloAgarre("No he podido coger la pieza.")
+
+
 # --- API pública ---
 
 
@@ -44,27 +61,38 @@ class Brazo:
         self._ensenanza = None
         self._desde = 0.0
         self._gesto = None
+        self._cogiendo = False
+        self._agarre = Agarre(self._ruta.with_name("agarre.json"))
+        if self._agarre.configurado:
+            motor.al_cerrar(self._agarre.cerrar)
         try:
             self._gesto = leer_gesto(self._ruta)
             self._mensaje = "" if self._gesto else SIN_GESTO
         except ValueError as error:
             self._mensaje = str(error)
 
+    @property
+    def agarre_configurado(self) -> bool:
+        return self._agarre.configurado
+
     def disponible(self) -> str | None:
-        return SIN_AGARRE
+        return self._agarre.disponible()
 
     def coger(self, etiqueta: str) -> None:
-        raise OrdenNoPermitida(self.disponible())
+        with self._cerrojo:
+            self._exigir_sin_ensenanza()
+            piloto = self._agarre.piloto(etiqueta)
+            self._motor.conducir(piloto, comprobar_agarre=_comprobar_agarre)
+            self._cogiendo = True
 
     def soltar(self) -> None:
         with self._cerrojo:
-            self._olvidar_ensenanza_cortada()
-            if self._ensenanza:
-                raise OrdenNoPermitida("Guarda o descarta antes el gesto que enseñas.")
+            self._exigir_sin_ensenanza()
             if self._gesto is None:
                 raise OrdenNoPermitida(SIN_GESTO)
             try:
                 self._motor.conducir(self._gesto.trayectoria)
+                self._cogiendo = False
             except ValueError as error:
                 raise OrdenNoPermitida(str(error)) from error
 
@@ -73,13 +101,7 @@ class Brazo:
 
     def estado(self) -> EstadoBrazo:
         lectura = self._motor.lectura_brazo()
-        lleva = (
-            lectura.pinza is not None
-            and lectura.pinza_ordenada is not None
-            and lectura.pinza >= PINZA_CON_PIEZA
-            and lectura.pinza - lectura.pinza_ordenada >= HOLGURA_CON_PIEZA
-        )
-        return EstadoBrazo(lectura.fase, lectura.motivo, lleva)
+        return EstadoBrazo(lectura.fase, lectura.motivo, _lleva_pieza(lectura))
 
     def ensenar(self) -> None:
         with self._cerrojo:
@@ -133,6 +155,11 @@ class Brazo:
                 "mensaje": self._mensaje_actual(lectura),
             }
 
+    def _exigir_sin_ensenanza(self):
+        self._olvidar_ensenanza_cortada()
+        if self._ensenanza:
+            raise OrdenNoPermitida("Guarda o descarta antes el gesto que enseñas.")
+
     def _olvidar_ensenanza_cortada(self):
         """Tras una pausa o un corte, el motor deja de pasar lo que hace el leader."""
         if self._ensenanza and not self._motor.lectura_brazo().escuchando:
@@ -143,7 +170,7 @@ class Brazo:
         if self._ensenanza:
             return ENSENANDO
         if lectura.fase == "moviendo":
-            return "Soltando la pieza."
+            return "Cogiendo la pieza." if self._cogiendo else "Soltando la pieza."
         if lectura.motivo:
             return lectura.motivo
         if lectura.mando == SOSTENIDO:

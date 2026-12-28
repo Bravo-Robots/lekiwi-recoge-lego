@@ -1320,7 +1320,7 @@ async function probarInterrupciones() {
   lienzo.listeners.pointerdown(evento);
   pulsarTecla("Escape");
   lienzo.listeners.pointerup(evento);
-  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/parar"]);
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), ["/api/base/parar", "/api/pausar"]);
   lienzo.listeners.pointerdown(evento);
   listeners["win:blur"]();
   lienzo.listeners.pointerup(evento);
@@ -1333,7 +1333,7 @@ async function probarInterrupciones() {
   await vaciarMicrotareas();
   assert.strictEqual(aplicacion.geometriaTripode, null);
   pulsarCasilla(evento);
-  assert.strictEqual(peticiones.length, 1);
+  assert.strictEqual(peticiones.length, 2);
   console.log("JS_OK");
 }
 
@@ -1633,6 +1633,38 @@ ESCENARIO_BRAZO_P_NO_SE_PIERDE_JS = """
   }
   console.log("JS_OK");
 })();
+"""
+
+ESCENARIO_ESCAPE_PAUSA_JS = """
+informar(gestoAprendido);
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/base/parar", "/api/pausar"]);
+informar(gestoAprendido, { fase: "pausado" });
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+informar(gestoAprendido, { modo: "sostenido" });
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+informar(gestoAprendido);
+cambiarPestana("agarre");
+rutas();
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/pausar"]);
+document.activeElement = elementos.campoLugar;
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/pausar"]);
+document.activeElement = null;
+informar(gestoAprendido, { fase: "pausado" });
+pulsarTecla("KeyP");
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/activar", "/api/pausar"]);
+informar(gestoAprendido);
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), ["/api/pausar"]);
+informar(gestoAprendido, { fase: "grabando" });
+pulsarTecla("Escape");
+assert.deepStrictEqual(rutas(), []);
+console.log("JS_OK");
 """
 
 ESCENARIO_BRAZO_CORTES_JS = """
@@ -2132,6 +2164,9 @@ class GrabacionPanelFichasTest(unittest.TestCase):
 
     def test_todo_lo_que_para_la_base_corta_el_gesto(self):
         self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_CORTES_JS)
+
+    def test_escape_pausa_el_brazo_si_nada_se_mueve_solo(self):
+        self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_ESCAPE_PAUSA_JS)
 
     def test_brazo_sostenido_dice_que_p_recupera_el_leader(self):
         self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_BRAZO_SOSTENIDO_JS)

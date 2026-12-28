@@ -296,6 +296,15 @@ def test_vuelve_a_elegir_desde_la_caja_y_refleja_el_viaje():
     assert mundo.viajes == [CERCA, DEPOSITO, LEJOS, DEPOSITO, ARRIBA, DEPOSITO]
 
 
+def test_servidor_no_disponible_impide_salir_a_recorrer():
+    mundo = _Mundo()
+    mundo.brazo.agarre_configurado = True
+    mundo.brazo.disponible = lambda: "El servidor de agarre no responde."
+    with pytest.raises(ViajeRechazado, match="servidor de agarre no responde"):
+        mundo.iniciar()
+    assert not mundo.viajes and not mundo.brazo.ordenes
+
+
 def test_sin_agarre_con_ruido_y_piezas_que_se_mueven():
     mundo = _Mundo((CERCA, LEJOS, DENTRO))
     mundo.brazo.entrenado = False

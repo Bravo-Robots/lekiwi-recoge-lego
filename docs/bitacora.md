@@ -90,3 +90,13 @@
 - **Norte, sur, este y oeste** rotulados en la malla: norte es la fila 13 y este, la letra M. Sirven para moverse, girar y elegir pieza.
 - **Entrenamiento del agarre** en el GX10, con las 116 demos buenas: pi0.5 y VLA-JEPA, que sustituye a GR00T. Lanzado hoy.
 - Pendiente: todo lo anterior con el robot. Nada de esta sección se ha probado aún fuera de la simulación.
+
+## 28-dic-2026 · Primer gesto de soltar y agarre con el modelo
+
+- **Los dos modelos de agarre están entrenados:** pi0.5 (8.000 pasos) y VLA-JEPA (12.000).
+- **Con el robot:** funciona P, con el brazo sujeto y sin saltos al volver al leader. El botón Depósito dejó el robot a 2,6 cm y 2° de su sitio, tras un primer intento cancelado a 28 cm por no ver su ArUco. El gesto de soltar quedó enseñado sobre la caja: 15 segundos al repetirlo.
+- **Problema:** la primera enseñanza se cortó sola a mitad. Bastaba con que una imagen tardase más de 0,1 s, y la wifi tiene picos así. Ahora solo se corta si en ese hueco el leader se mueve más de 10 grados o abre la pinza, o si pasa medio segundo sin imagen.
+- **Escape** solo cortaba lo que el robot hacía solo. Ahora, si no hay nada en marcha, también pausa el leader, desde cualquier pestaña y aunque se esté escribiendo.
+- **Coger con el modelo:** la app manda al GX10 la postura y las dos imágenes, recibe una tanda de movimientos, ejecuta una parte y vuelve a preguntar. Va a 24 grados por segundo como mucho, con los mismos frenos que el gesto de soltar. Termina cuando el brazo se pliega, sin tiempo fijo, y mira si la pinza lleva algo. Si el modelo deja de responder, el brazo se queda donde está.
+- En simulación, con los movimientos de las 119 demos, detecta el final en todas y tarda de 34 a 69 segundos por pieza con pi0.5. Pendiente: probarlo con el robot.
+- **Examen sin robot de pi0.5,** servido desde el GX10, con 20 momentos de 5 demos usadas al entrenar: responde en 0,3 s y sus movimientos se quedan a 1,8 de los de la demo (quedarse quieto daría 6,2). Con las cámaras cambiadas sube a 3,2, así que el orden es el correcto.

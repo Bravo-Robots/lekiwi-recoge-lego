@@ -98,9 +98,7 @@ class Recogida:
         self._brazo = mundo.brazo
         self._solo_deposito = paso["accion"] == "depositar"
         self._depositar = paso.get("depositar", True)
-        self._sin_agarre = (
-            not self._solo_deposito and self._brazo.disponible() is not None
-        )
+        self._sin_agarre = self._solo_recorrido()
         cantidad = paso.get("cuantas", 1)
         self._total = None if cantidad == "todas" else cantidad
         self._hechas = 0
@@ -125,6 +123,14 @@ class Recogida:
         self._caja = lectura.caja
         if self._solo_deposito:
             self._girar_a_caja(lectura, ahora)
+
+    def _solo_recorrido(self):
+        if self._solo_deposito:
+            return False
+        motivo = self._brazo.disponible()
+        if motivo and getattr(self._brazo, "agarre_configurado", False):
+            raise ViajeRechazado(motivo)
+        return motivo is not None
 
     def _validar_brazo(self):
         estado = self._brazo.estado()
