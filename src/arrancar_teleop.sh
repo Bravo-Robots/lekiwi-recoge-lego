@@ -12,7 +12,7 @@ case "$MODO" in
   *) echo "Modo desconocido: $MODO (solo grabar)"; exit 1 ;;
 esac
 DESTINO="lekiwi@$IP"
-ENTORNO_PC="$HOME/miniforge3/envs/lerobot/bin"
+ENTORNO_PC="${LEKIWI_ENTORNO:-$HOME/miniforge3/envs/lerobot/bin}"
 PYTHON_PC="$ENTORNO_PC/python"
 export PATH="$ENTORNO_PC:$PATH"
 PUERTO_ORDENES=5555

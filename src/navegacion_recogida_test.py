@@ -1,5 +1,6 @@
 """Recoger y depositar de punta a punta: motor, trípode y brazo simulados."""
 
+import itertools
 import json
 import math
 import random
@@ -11,22 +12,30 @@ import cv2
 import numpy as np
 import pytest
 
+import ajuste_caja
 import malla_vista
+from ajuste_caja_test import CAJA as CAJA_FRONTAL
+from ajuste_caja_test import DISTANCIA_CM as DISTANCIA_LECTURA_CM
+from ajuste_caja_test import ROBOT as ANTE_MARCADOR
+from ajuste_caja_test import imagen_frontal
 from malla import Postura
 from navegacion_test import CAJA, CENTRO_CAJA, MALLA, OrdenNoPermitida, Simulador
 from numeros_pieza import MISMA_PIEZA_CM
 from odometria import Odometria
 from piezas_malla import MemoriaPiezas, PiezaSituada
 from plan_ordenes import validar_plan
+from recogida import PLAZO_TAPADO_S, SIN_SITUAR
 from seleccion_piezas import ALTURA_ROBOT_CM
 from viaje import (
     PARADA,
     RADIO_LLEGADA_CM,
+    SALIDA,
     SEPARACION_PIEZA_CM,
     SEPARACION_RAPIDA_CM,
     SEPARACION_VIGILANCIA_CM,
     TOLERANCIA_GIRO_GRADOS,
     ViajeRechazado,
+    desplazado,
 )
 
 # --- Constantes ---
@@ -40,12 +49,16 @@ RUIDO_PIEZA_CM = 0.4
 INICIO = Postura(85, 35, 90)
 MORADAS = (("2x4 morado", 65, 65), ("2x2 morado", 35, 95), ("2x4 morado", 85, 105))
 AZUL = ("2x2 azul", 25, 35)
+BLANCA = ("2x4 blanco", 25, 65)
 TODAS = {"accion": "recoger", "cuantas": "todas"}
 UNA = {"accion": "recoger"}
 SIN_SABER = "Todavía no sé agarrarlas."
 FASES = ("yendo", "cogiendo", "llevando", "soltando")
 SEMILLA = 24
 SECUENCIAS = 12
+AVISO_CAJA = "No he podido leer el ArUco 4 con la cámara de abajo."
+GIRO_INICIAL = -20
+RUMBO_MEDIDO = 1
 
 
 # --- Tipos ---
@@ -56,6 +69,7 @@ class _Estado:
     fase: str = "quieto"
     motivo: str = ""
     lleva_pieza: bool = False
+    recuperable: bool = False
 
 
 class _Brazo:
@@ -96,7 +110,10 @@ class _Brazo:
         if not self.aprendido:
             raise OrdenNoPermitida("Todavía no sé soltar.")
         self._empezar("soltar")
-        assert self.mundo.distancia(CENTRO_CAJA) <= RADIO_LLEGADA_CM + 1
+        assert (
+            self.mundo.distancia((self.mundo.caja.x, self.mundo.caja.y))
+            <= RADIO_LLEGADA_CM + 1
+        )
 
     def cancelar(self):
         if self.actual.fase == "moviendo":
@@ -200,12 +217,12 @@ class _Mundo(Simulador):
 
     def _comprobar_sitio(self):
         assert malla_vista.dentro_malla(MALLA, self.robot, -1)
-        rumbo = math.radians(CAJA.angulo - 90)
-        fondo = (self.robot.x - CAJA.x) * math.cos(rumbo) + (
-            self.robot.y - CAJA.y
+        rumbo = math.radians(self.caja.angulo - 90)
+        fondo = (self.robot.x - self.caja.x) * math.cos(rumbo) + (
+            self.robot.y - self.caja.y
         ) * math.sin(rumbo)
-        lateral = (self.robot.y - CAJA.y) * math.cos(rumbo) - (
-            self.robot.x - CAJA.x
+        lateral = (self.robot.y - self.caja.y) * math.cos(rumbo) - (
+            self.robot.x - self.caja.x
         ) * math.sin(rumbo)
         if abs(lateral) < SEPARACION_VIGILANCIA_CM:
             assert fondo <= RADIO_LLEGADA_CM + 2
@@ -251,14 +268,161 @@ def _entrenado(**opciones):
     return mundo
 
 
+def _con_hoja_combada(giro=GIRO_INICIAL):
+    inicio = replace(ANTE_MARCADOR, angulo=giro)
+    mundo = _entrenado(inicio=inicio, caja=CAJA_FRONTAL, piezas=[])
+
+    def medir(postura, error_rumbo=0):
+        if postura is not mundo.robot:
+            return postura
+        rumbo = postura.angulo + error_rumbo
+        desvio = malla_vista.DESVIO_CENTRO_CM["robot"]
+        hoja = desplazado((postura.x, postura.y), postura.angulo, -desvio)
+        return Postura(*desplazado(hoja, rumbo, desvio), rumbo)
+
+    mundo.error_rumbo = RUMBO_MEDIDO - giro
+    mundo._medir = medir
+    mundo.brazo.actual.lleva_pieza = True
+    mundo.brazo.vista_frontal = lambda: (mundo.reloj(), imagen_frontal(mundo.robot))
+    mundo.avanzar(1)
+    return mundo
+
+
 # --- Pruebas ---
+
+
+@pytest.mark.parametrize("giro", [GIRO_INICIAL, -10, -5, 5, 10, 20])
+def test_hoja_dice_un_grado_pero_va_torcido(giro):
+    mundo = _con_hoja_combada(giro)
+    assert mundo.lectura.robot.angulo == pytest.approx(RUMBO_MEDIDO)
+    mundo.control.anotar_intento = Mock()
+    mundo.ejecutar({"accion": "depositar"})
+    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert abs(mundo.robot.angulo) <= TOLERANCIA_GIRO_GRADOS
+    assert mundo.distancia((CAJA_FRONTAL.x, CAJA_FRONTAL.y)) <= 1.5
+    vista, datos = mundo.control.anotar_intento.call_args.args
+    assert vista and datos["momento"] == "ante la caja"
+    assert datos["correccion_grados"] == pytest.approx(-mundo.error_rumbo, abs=1)
+
+
+@pytest.mark.parametrize("giro", [GIRO_INICIAL, -GIRO_INICIAL])
+def test_barrido_recupera_el_cuatro_fuera_de_imagen_sin_trasladar_la_base(giro):
+    mundo = _con_hoja_combada(giro)
+    assert ajuste_caja.leer_caja(imagen_frontal(mundo.robot)) is None
+    mundo.ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    assert ajuste_caja.leer_caja(imagen_frontal(mundo.robot)) is None
+    inicio = mundo.robot.x, mundo.robot.y
+    mundo.hasta(lambda: mundo.orden[2] != 0)
+    mundo.hasta(lambda: ajuste_caja.leer_caja(imagen_frontal(mundo.robot)) is not None)
+    assert mundo.distancia(inicio) == 0
+    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert abs(mundo.robot.angulo) <= TOLERANCIA_GIRO_GRADOS
+
+
+@pytest.mark.parametrize("pausa", [1.6, 4])
+@pytest.mark.parametrize("congelada", [False, True])
+def test_al_recuperar_el_diez_no_repite_el_giro_ni_aborta(pausa, congelada):
+    mundo = _con_hoja_combada().ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    mundo.hasta(lambda: mundo.orden[2] != 0)
+    frontal = mundo.brazo.vista_frontal
+    if congelada:
+        mundo.brazo.vista_frontal = Mock(return_value=frontal())
+    mundo.visible = False
+    mundo.hasta(lambda: mundo.orden == PARADA)
+    mundo.avanzar(pausa)
+    assert mundo.orden == PARADA and mundo.brazo.actual.lleva_pieza
+    mundo.visible = True
+    mundo.hasta(lambda: mundo.lectura.robot and not mundo.lectura.seguimiento.estimado)
+    assert mundo.orden == PARADA
+    mundo.brazo.vista_frontal = frontal
+    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+
+
+def test_tras_corte_wifi_no_mide_con_fotos_de_dos_segundos():
+    mundo = _con_hoja_combada(RUMBO_MEDIDO).ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    estado = {"fase": "listo", "espera_wifi": mundo.reloj()}
+    mundo.estado = lambda: estado
+    mundo.avanzar(3)
+    estado.update(espera_wifi=None, wifi_recuperada=mundo.reloj())
+    imagen = imagen_frontal(mundo.robot)
+    mundo.brazo.vista_frontal = lambda: (mundo.reloj() - 2, imagen)
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
+
+
+def test_se_detiene_a_34_cm_para_leer_aunque_venga_de_lejos():
+    mundo = _con_hoja_combada(RUMBO_MEDIDO)
+    mundo.robot = replace(mundo.robot, x=40)
+    mundo.avanzar(1)
+    mundo.ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    assert mundo.orden == PARADA
+    distancia = mundo.distancia((CAJA_FRONTAL.x, CAJA_FRONTAL.y))
+    assert distancia == pytest.approx(DISTANCIA_LECTURA_CM, abs=1)
+    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+
+
+def test_perder_el_aruco_del_robot_en_la_entrada_corregida_para_la_base():
+    mundo = _con_hoja_combada().ejecutar({"accion": "depositar"})
+    centro = CAJA_FRONTAL.x, CAJA_FRONTAL.y
+    mundo.hasta(lambda: mundo.distancia(centro) < SEPARACION_VIGILANCIA_CM)
+    mundo.visible = False
+    assert "Se perdió el ArUco del robot" in mundo.terminar()
+    assert mundo.brazo.actual.lleva_pieza and not mundo.brazo.ordenes
+    assert mundo.distancia(centro) > RADIO_LLEGADA_CM
+
+
+def test_parar_durante_el_giro_de_ajuste():
+    mundo = _con_hoja_combada().ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    mundo.hasta(lambda: mundo.orden[2] != 0)
+    mundo.control.cancelar()
+    robot = mundo.robot
+    mundo.avanzar(1)
+    assert mundo.robot == robot and mundo.orden == PARADA
+    assert not mundo.brazo.ordenes
+
+
+def test_corte_wifi_durante_el_ajuste():
+    mundo = _con_hoja_combada().ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    mundo.hasta(lambda: mundo.orden[2] != 0)
+    estado = {"fase": "listo", "espera_wifi": mundo.reloj()}
+    mundo.estado = lambda: estado
+    mundo.avanzar(1)
+    assert mundo.orden == PARADA and not mundo.brazo.ordenes
+    estado.update(espera_wifi=None, wifi_recuperada=mundo.reloj())
+    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert abs(mundo.robot.angulo) <= TOLERANCIA_GIRO_GRADOS
+
+
+def test_sin_marca_barre_ambos_lados_y_entra_con_el_tripode():
+    mundo = _con_hoja_combada(RUMBO_MEDIDO)
+    blanco = np.full((480, 640, 3), 255, np.uint8)
+    mundo.brazo.vista_frontal = lambda: (mundo.reloj(), blanco)
+    mundo.ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.robot.angulo > 20)
+    mundo.hasta(lambda: mundo.robot.angulo < -20)
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
+    assert abs(mundo.robot.angulo) <= TOLERANCIA_GIRO_GRADOS
+
+
+def test_deposito_sin_imagen_frontal_avisa_al_acabar():
+    mundo = _entrenado()
+    mundo.brazo.actual.lleva_pieza = True
+    mundo.ejecutar({"accion": "depositar"})
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
 
 
 def test_la_frase_de_dox_recorre_las_moradas_una_por_una():
     casos = json.loads(CORPUS.read_text())
     (pasos,) = (caso["pasos"] for caso in casos if caso["frase"] == FRASE)
     mundo = _Mundo(piezas=(*MORADAS, AZUL)).ejecutar(*pasos)
-    assert mundo.terminar() == f"He pasado por 3 piezas moradas. {SIN_SABER}"
+    assert (
+        mundo.terminar() == f"He pasado por 3 piezas moradas. {SIN_SABER} {AVISO_CAJA}"
+    )
     assert sorted(pieza.casilla for pieza in mundo.visitas) == ["D10", "G7", "I11"]
     assert mundo.brazo.ordenes == ["soltar"] * 3
     assert mundo.fase == "listo"
@@ -266,7 +430,7 @@ def test_la_frase_de_dox_recorre_las_moradas_una_por_una():
 
 def test_todas_con_agarre_vacia_el_suelo():
     mundo = _entrenado(piezas=(*MORADAS, AZUL)).ejecutar(TODAS)
-    assert mundo.terminar() == "He dejado 4 piezas en la caja."
+    assert mundo.terminar() == f"He dejado 4 piezas en la caja. {AVISO_CAJA}"
     assert not mundo.suelo
     assert mundo.brazo.ordenes == ["coger", "soltar"] * 4
 
@@ -285,7 +449,7 @@ def test_una_pieza_que_desaparece_por_el_camino():
     mundo.avanzar(1)
     mundo.suelo.pop(0)
     assert mundo.terminar() == (
-        "He dejado 2 piezas en la caja. No he podido con 1 (G7)."
+        f"He dejado 2 piezas en la caja. No he podido con 1 (G7). {AVISO_CAJA}"
     )
 
 
@@ -299,7 +463,36 @@ def test_una_pieza_que_tapa_el_robot(entrenado):
     assert not mundo._se_ve(mundo.suelo[0])
     mensaje = mundo.terminar()
     assert ("He dejado" if entrenado else "He pasado por") + " 1 pieza" in mensaje
-    assert "No he podido" not in mensaje
+    assert mensaje.endswith(AVISO_CAJA)
+    assert "No he podido" not in mensaje.removesuffix(AVISO_CAJA)
+
+
+@pytest.mark.parametrize(
+    "previo", [{"accion": "acercarse"}, {"accion": "ir", "casilla": "G8"}]
+)
+@pytest.mark.parametrize("numero", [None, 1])
+@pytest.mark.parametrize("junta", [True, False])
+def test_recoge_la_que_dejo_tapada_al_ponerse_delante(previo, numero, junta):
+    mundo = _entrenado(inicio=Postura(75, 20, 90), piezas=[("2x4 morado", 65, 80)])
+    (pieza,) = mundo.piezas()
+    recoger = UNA if numero is None else UNA | {"numero": pieza.numero}
+    if junta:
+        mundo.ejecutar({"accion": "esperar", "segundos": 1}, previo, recoger)
+    else:
+        mundo.ejecutar(previo).terminar()
+        mundo.avanzar(10)
+        assert not mundo.piezas()
+        assert [p.numero for p in mundo.control.memoria()["tapadas"]] == [pieza.numero]
+        mundo.ejecutar(recoger)
+    assert mundo.terminar().endswith(f"He dejado 1 pieza en la caja. {AVISO_CAJA}")
+    assert not mundo.suelo and not mundo.control.memoria()["tapadas"]
+
+
+def test_no_recuerda_la_que_ya_ha_cogido_ni_la_que_han_quitado():
+    mundo = _entrenado(inicio=Postura(75, 20, 90), piezas=[("2x4 morado", 65, 80)])
+    mundo.ejecutar(UNA | {"depositar": False})
+    assert mundo.terminar() == "He cogido 1 pieza."
+    assert not mundo.control.memoria()["tapadas"]
 
 
 def test_junto_a_la_caja_vuelve_a_por_la_que_tapaba():
@@ -310,7 +503,7 @@ def test_junto_a_la_caja_vuelve_a_por_la_que_tapaba():
     mundo.ejecutar(TODAS)
     mundo.hasta(lambda: mundo.fase_recogida() == "soltando")
     assert not mundo._se_ve(mundo.suelo[0])
-    assert mundo.terminar() == "He dejado 2 piezas en la caja."
+    assert mundo.terminar() == f"He dejado 2 piezas en la caja. {AVISO_CAJA}"
 
 
 @pytest.mark.parametrize("inicio", [Postura(65, 100, 180), Postura(35, 90, 180)])
@@ -320,7 +513,7 @@ def test_de_cara_a_la_camara_gira_antes_de_ir_a_la_caja(inicio):
     mundo = _entrenado(inicio=inicio, piezas=[pieza]).ejecutar(UNA)
     mundo.hasta(lambda: mundo.fase_recogida() == "cogiendo")
     assert mundo.lectura.seguimiento.estimado
-    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
 
 
 def test_junto_a_la_caja_elige_un_lado_en_el_que_se_le_vea():
@@ -328,7 +521,7 @@ def test_junto_a_la_caja_elige_un_lado_en_el_que_se_le_vea():
     mundo.ejecutar(UNA)
     mundo.hasta(lambda: mundo.fase_recogida() == "cogiendo")
     assert not mundo._tapado() or mundo.distancia(CENTRO_CAJA) > SEPARACION_RAPIDA_CM
-    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
 
 
 @pytest.mark.parametrize("entrenado", [True, False])
@@ -383,7 +576,7 @@ def test_perder_el_aruco_llevando_la_pieza_para_sin_soltarla():
     with pytest.raises(ViajeRechazado, match="Ya llevo una pieza"):
         mundo.ejecutar(TODAS)
     mundo.ejecutar({"accion": "depositar"})
-    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
 
 
 def test_si_el_motor_deja_de_estar_listo_se_para():
@@ -392,6 +585,60 @@ def test_si_el_motor_deja_de_estar_listo_se_para():
     mundo.fase = "pausado"
     assert "La base solo se mueve en fase listo." in mundo.terminar()
     assert mundo.brazo.actual.fase == "quieto"
+
+
+@pytest.mark.parametrize("caida", [None, (125, 68), (125, 80)])
+def test_vigila_la_ultima_entrega_durante_la_salida_de_volver(caida):
+    mundo = _entrenado(piezas=[MORADAS[0]], caja=CAJA_FRONTAL)
+    mundo.ejecutar(UNA, {"accion": "volver"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == SALIDA)
+    if caida:
+        mundo.suelo.append(_pieza(MORADAS[0][0], *caida))
+    mensaje = mundo.terminar()
+    if caida == (125, 68):
+        assert "La morada se me ha caído fuera de la caja." in mensaje
+        assert "He soltado" not in mensaje and "He dejado" not in mensaje
+        assert mundo.brazo.ordenes == ["coger", "soltar"]
+        return
+    assert not mundo.suelo
+    assert mundo.brazo.ordenes == ["coger", "soltar"] * (2 if caida else 1)
+    assert mensaje == f"He dejado 1 pieza en la caja. {AVISO_CAJA} Destino alcanzado."
+    assert mundo.distancia((INICIO.x, INICIO.y)) <= RADIO_LLEGADA_CM + 1
+
+
+def test_recogidas_encadenadas_con_yolo_lento_ni_repiten_ni_dejan_dudas(monkeypatch):
+    piezas = [BLANCA, *MORADAS]
+    mundo = _entrenado(piezas=piezas, caja=CAJA_FRONTAL)
+    captura, capturas = mundo._captura, itertools.count()
+
+    def una_de_cada_cinco(instante):
+        lectura = captura(instante)
+        if lectura is None or next(capturas) % 5 == 0:
+            return lectura
+        return replace(lectura, piezas_nuevas=None)
+
+    monkeypatch.setattr(mundo, "_captura", una_de_cada_cinco)
+    mundo.ejecutar(
+        dict(UNA, color="blanco"),
+        dict(UNA, color="verde"),
+        dict(UNA, color="morado", cuantas=2),
+    )
+    mensaje = mundo.terminar()
+    assert "He dejado 1 pieza blanca en la caja." in mensaje
+    assert "No veo ninguna pieza verde." in mensaje
+    assert "He dejado 2 piezas moradas en la caja." in mensaje
+    assert "confirmar" not in mensaje
+    assert mundo.brazo.ordenes == ["coger", "soltar"] * 3
+    assert len(mundo.suelo) == len(piezas) - 3
+
+
+def test_si_el_brazo_no_deja_de_tapar_el_diez_acaba_y_lo_dice():
+    mundo = _con_hoja_combada().ejecutar({"accion": "depositar"})
+    mundo.hasta(lambda: mundo.control.estado()["mensaje"] == "Leyendo el ArUco 4")
+    mundo.visible = False
+    inicio = mundo.reloj()
+    assert mundo.terminar() == SIN_SITUAR
+    assert mundo.reloj() - inicio <= PLAZO_TAPADO_S + 2
 
 
 def test_sigue_con_la_cola_y_cuenta_al_final_lo_que_ha_hecho():
@@ -408,7 +655,7 @@ def test_sigue_con_la_cola_y_cuenta_al_final_lo_que_ha_hecho():
         pasos.add((estado["paso"], estado["pasos"], estado["recogida"] is None))
     assert {(2, 4, False), (3, 4, True), (4, 4, True)} <= pasos
     assert mundo.control.estado()["mensaje"] == (
-        f"He pasado por 3 piezas moradas. {SIN_SABER} Destino alcanzado."
+        f"He pasado por 3 piezas moradas. {SIN_SABER} {AVISO_CAJA} Destino alcanzado."
     )
     assert mundo.distancia((INICIO.x, INICIO.y)) <= RADIO_LLEGADA_CM + 1
 
@@ -440,6 +687,14 @@ def test_sin_brazo_se_rechaza_y_lo_demas_sigue_igual(accion):
     assert mundo.ejecutar({"accion": "ir", "casilla": "G5"}).terminar() == (
         "Destino alcanzado."
     )
+
+
+def test_la_memoria_dice_si_lleva_una_pieza():
+    mundo = _entrenado()
+    assert mundo.control.memoria()["lleva_pieza"] is False
+    mundo.ejecutar(dict(UNA, color="morado"))
+    mundo.hasta(lambda: mundo.fase_recogida() == "llevando")
+    assert mundo.control.memoria()["lleva_pieza"] is True
 
 
 def test_depositar_sin_pieza_no_mueve():
@@ -549,5 +804,5 @@ def test_corte_breve_conserva_la_recogida_hasta_depositar(fase):
     mundo.avanzar(1)
     assert mundo.fase_recogida() == fase and mundo.orden == PARADA
     estado.update(espera_wifi=None, wifi_recuperada=mundo.reloj())
-    assert mundo.terminar() == "He dejado 1 pieza en la caja."
+    assert mundo.terminar() == f"He dejado 1 pieza en la caja. {AVISO_CAJA}"
     assert mundo.brazo.ordenes == ["coger", "soltar"]

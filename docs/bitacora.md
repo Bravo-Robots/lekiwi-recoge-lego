@@ -111,3 +111,20 @@
 - **Problema: un corte de wifi de algo más de medio segundo cancelaba la orden entera.** En movimiento autónomo, ahora aguanta hasta 3 segundos: la base se para, el brazo sostiene la postura y después sigue el mismo plan.
 - **Dos modelos a elegir en la app,** pi0.5 y VLA-JEPA. `gx10/servir_agarre.sh` sirve los dos a la vez, cada uno en su puerto. Falta comprobar que caben juntos en el GX10.
 - Pendiente: probar todo esto con el robot y volver a enseñar el gesto de soltar, porque ahora se para unos 2 cm más cerca de la caja.
+
+## 29-dic-2026 · Caja, modo administrador e instalador
+
+### Recoger y depositar con el robot
+
+- **Problema: soltó la blanca fuera de la caja,** porque llegó unos 18° torcido. La hoja del marcador del robot no está plana y el rumbo fallaba según hacia dónde mirase. Ahora se aprende la altura de sus cuatro esquinas con un vídeo de una vuelta (`src/hoja_robot.py`): el encaje pasa de 3,1 a 0,5 píxeles.
+- **Colocarse ante la caja** leyendo además el marcador 4 del suelo con la cámara frontal del robot. Sirve cualquier caja. Al soltar, retrocede y mira si la pieza ha caído fuera.
+- **Tres intentos por pieza,** volviendo a reposo entre uno y otro y cambiando el ángulo si no lo consigue. Cada intento queda registrado con sus datos.
+- **Piezas tapadas por el robot:** las recuerda y no las da por desaparecidas.
+- **Problema: el motor de la pinza empujaba hacia cerrar sin hacer caso.** Había perdido la cuenta de su posición. Se arregla apagando y encendiendo los motores 10 segundos.
+
+### Una app para cualquiera
+
+- **Modo administrador** con PIN: quien usa el robot ve Órdenes y Configuración; el resto de opciones queda detrás del PIN.
+- **Instalador en una línea** (`instalar/app.sh`): entorno, detector, modelo de agarre, voz, cámara, conexión con el robot e icono. `instalar/abrir.sh` busca el robot aunque cambie de dirección y solo lo acepta si tiene la misma clave que el día de la instalación.
+- El modelo pi0.5 y el detector de piezas pasan a ser públicos, con sus licencias.
+- Pendiente: probar esta versión con el robot e instalarla en un ordenador vacío, preparar la microSD de un robot nuevo, y que la propia app enseñe a calibrar la hoja del marcador.

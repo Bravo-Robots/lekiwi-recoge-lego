@@ -51,6 +51,7 @@ REFERENCIAS_MINIMAS = 2
 REFERENCIAS_MINIMAS_RECOLOCACION = 3
 DESPLAZAMIENTO_MAXIMO_PX = 4.0
 ERROR_RECOLOCACION_MAXIMO_PX = 2.5
+ANGULO_RECTO_GRADOS = 90.0
 ESTADOS_MALLA = ("vigente", "recolocada", "faltan_arucos", "arucos_movidos")
 
 ESQUINAS_UNIDAD = np.array([[-0.5, 0.5], [0.5, 0.5], [0.5, -0.5], [-0.5, -0.5]])
@@ -382,6 +383,21 @@ def es_creible(malla: Malla, esquinas, marcador: tuple) -> bool:
     suelo = malla.a_suelo(esquinas, altura)
     lados = np.linalg.norm(suelo - np.roll(suelo, 1, axis=0), axis=1)
     return bool(np.all(np.abs(lados / lado - 1) < TOLERANCIA_LADO))
+
+
+def deformacion(malla: Malla, esquinas, altura: float = 0.0) -> float:
+    """Grados medios que se apartan de 90 las esquinas del cuadro proyectado a `altura`."""
+    suelo = malla.a_suelo(esquinas, altura)
+    lados = np.roll(suelo, -1, axis=0) - suelo
+    longitudes = np.linalg.norm(lados, axis=1)
+    if not np.all(np.isfinite(longitudes)) or np.any(longitudes == 0):
+        return ANGULO_RECTO_GRADOS
+    unitarios = lados / longitudes[:, None]
+    cosenos = np.clip(
+        np.sum(-np.roll(unitarios, 1, axis=0) * unitarios, axis=1), -1.0, 1.0
+    )
+    angulos = np.degrees(np.arccos(cosenos))
+    return float(np.mean(np.abs(angulos - ANGULO_RECTO_GRADOS)))
 
 
 def situar(malla: Malla, vistos: dict) -> Situacion:

@@ -1367,6 +1367,40 @@ class PruebasBrazoSolo(unittest.TestCase):
         maxima = max(orden[CODO] for orden in self.enviadas)
         self.assertLess(maxima, 6 + motor.RETRASO_MAXIMO + 3)
 
+    def test_tras_chocar_se_mueve_sin_el_leader(self):
+        self.host.topes[CODO] = (-math.inf, 6.0)
+        self._conducir(destino=60)
+        self._comprobar_fallo("chocado")
+        self.host.topes.pop(CODO)
+        self.assertTrue(self.grabador.desviar(lambda orden, _: _tramo(orden, CODO, 0)))
+        self._movimiento("hecho")
+        self.assertEqual(self.grabador.estado()["brazo"], motor.SOSTENIDO)
+        _esperar(lambda: abs(self.host.postura[CODO]) < 1)
+
+    def test_tras_un_corte_se_mueve_sin_el_leader_y_se_puede_parar(self):
+        self._conducir(destino=60)
+        _esperar(lambda: self.enviadas[-1][CODO] > 8)
+        self.host.activo = False
+        self._movimiento("fallo")
+        self.assertFalse(self.grabador.desviar(lambda *_: ()))
+        self.host.activo = True
+        _esperar(lambda: "recuperados" in self.grabador.estado()["mensaje"])
+        self.assertTrue(self.grabador.desviar(lambda orden, _: _tramo(orden, CODO, 0)))
+        _esperar(lambda: self.enviadas[-1][CODO] < 6)
+        self.grabador.parar_movimiento()
+        _fase(self.grabador, "pausado")
+        self.grabador.desviar(lambda orden, _: _tramo(orden, CODO, 0))
+        self._movimiento("hecho")
+        self._volver_al_leader()
+
+    def test_en_pausa_no_mueve_lo_que_dejo_el_leader(self):
+        self.host.maestro.postura["elbow_flex"] = 25.0
+        _esperar(lambda: abs(self.host.postura[CODO] - 25) < 0.5)
+        self.grabador.pausar_seguimiento()
+        _fase(self.grabador, "pausado")
+        self.assertFalse(self.grabador.desviar(lambda *_: ()))
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+
     def _abrir_con_pieza_frenada(self, destino):
         self.host.topes[motor.PINZA] = (PIEZA_ESTRECHA, PIEZA_ESTRECHA)
         _esperar(lambda: self.grabador.lectura_brazo().pinza == PIEZA_ESTRECHA)
@@ -1407,6 +1441,27 @@ class PruebasBrazoSolo(unittest.TestCase):
         ordenada = max(orden[motor.PINZA] for orden in self.enviadas)
         self._comprobar_quieto()
         self.assertLess(ordenada, 2 + motor.RETRASO_MAXIMO + 3)
+
+    def _pinza_que_no_arranca(self):
+        self.host.topes[motor.PINZA] = (0.0, 2.0)
+        self._conducir(destino=40, clave=motor.PINZA)
+        _esperar(lambda: self.enviadas[-1][motor.PINZA] > 2 + motor.RETRASO_MAXIMO)
+
+    # 29-dic: cerrada a tope tardaba 0,4 s en arrancar y se cortaba el agarre.
+    def test_si_la_pinza_tarda_en_arrancar_la_espera_empujando(self):
+        self._pinza_que_no_arranca()
+        time.sleep(motor.ESPERA_PINZA_S / 2)
+        self.assertEqual(self.grabador.lectura_brazo().fase, "moviendo")
+        self.host.topes.pop(motor.PINZA)
+        self._movimiento("hecho")
+        self.assertEqual(self.enviadas[-1][motor.PINZA], 40)
+
+    def test_esperando_a_la_pinza_vigila_el_resto_del_brazo(self):
+        self._pinza_que_no_arranca()
+        inicio = time.monotonic()
+        self.host.topes[CODO] = (15.0, 15.0)
+        self._comprobar_fallo("no llega.*elbow_flex")
+        self.assertLess(time.monotonic() - inicio, motor.ESPERA_PINZA_S / 2)
 
     def test_una_pieza_en_la_pinza_no_es_un_choque(self):
         self.host.topes[motor.PINZA] = (28.0, 100.0)
@@ -1920,6 +1975,23 @@ class PruebasOrdenEnPausa(unittest.TestCase):
         self.assertIsNone(self.grabador._pinza_quieta)
         self._salir()
 
+    def test_un_retraso_corriente_de_la_wifi_no_rechaza_la_orden(self):
+        self.reloj.monotonic.return_value += 3 * motor.SIN_IMAGEN_MAXIMO
+        self.grabador.iniciar_viaje()
+        self.reloj.monotonic.return_value += motor.CADUCIDAD_DATOS
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Faltan datos"):
+            self.grabador.iniciar_viaje()
+
+    def test_no_arranca_hasta_tener_una_imagen_reciente(self):
+        self.ahora += 3 * motor.SIN_IMAGEN_MAXIMO
+        self.reloj.monotonic.return_value = self.ahora
+        self.grabador.iniciar_viaje()
+        self._paso(nueva=False)
+        self.enviar.assert_not_called()
+        self.assertEqual(self.grabador.estado()["fase"], "listo")
+        self._paso()
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+
     def test_escape_antes_del_primer_envio(self):
         self.grabador.iniciar_viaje()
         self.grabador.pausar_seguimiento()
@@ -1931,17 +2003,16 @@ class PruebasOrdenEnPausa(unittest.TestCase):
         self.grabador.iniciar_viaje()
         self.postura[HOMBRO] = -70
         self._paso()
-        self.assertEqual(self.grabador.estado()["mensaje"], motor.DESPLEGADO)
+        self.assertRegex(
+            self.grabador.estado()["mensaje"], r"desplegado \(.+ a 3\d\.\d°\)"
+        )
         self.assertEqual(self.grabador.estado()["fase"], "pausado")
         with self.assertRaisesRegex(motor.OrdenNoPermitida, "desplegado.*Pulsa P"):
             self.grabador.iniciar_viaje()
         self.enviar.assert_not_called()
 
     def test_rechaza_datos_viejos_corte_reconexion_y_episodio(self):
-        self._paso(motor.SIN_IMAGEN_MAXIMO + motor.PERIODO, nueva=False)
-        with self.assertRaisesRegex(motor.OrdenNoPermitida, "recientes"):
-            self.grabador.iniciar_viaje()
-        self._paso(motor.CADUCIDAD_DATOS, nueva=False)
+        self._paso(motor.CADUCIDAD_DATOS + motor.PERIODO, nueva=False)
         with self.assertRaisesRegex(motor.OrdenNoPermitida, "cortado"):
             self.grabador.iniciar_viaje()
         self.grabador.reconectar()

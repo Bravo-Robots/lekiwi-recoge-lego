@@ -33,6 +33,7 @@ from grabacion_motor import (
     BASE_QUIETA,
     GIRO_PLEGADO,
     PERIODO,
+    PINZA,
     PLEGADO,
     RANGO_BRAZO,
     TOLERANCIA_PLEGADO,
@@ -53,8 +54,16 @@ REINTENTO_S = 2.0
 VIGILANCIA_S = 0.1
 PLEGADO_S = 1.0
 SALIDA_GRADOS = 15
+# En las 119 demos: junto a la pieza se abre a 12,6 o más; cerrada, vacía hasta 3,6 y
+# con pieza desde 5,0. De camino a ella, con el hombro aún subido, puede ir cerrada.
+HOMBRO = "arm_shoulder_lift.pos"
+HOMBRO_BAJADO = 0
+PINZA_ABIERTA = 10
+PINZA_CON_PIEZA = 4.3
+CIERRE_VACIO_S = 0.3
 AJUSTES_INVALIDOS = "Revisa la dirección y el modelo en agarre.json."
 SIN_AGARRE = "Todavía no sé agarrar piezas."
+CERRADA_EN_VACIO = "He cerrado la pinza sin coger la pieza."
 SIN_SERVIDOR = (
     "El servidor de agarre no responde. Comprueba que esté encendido y conectado."
 )
@@ -201,6 +210,8 @@ class _Intento:
         self._pendiente = None
         self._salio = False
         self._desde = None
+        self._abierta = False
+        self._vacia_desde = None
 
     def cancelar(self):
         if self._pendiente:
@@ -232,6 +243,17 @@ class _Intento:
         if self._desde is None:
             self._desde = instante
         return instante - self._desde >= PLEGADO_S
+
+    def cerrada_en_vacio(self, instante, postura):
+        """El modelo volvería a abrir y seguiría tanteando: mejor empezar de nuevo."""
+        if postura[HOMBRO] > HOMBRO_BAJADO and postura[PINZA] > PINZA_ABIERTA:
+            self._abierta = True
+        if not self._abierta or postura[PINZA] >= PINZA_CON_PIEZA:
+            self._vacia_desde = None
+            return False
+        if self._vacia_desde is None:
+            self._vacia_desde = instante
+        return instante - self._vacia_desde >= CIERRE_VACIO_S
 
 
 def _guardar(ruta, ajustes):
@@ -406,6 +428,8 @@ class Agarre:
                     vista = ver()
                     if intento.plegado(*vista):
                         return
+                    if intento.cerrada_en_vacio(*vista):
+                        raise FalloAgarre(CERRADA_EN_VACIO)
                     orden = intento.avanzar(orden, vista)
                     yield orden
                 raise FalloAgarre(self.disponible() or SIN_SERVIDOR)

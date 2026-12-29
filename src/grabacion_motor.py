@@ -86,7 +86,10 @@ PLEGADO = {
 }
 TOLERANCIA_PLEGADO = 5
 GIRO_PLEGADO = 20
-DESPLEGADO = "El brazo está desplegado. Pulsa P y pliégalo con el leader."
+GIROS_RECTOS = {"arm_shoulder_pan.pos": 0, "arm_wrist_roll.pos": 0}
+DESPLEGADO = (
+    "El brazo está desplegado ({} a {:.1f}°). Pulsa P y pliégalo con el leader."
+)
 NOMBRES_BRAZO = dict(zip(RANGO_BRAZO, MOTORES.values()))
 # Extendido y quieto, el peso deja el hombro y el codo esto por debajo de su orden.
 CAIDA_BRAZO = {"arm_shoulder_lift.pos": 1, "arm_elbow_flex.pos": 2}
@@ -96,11 +99,15 @@ CAMBIO_MAXIMO = 1.0
 # En las 119 demos, con la orden a 0,8 por ciclo o menos, el brazo va como mucho 7,2 por detrás.
 # A partir de 10 el robot ya recorta la orden (SALTO_MAXIMO_GRADOS en arrancar_teleop.sh).
 RETRASO_MAXIMO = 10
+# Cerrada a tope, a la pinza le cuesta arrancar: en las demos hasta 0,2 s, y algún día 0,4.
+ESPERA_PINZA_S = 1.0
 SIN_IMAGEN_MAXIMO = 0.1
 # Lo que el leader puede moverse sin imagen, al enseñar, sin que se pierda parte del gesto.
 CAMBIO_SIN_IMAGEN = 10
 DURACION_AUTONOMA_MAXIMA = 60
 SIN_AVANCE_MAXIMO_S = 12
+# Sin contar lo que tarda el servidor. Al ritmo del brazo solo, las 119 demos llegan a 34 s.
+MOVIMIENTO_INTENTO_MAXIMO_S = 60
 AVANCE_MINIMO = 2.0
 # El atasco se detecta al ciclo siguiente de superar el retraso máximo.
 MARGEN_RETENCION = RETRASO_MAXIMO + CAMBIO_MAXIMO
@@ -243,6 +250,15 @@ def esta_plegado(postura):
     )
 
 
+def _exigir_brazo_plegado(postura):
+    if esta_plegado(postura):
+        return
+    lejos, cual = _diferencia(postura, PLEGADO)
+    if lejos <= TOLERANCIA_PLEGADO:
+        lejos, cual = _diferencia(postura, GIROS_RECTOS)
+    raise OrdenNoPermitida(DESPLEGADO.format(NOMBRES_BRAZO[f"arm_{cual}.pos"], lejos))
+
+
 def _sin_peso(postura):
     """La orden que deja el brazo quieto en `postura`."""
     return {
@@ -326,6 +342,7 @@ class MotorGrabacion:
         self._instante_postura = 0.0
         self._ventana = deque(maxlen=IMAGENES_QUIETAS)
         self._pinza_quieta = None
+        self._pinza_al_dia = 0.0
         self._agarre = None
         self._leader = None
         self._estable_desde = 0.0
@@ -338,6 +355,7 @@ class MotorGrabacion:
         self._referencia_avance = None
         self._agotado = None
         self._limite_piloto = 0.0
+        self._ciclos_intento = 0
         self._reintento_leader = 0.0
         self._movimiento = LecturaBrazo()
         self._oyente = None
@@ -734,8 +752,15 @@ class MotorGrabacion:
         # Cerrada sobre una pieza, la pinza nunca llega a su orden: solo cuenta si no abre.
         return _diferencia(postura, orden | {PINZA: max(orden[PINZA], postura[PINZA])})
 
-    def _exigir_brazo_en_su_sitio(self):
-        retraso, cual = self._retraso(self._postura, self._orden)
+    def _espera_a_la_pinza(self, ahora):
+        """Aún puede abrirse: mientras, no se le pide más ni se da por atascada."""
+        if self._orden[PINZA] - self._postura[PINZA] <= RETRASO_MAXIMO:
+            self._pinza_al_dia = ahora
+            return False
+        return ahora - self._pinza_al_dia <= ESPERA_PINZA_S
+
+    def _exigir_brazo_en_su_sitio(self, orden=None):
+        retraso, cual = self._retraso(self._postura, orden or self._orden)
         if retraso > RETRASO_MAXIMO:
             raise FalloBrazo(
                 f"El brazo no llega a donde tiene que ir ({cual}). "
@@ -763,10 +788,14 @@ class MotorGrabacion:
 
     def _vigilar_avance(self, ahora):
         if ahora > self._limite_piloto:
-            if self._comprobar_agarre:
-                raise FalloAgarre("El brazo lleva demasiado tiempo sin avanzar.")
-            raise FalloBrazo("El movimiento del brazo dura demasiado.")
-        if not self._comprobar_agarre or not self._postura_nueva:
+            if not self._comprobar_agarre:
+                raise FalloBrazo("El movimiento del brazo dura demasiado.")
+            raise FalloAgarre("El brazo lleva demasiado tiempo sin avanzar.")
+        if not self._comprobar_agarre:
+            return
+        if self._ciclos_intento > MOVIMIENTO_INTENTO_MAXIMO_S * FPS:
+            raise FalloAgarre("Llevo demasiado tiempo intentando coger la pieza.")
+        if not self._postura_nueva:
             return
         if _cambio(self._postura, self._referencia_avance) >= AVANCE_MINIMO:
             self._referencia_avance = self._postura
@@ -774,6 +803,10 @@ class MotorGrabacion:
 
     def _siguiente_orden(self, ahora):
         self._exigir_lectura(ahora)
+        if self._espera_a_la_pinza(ahora):
+            sin_pinza = self._orden | {PINZA: self._postura[PINZA]}
+            self._exigir_brazo_en_su_sitio(sin_pinza)
+            return self._orden
         self._exigir_brazo_en_su_sitio()
         if self._mando == SOSTENIDO:
             return self._orden
@@ -791,6 +824,7 @@ class MotorGrabacion:
             return self._orden
         orden = dict(orden)
         _exigir_orden_segura(orden, self._orden)
+        self._ciclos_intento += orden != self._orden
         return orden
 
     def _fallar_brazo(self, error):
@@ -849,6 +883,8 @@ class MotorGrabacion:
     def _enviar_partida(self, ahora):
         try:
             self._exigir_postura(ahora)
+            if ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
+                return
             self._exigir_plegado()
             if _cambio(self._partida_en_pausa(), self._partida) > CAMBIO_MAXIMO:
                 raise OrdenNoPermitida("El brazo ha cambiado de postura.")
@@ -1071,16 +1107,16 @@ class MotorGrabacion:
         self._exigir_postura(time.monotonic())
         if self._fase == "pausado":
             self._exigir_plegado()
-        elif self._mando == SOSTENIDO and not esta_plegado(self._postura):
-            raise OrdenNoPermitida(DESPLEGADO)
+        elif self._mando == SOSTENIDO:
+            _exigir_brazo_plegado(self._postura)
 
     def _exigir_postura(self, ahora):
-        if self._postura is None or ahora - self._instante_postura > SIN_IMAGEN_MAXIMO:
+        # La wifi pasa a menudo de SIN_IMAGEN_MAXIMO: ahí el piloto espera, no se rechaza.
+        if self._postura is None or ahora - self._instante_postura > CADUCIDAD_DATOS:
             raise OrdenNoPermitida("Faltan datos recientes del brazo.")
 
     def _exigir_plegado(self):
-        if not esta_plegado(self._postura):
-            raise OrdenNoPermitida(DESPLEGADO)
+        _exigir_brazo_plegado(self._postura)
         quieto = self._instante_postura - self._estable_desde >= ESTABILIDAD_S
         # Sin saber cuánto apretaba la pinza, tomar el mando soltaría la pieza.
         apretando = (
@@ -1219,20 +1255,61 @@ class MotorGrabacion:
             piloto = iter(planificar(dict(partida), ver))
             if en_pausa:
                 self._tomar_mando(partida)
-            self._piloto = piloto
-            self._comprobar_agarre = comprobar_agarre
             self._planificar_agarre = planificar if comprobar_agarre else None
-            self._referencia_avance = self._postura
-            self._agotado = None
             self._agarre = partida[PINZA]
-            plazo = (
-                SIN_AVANCE_MAXIMO_S if comprobar_agarre else DURACION_AUTONOMA_MAXIMA
-            )
-            self._limite_piloto = time.monotonic() + plazo
-            self._vence = 0.0
-            self._mando = AUTONOMO
-            self._movimiento = LecturaBrazo("moviendo")
-            self._mensaje = ""
+            self._empezar_piloto(piloto, comprobar_agarre)
+
+    def desviar(self, planificar: Callable[[dict, Callable], Iterable[dict]]) -> bool:
+        """Cambia de movimiento, también desde la pausa. False si no hay nada que desviar."""
+        with self._cerrojo:
+            if not self._puede_desviarse():
+                return False
+            piloto = iter(planificar(dict(self._orden), lambda: self._postura))
+            self._cancelar_piloto()
+            self._planificar_agarre = None
+            self._agarre = self._orden[PINZA]
+            self._fase = "listo"
+            self._seguimiento_interrumpido = False
+            self._empezar_piloto(piloto, None)
+            return True
+
+    def _puede_desviarse(self):
+        esperando = self._partida is not None or self._espera_wifi is not None
+        if self._pausa_pendiente or esperando:
+            return False
+        if self._fase == "pausado":
+            return self._puede_seguir_sin_leader()
+        if self._fase != "listo":
+            return False
+        if self._mando == SOSTENIDO:
+            return self._postura is not None and not esta_plegado(self._postura)
+        return self._mando == AUTONOMO
+
+    def _puede_seguir_sin_leader(self):
+        """Se paró a medias moviéndose solo, sigue conectado y está donde se le ordenó."""
+        # Al pasar al leader se olvida: donde lo deje el operador, ahí se queda.
+        if self._movimiento == LecturaBrazo() or self._reconexion:
+            return False
+        if self._orden is None or self._postura is None:
+            return False
+        reciente = time.monotonic() - self._instante_postura <= CADUCIDAD_DATOS
+        if not reciente or CORTES_ROBOT.intersection(self._cortes):
+            return False
+        retraso, _ = self._retraso(self._postura, self._orden)
+        return retraso <= RETRASO_MAXIMO and not esta_plegado(self._postura)
+
+    def _empezar_piloto(self, piloto, comprobar_agarre):
+        self._piloto = piloto
+        self._comprobar_agarre = comprobar_agarre
+        self._referencia_avance = self._postura
+        self._agotado = None
+        plazo = SIN_AVANCE_MAXIMO_S if comprobar_agarre else DURACION_AUTONOMA_MAXIMA
+        self._limite_piloto = time.monotonic() + plazo
+        self._ciclos_intento = 0
+        self._vence = 0.0
+        self._mando = AUTONOMO
+        self._movimiento = LecturaBrazo("moviendo")
+        self._mensaje = ""
 
     def parar_movimiento(self) -> None:
         """Si el brazo se mueve solo, lo deja donde está y en pausa; si no, no hace nada."""

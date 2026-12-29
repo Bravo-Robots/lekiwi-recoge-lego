@@ -6,9 +6,20 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from agarre import PLEGADO_S, SALIDA_GRADOS, Agarre
-from gesto_soltar import Ensenanza, escribir_gesto, leer_gesto
+import numpy as np
+
+from agarre import PINZA_CON_PIEZA, PLEGADO_S, SALIDA_GRADOS, Agarre
+from gesto_soltar import (
+    ARTICULACIONES,
+    NATURAL,
+    Ensenanza,
+    a_postura,
+    despacio,
+    escribir_gesto,
+    leer_gesto,
+)
 from grabacion_motor import (
+    PINZA,
     PLEGADO,
     SOSTENIDO,
     FalloAgarre,
@@ -19,8 +30,6 @@ from grabacion_motor import (
 # --- Constantes ---
 
 RUTA = Path.home() / ".config" / "lekiwi" / "soltar.json"
-# Con el brazo plegado, en las 119 demos: vacía hasta 3,6 y con pieza desde 5,0.
-PINZA_CON_PIEZA = 4.3
 # Con el leader flojo, vacía también llega a 4,6, pero entonces está donde se le ordena.
 HOLGURA_CON_PIEZA = 2.0
 SIN_GESTO = "Todavía no sé soltar la pieza. Enséñame el gesto con el leader."
@@ -35,9 +44,12 @@ ESPERANDO = "El brazo mantiene la postura. Puedes dar otra orden."
 
 @dataclass(frozen=True)
 class EstadoBrazo:
+    """`recuperable`: ha fallado, pero sigue sano y obedeciendo; no hace falta el leader."""
+
     fase: str
     motivo: str = ""
     lleva_pieza: bool = False
+    recuperable: bool = False
 
 
 # --- Internas ---
@@ -88,6 +100,19 @@ def _piloto_recuperable(planificar):
     return conducir
 
 
+def _volver_a_reposo(orden, ver):
+    """Desde donde lo paren, todas las articulaciones a la vez.
+
+    Así, desde cualquier postura de las 119 demos, la pinza no baja más que al empezar
+    ni pasa a más de 2 cm de por donde ya pasó en ellas. Con el hombro primero, 30 cm.
+    """
+    origen = np.array([orden[clave] for clave in ARTICULACIONES])
+    plegado = np.append(NATURAL[:-1], origen[-1])
+    yield from map(a_postura, despacio(np.vstack([origen, plegado])))
+    if ver()[PINZA] - origen[-1] < HOLGURA_CON_PIEZA:
+        yield from map(a_postura, despacio(np.vstack([plegado, NATURAL])))
+
+
 # --- API pública ---
 
 
@@ -99,7 +124,7 @@ class Brazo:
         self._ensenanza = None
         self._desde = 0.0
         self._gesto = None
-        self._cogiendo = False
+        self._cogiendo = self._recogiendo = False
         self._agarre = Agarre(self._ruta.with_name("agarre.json"))
         if self._agarre.configurado:
             motor.al_cerrar(self._agarre.cerrar)
@@ -127,7 +152,7 @@ class Brazo:
             self._exigir_sin_ensenanza()
             piloto = _piloto_recuperable(self._agarre.piloto(etiqueta))
             self._motor.conducir(piloto, comprobar_agarre=_comprobar_agarre)
-            self._cogiendo = True
+            self._cogiendo, self._recogiendo = True, False
 
     def soltar(self, *, probar=False) -> None:
         with self._cerrojo:
@@ -136,16 +161,39 @@ class Brazo:
                 raise OrdenNoPermitida(SIN_GESTO)
             try:
                 self._motor.conducir(self._gesto.trayectoria, probar=probar)
-                self._cogiendo = False
+                self._cogiendo = self._recogiendo = False
             except ValueError as error:
                 raise OrdenNoPermitida(str(error)) from error
 
     def cancelar(self) -> None:
+        """Corta lo que se le había pedido, pero no la vuelta a reposo."""
+        with self._cerrojo:
+            if not self._recogiendo:
+                self._motor.parar_movimiento()
+
+    def parar(self) -> None:
+        """Lo deja donde esté, también si volvía a reposo."""
         self._motor.parar_movimiento()
+
+    def volviendo(self) -> bool:
+        with self._cerrojo:
+            moviendo = self._motor.lectura_brazo().fase == "moviendo"
+            return self._recogiendo and moviendo
+
+    def plegar(self) -> bool:
+        """Lo lleva a reposo si estaba a medias. False si no hacía falta o ya volvía."""
+        with self._cerrojo:
+            if self.volviendo():
+                return False
+            self._recogiendo = self._motor.desviar(_volver_a_reposo)
+            return self._recogiendo
 
     def estado(self) -> EstadoBrazo:
         lectura = self._motor.lectura_brazo()
-        return EstadoBrazo(lectura.fase, lectura.motivo, _lleva_pieza(lectura))
+        recuperable = lectura.fase == "fallo" and lectura.mando == SOSTENIDO
+        return EstadoBrazo(
+            lectura.fase, lectura.motivo, _lleva_pieza(lectura), recuperable
+        )
 
     def ensenar(self) -> None:
         with self._cerrojo:
@@ -219,6 +267,8 @@ class Brazo:
     def _mensaje_actual(self, lectura):
         if self._ensenanza:
             return ENSENANDO
+        if lectura.fase == "moviendo" and self._recogiendo:
+            return "Volviendo a la posición de reposo."
         if lectura.fase == "moviendo":
             return "Cogiendo la pieza." if self._cogiendo else "Soltando la pieza."
         if lectura.motivo:

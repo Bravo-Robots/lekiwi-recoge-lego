@@ -827,6 +827,85 @@ def test_rechaza_recoger_y_depositar_invalidos_del_modelo(
     assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
 
 
+ACERCARSE_Y_DEPOSITAR = [
+    {"accion": "acercarse", "numero": 7, "color": "morado"},
+    {"accion": "depositar"},
+]
+RECOGER_Y_DEJAR = {
+    "accion": "recoger",
+    "cuantas": 1,
+    "depositar": True,
+    "numero": 7,
+    "color": "morado",
+}
+
+
+def test_depositar_sin_haber_cogido_se_vuelve_a_preguntar(servidor) -> None:
+    planes = [ACERCARSE_Y_DEPOSITAR, [RECOGER_Y_DEJAR]]
+
+    class _Varias(_Atencion):
+        def do_POST(self) -> None:
+            _responder(self.server, json.dumps({"pasos": planes.pop(0)}))
+            super().do_POST()
+
+    servidor.RequestHandlerClass = _Varias
+    resultado = interpretar_con_ia(
+        _conexion(servidor), "ve a por la 7 y deposítala", {"lleva_pieza": False}
+    )
+    assert resultado["pasos"] == [RECOGER_Y_DEJAR]
+    assert "recoger" in servidor.recibidos[1][2]["messages"][3]["content"]
+
+
+def test_si_el_numero_no_es_de_ese_color_se_lo_dice_a_la_ia(servidor) -> None:
+    piezas = [
+        {"numero": 7, "pieza": "2x4 morado", "casilla": "L12"},
+        {"numero": 17, "pieza": "2x6 amarillo", "casilla": "B8"},
+    ]
+    planes = [
+        [{"accion": "recoger", "numero": numero, "color": "amarillo"}]
+        for numero in (7, 17)
+    ]
+
+    class _Varias(_Atencion):
+        def do_POST(self) -> None:
+            _responder(self.server, json.dumps({"pasos": planes.pop(0)}))
+            super().do_POST()
+
+    servidor.RequestHandlerClass = _Varias
+    resultado = interpretar_con_ia(
+        _conexion(servidor), "recoge la amarilla siete", {"piezas": piezas}
+    )
+    assert [paso["numero"] for paso in resultado["pasos"]] == [17]
+    correccion = servidor.recibidos[1][2]["messages"][3]["content"]
+    assert "La pieza 7 es 2x4 morado" in correccion
+
+
+@pytest.mark.parametrize("antes", [RECOGER_Y_DEJAR, {"accion": "depositar"}])
+def test_tras_dejar_una_pieza_la_pinza_va_vacia(servidor, antes) -> None:
+    pasos = [antes, *ACERCARSE_Y_DEPOSITAR]
+    _responder(servidor, json.dumps({"pasos": pasos}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase", {"lleva_pieza": True})
+    assert resultado["accion"] == "ninguna" and "recoger" in resultado["motivo"]
+
+
+@pytest.mark.parametrize("contexto", [None, {"lleva_pieza": True}])
+def test_con_pieza_en_la_pinza_puede_acercarse_y_depositar(servidor, contexto) -> None:
+    _responder(servidor, json.dumps({"pasos": ACERCARSE_Y_DEPOSITAR}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase", contexto)
+    assert resultado["pasos"] == ACERCARSE_Y_DEPOSITAR
+
+
+@pytest.mark.parametrize("depositar", [True, False])
+def test_solo_sobra_depositar_si_recoger_ya_dejo_la_pieza(servidor, depositar) -> None:
+    recoger = RECOGER_Y_DEJAR | {"depositar": depositar}
+    pasos = [recoger, {"accion": "depositar"}]
+    _responder(servidor, json.dumps({"pasos": pasos}))
+    resultado = interpretar_con_ia(
+        _conexion(servidor), "coge la 7 y deposítala", {"lleva_pieza": False}
+    )
+    assert resultado["pasos"] == ([recoger] if depositar else pasos)
+
+
 # --- Pruebas de números de pieza y puntos cardinales ---
 
 
@@ -838,7 +917,9 @@ def test_prompt_incluye_numeros_cardinales_y_ve_a_coger() -> None:
         "mira a la 3",
         "muévete dos casillas al norte",
         "gira hacia el sureste",
-        "ve a por la pieza que está más al este",
+        "ve a la pieza que está más al este",
+        "ve a por la verde 5 y después déjala en la caja",
+        "lleva_pieza=true",
         "norte",
         "sureste",
         '{"accion":"recoger","cuantas":1,"depositar":false,"color":"verde","cual":"cercana"}',
@@ -865,6 +946,24 @@ def test_prompt_incluye_numeros_cardinales_y_ve_a_coger() -> None:
         (
             {"accion": "recoger", "numero": "4"},
             {"accion": "recoger", "cuantas": 1, "depositar": True, "numero": 4},
+        ),
+        (
+            {"accion": "recoger", "numero": 23, "color": "azul", "cual": "cercana"},
+            {
+                "accion": "recoger",
+                "cuantas": 1,
+                "depositar": True,
+                "numero": 23,
+                "color": "azul",
+            },
+        ),
+        (
+            {"accion": "acercarse", "numero": 1, "respecto": "el robot"},
+            {"accion": "acercarse", "numero": 1},
+        ),
+        (
+            {"accion": "acercarse", "numero": 1, "cual": "cercana", "respecto": "C4"},
+            {"accion": "acercarse", "numero": 1},
         ),
         (
             {"accion": "mover", "hacia": "al norte", "cm": 20},
@@ -919,12 +1018,9 @@ def test_normaliza_numeros_de_pieza_y_cardinales(
         {"accion": "acercarse", "numero": None},
         {"accion": "recoger", "numero": ""},
         {"accion": "recoger", "numero": None},
-        {"accion": "acercarse", "numero": 1, "cual": "cercana"},
+        {"accion": "acercarse", "numero": "", "cual": "cercana"},
         {"accion": "acercarse", "numero": 1, "cual": "lejana"},
-        {"accion": "acercarse", "numero": 1, "respecto": "C4"},
-        {"accion": "acercarse", "numero": 1, "respecto": "robot"},
-        {"accion": "recoger", "numero": 4, "cual": "cercana"},
-        {"accion": "recoger", "numero": 4, "respecto": "el robot"},
+        {"accion": "acercarse", "numero": 1, "cual": "lejana", "respecto": "C4"},
         {"accion": "acercarse", "numero": 1, "lado": "este"},
         {"accion": "acercarse", "numero": "-uno"},
         {"accion": "acercarse", "numero": "4°"},
@@ -947,3 +1043,149 @@ def test_rechaza_numeros_y_cardinales_invalidos_del_modelo(
     assert resultado["accion"] == "ninguna"
     assert resultado["pasos"] == []
     assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
+
+
+# --- Pruebas de exclusiones en recoger ---
+
+
+def test_prompt_describe_excepto_y_quita_rechazo_antiguo() -> None:
+    for texto in (
+        "excepto",
+        "Cada elemento excluye por separado",
+        "todas menos la blanca",
+        "limpia todo excepto la 5",
+        "las moradas no, el resto sí",
+        "recoge las azules menos la grande",
+    ):
+        assert texto in INSTRUCCIONES
+    assert "Exclusiones que el esquema no expresa" not in INSTRUCCIONES
+    assert "No puedo excluir un color" not in INSTRUCCIONES
+
+
+@pytest.mark.parametrize(
+    ("paso", "esperado"),
+    [
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": ["blancas"]},
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": ["blanco"],
+            },
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": "blancas"},
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": ["blanco"],
+            },
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": "5"},
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": [5],
+            },
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": 5},
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": [5],
+            },
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "color": "azules",
+                "excepto": ["6 x 2", "cinco", "Blancas", "blanco", 5.0],
+            },
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "color": "azul",
+                "excepto": ["2x6", 5, "blanco"],
+            },
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": None},
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+            },
+        ),
+    ],
+)
+def test_normaliza_excepto_del_modelo(
+    servidor, paso: dict[str, Any], esperado: dict[str, Any]
+) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "recoge todas menos la blanca")
+    assert resultado == {"accion": "plan", "pasos": [esperado], "motivo": ""}
+
+
+@pytest.mark.parametrize(
+    "paso",
+    [
+        {"accion": "recoger", "cuantas": "todas", "excepto": []},
+        {"accion": "recoger", "cuantas": "todas", "excepto": ""},
+        {"accion": "recoger", "cuantas": "todas", "excepto": [0]},
+        {"accion": "recoger", "cuantas": "todas", "excepto": [True]},
+        {"accion": "recoger", "cuantas": "todas", "excepto": ["rojo"]},
+        {"accion": "recoger", "numero": 5, "excepto": ["blanco"]},
+        {"accion": "acercarse", "excepto": ["blanco"]},
+    ],
+)
+def test_rechaza_excepto_invalido_del_modelo(servidor, paso: dict[str, Any]) -> None:
+    _responder(servidor, json.dumps({"pasos": [paso]}))
+    resultado = interpretar_con_ia(_conexion(servidor), "frase")
+    assert resultado["accion"] == "ninguna"
+    assert resultado["pasos"] == []
+    assert resultado["motivo"].startswith("La IA propone algo que no se puede hacer:")
+
+
+def test_contradiccion_en_excepto_pasa_por_repregunta(servidor) -> None:
+    contradictorio = {
+        "accion": "recoger",
+        "cuantas": "todas",
+        "color": "blanco",
+        "excepto": ["blanco"],
+    }
+    corregido = {
+        "accion": "recoger",
+        "cuantas": "todas",
+        "depositar": True,
+        "cual": "cercana",
+        "excepto": ["blanco"],
+    }
+    planes = [[contradictorio], [corregido]]
+
+    class _Varias(_Atencion):
+        def do_POST(self) -> None:
+            _responder(self.server, json.dumps({"pasos": planes.pop(0)}))
+            super().do_POST()
+
+    servidor.RequestHandlerClass = _Varias
+    resultado = interpretar_con_ia(
+        _conexion(servidor), "recoge todas menos la blanca y depositalas"
+    )
+    assert resultado == {"accion": "plan", "pasos": [corregido], "motivo": ""}
+    correccion = servidor.recibidos[1][2]["messages"][3]["content"]
+    assert "Contradicción" in correccion
+    assert "blanco" in correccion

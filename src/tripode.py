@@ -45,6 +45,11 @@ LECTURAS_ALERTA_CAJA = 3
 DESPLAZAMIENTO_CAJA_MAXIMO_CM = 5
 # El brazo también oculta la hoja en la vista oblicua del trípode.
 ALCANCE_OCULTACION_CM = 45
+# Con ruido de 1 px en esquina lejana (p99.9 = 11.45°), 12° y 5 lecturas evitan falsos avisos.
+UMBRAL_DEFORMACION_ROBOT_GRADOS = 12.0
+# Con ruido de 1 px (máx. 1,46 px en toda la malla) y roce del brazo (p95 = 1,49 px a 4 px), 2 px y 5 lecturas evitan falsos avisos.
+UMBRAL_ENCAJE_ROBOT_PX = 2.0
+LECTURAS_DEFORMACION_ROBOT = 5
 
 
 # --- Tipos ---
@@ -69,6 +74,7 @@ class LecturaNavegacion:
     version_malla: str | None = None
     piezas_nuevas: tuple[PiezaSituada, ...] | None = None
     seguimiento: Seguimiento = field(default_factory=Seguimiento)
+    piezas_fuera: tuple[PiezaSituada, ...] | None = None
 
 
 @dataclass
@@ -104,6 +110,57 @@ class _Video:
 
 
 # --- Internas ---
+
+
+class _VigilanteDeformacion:
+    def __init__(self):
+        self.activo = False
+        self._racha = 0
+
+    def actualizar(self, deformado: bool | None) -> bool:
+        if deformado is None:
+            return self.activo
+        if deformado == self.activo:
+            self._racha = 0
+            return self.activo
+        self._racha += 1
+        if self._racha >= LECTURAS_DEFORMACION_ROBOT:
+            self.activo = deformado
+            self._racha = 0
+        return self.activo
+
+    def reiniciar(self) -> None:
+        self.activo = False
+        self._racha = 0
+
+
+def _altura_robot(escena):
+    for nombre, _, (_, altura), _ in escena.marcadores:
+        if nombre == "robot":
+            return altura
+    return malla_vista.ALTURA_ROBOT_CM
+
+
+def _es_robot_deformado(escena, vistos, lectura):
+    if escena is None or lectura is None:
+        return False
+    if lectura.seguimiento.estimado:
+        return None
+    esquinas = vistos.get(malla.ID_ROBOT)
+    if lectura.robot is None or esquinas is None:
+        return False
+    grados = malla.deformacion(escena.calculada, esquinas, _altura_robot(escena))
+    return grados > UMBRAL_DEFORMACION_ROBOT_GRADOS
+
+
+def _es_encaje_malo(escena, lectura):
+    if escena is None or lectura is None:
+        return False
+    if lectura.seguimiento.estimado:
+        return None
+    if escena.ultimo_error_robot is None:
+        return False
+    return escena.ultimo_error_robot > UMBRAL_ENCAJE_ROBOT_PX
 
 
 class _MemoriaCaja:
@@ -361,7 +418,14 @@ class _GestorMalla:
     def _guardar_y_construir(self, calculada, respaldar):
         if self.parada.is_set():
             return None
-        escena = malla_vista.construir_escena(calculada, malla_vista.ALTURA_ROBOT_CM)
+        forma = (
+            self.escena.forma_robot
+            if self.escena is not None
+            else malla_vista.cargar_forma_robot()
+        )
+        escena = malla_vista.construir_escena(
+            calculada, malla_vista.ALTURA_ROBOT_CM, forma
+        )
         ruta = malla_vista.RUTA_MALLA
         temporal_respaldo = None
         temporal_malla = _preparar_temporal(
@@ -535,6 +599,8 @@ class Tripode:
         self._jpeg = None
         self._lectura = None
         self._memoria_caja = _MemoriaCaja()
+        self._deformacion_robot = _VigilanteDeformacion()
+        self._encaje_robot = _VigilanteDeformacion()
         self._memoria_piezas = MemoriaPiezas()
         self._ultima_deteccion = None
         self._cajas = {}
@@ -550,6 +616,8 @@ class Tripode:
             "error": error,
             "malla": estado_malla,
             "malla_vigente": estado_malla["estado"] in ESTADOS_MALLA_VIGENTE,
+            "aruco_robot_deformado": self._deformacion_robot.activo,
+            "aruco_robot_movido": self._encaje_robot.activo,
             "grabando": self._video is not None,
             "actual": self._video.resumen() if self._video else None,
             "videos": self._videos,
@@ -612,7 +680,9 @@ class Tripode:
         nuevas = self._situar_nuevas(escena, lectura.robot, piezas)
         if nuevas is not None:
             lectura = replace(
-                lectura, piezas_nuevas=tuple(pieza for pieza, _ in nuevas)
+                lectura,
+                piezas_nuevas=tuple(pieza for pieza, _ in nuevas),
+                piezas_fuera=tuple(vista.pieza for vista in self._fuera),
             )
         numeros = self._memoria_piezas.anotar(
             lectura, lambda pieza: malla_vista.tapada_por_robot(escena, pieza)
@@ -646,6 +716,14 @@ class Tripode:
         robot, seguimiento = self._odometria.elegir(vista, instante, escena.calculada)
         return {"robot": robot, "seguimiento": seguimiento}
 
+    def _actualizar_deformacion(self, escena, vistos, lectura):
+        if escena is not None and escena.forma_robot is not None:
+            self._deformacion_robot.reiniciar()
+            self._encaje_robot.actualizar(_es_encaje_malo(escena, lectura))
+            return
+        self._encaje_robot.reiniciar()
+        self._deformacion_robot.actualizar(_es_robot_deformado(escena, vistos, lectura))
+
     def _capturar(self, camara, gestor):
         imagen = malla_vista.leer_imagen(camara)
         instante = monotonic()
@@ -673,6 +751,7 @@ class Tripode:
         jpeg = malla_vista.terminar_vista(gestor.escena, preparada, piezas)
         with self._bloqueo_video:
             if not gestor.parada.is_set():
+                self._actualizar_deformacion(gestor.escena, vistos, lectura)
                 self._grabar_y_publicar(imagen, (jpeg, estado_malla, lectura))
 
     def _grabar_y_publicar(self, imagen, vista):
@@ -697,6 +776,8 @@ class Tripode:
 
     def _bucle(self, parada):
         self._memoria_piezas.vaciar()
+        self._deformacion_robot.reiniciar()
+        self._encaje_robot.reiniciar()
         self._ultima_deteccion = None
         self._cajas.clear()
         self._videos = _listar_videos(self._carpeta)
@@ -733,6 +814,8 @@ class Tripode:
             self._jpeg = None
             self._lectura = None
             self._memoria_caja = _MemoriaCaja()
+            self._deformacion_robot.reiniciar()
+            self._encaje_robot.reiniciar()
             self._publicadas = None
             self._estado = self._resumen(_estado_malla("sin_malla"), mensaje)
             while self._ordenes:

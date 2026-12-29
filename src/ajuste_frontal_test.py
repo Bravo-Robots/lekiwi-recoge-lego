@@ -1,4 +1,5 @@
 import math
+from collections import deque
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -6,11 +7,12 @@ import pytest
 
 import ajuste_frontal
 from ajuste_frontal import AjusteFrontal
+from grabacion_motor import VELOCIDAD_ANGULAR
 from malla import Postura
 from malla_test import _malla_real
 from odometria import Seguimiento
 from tripode import LecturaNavegacion
-from viaje import PARADA
+from viaje import PARADA, SEPARACION_PIEZA_CM
 
 # --- Constantes ---
 
@@ -38,6 +40,7 @@ class _Mundo:
         falso = SimpleNamespace(
             buscar=lambda imagen, color, tamano: self._buscar(imagen, color, tamano),
             desvio=lambda vista: vista,
+            orientacion=lambda imagen, color, tamano: (imagen, color, tamano),
             centrada=lambda desvio: math.hypot(*desvio) <= 1,
             orden=lambda desvio: (0.1 * desvio[0], 0.1 * desvio[1], 0.0),
         )
@@ -95,6 +98,150 @@ def test_sin_verla_o_viendo_otra_lejana_no_se_mueve(monkeypatch, desvio):
     esperado = ajuste_frontal.SIN_VERLA_S + ajuste_frontal.ASENTAR_S
     assert mundo.terminar() == pytest.approx(esperado, abs=0.2)
     assert set(mundo.ordenes) == {PARADA}
+    assert mundo.ajuste.no_la_ha_visto()
+    assert mundo.ajuste.orientacion() is None
+
+
+def test_sin_imagenes_no_se_da_por_no_vista(monkeypatch):
+    mundo = _Mundo(monkeypatch, (3, 0))
+    monkeypatch.setattr(mundo, "_vista", lambda: None)
+    mundo.terminar()
+    assert not mundo.ajuste.no_la_ha_visto()
+
+
+def _de_frente(robot, pieza):
+    """La pieza vista desde el robot, respecto a donde la coge el brazo."""
+    este, norte = pieza[0] - robot.x, pieza[1] - robot.y
+    seno, coseno = (
+        math.sin(math.radians(robot.angulo)),
+        math.cos(math.radians(robot.angulo)),
+    )
+    avance = este * coseno + norte * seno
+    return avance - SEPARACION_PIEZA_CM, norte * coseno - este * seno
+
+
+class _MundoTorcido(_Mundo):
+    """El robot cree mirar a la pieza, pero está girado `error` grados."""
+
+    def __init__(self, monkeypatch, error):
+        super().__init__(monkeypatch, (0, 0))
+        self.ajuste = AjusteFrontal("2x4 morado", 0.0, barrer=True)
+        self.pieza = (60 + SEPARACION_PIEZA_CM, 60)
+        self.real = Postura(60, 60, error)
+        self.error = error
+        self.desvio = _de_frente(self.real, self.pieza)
+
+    def paso(self, _lectura=None):
+        creida = replace(self.real, angulo=self.real.angulo - self.error)
+        orden = self.ajuste.actualizar(
+            self._vista(), replace(LECTURA, robot=creida, caja=None), self.ahora
+        )
+        self.ahora += CICLO_S
+        if orden is None:
+            return False
+        self.ordenes.append(orden)
+        self._mover(orden)
+        self.desvio = _de_frente(self.real, self.pieza)
+        return True
+
+    def _mover(self, orden):
+        avance, lateral = (VELOCIDAD_CM_S * CICLO_S * mueve for mueve in orden[:2])
+        rumbo = math.radians(self.real.angulo)
+        self.real = Postura(
+            self.real.x + avance * math.cos(rumbo) - lateral * math.sin(rumbo),
+            self.real.y + avance * math.sin(rumbo) + lateral * math.cos(rumbo),
+            self.real.angulo + VELOCIDAD_ANGULAR * CICLO_S * orden[2],
+        )
+
+    def terminar(self):
+        while self.paso():
+            assert self.ahora < 2 * ajuste_frontal.PLAZO_BARRIDO_S
+        return self.ahora
+
+
+@pytest.mark.parametrize("error", [-45, -31, -20, 20, 31, 45])
+def test_si_llega_torcido_gira_hasta_verla_y_se_centra(monkeypatch, error):
+    mundo = _MundoTorcido(monkeypatch, error)
+    segundos = mundo.terminar()
+    print(f"error {error}: centrada en {segundos:.1f} s")
+    assert math.hypot(*mundo.desvio) <= 1.2
+    assert not mundo.ajuste.no_la_ha_visto()
+
+
+def test_si_no_esta_mira_a_los_dos_lados_y_vuelve_a_donde_estaba(monkeypatch):
+    mundo = _MundoTorcido(monkeypatch, 0)
+    mundo.visible = False
+    rumbos = []
+    while mundo.paso():
+        rumbos.append(mundo.real.angulo)
+    assert max(rumbos) >= 35 and min(rumbos) <= -35
+    assert abs(rumbos[-1]) <= ajuste_frontal.TOLERANCIA_BARRIDO_GRADOS + 1
+    assert mundo.ajuste.no_la_ha_visto()
+
+
+def _barriendo(robot, rumbos):
+    ajuste = AjusteFrontal("2x4 morado", 0.0, barrer=True)
+    ajuste._barrer(replace(robot, angulo=0), 0.0)
+    ajuste._rumbos = deque(rumbos)
+    return ajuste
+
+
+def test_al_llegar_al_ultimo_rumbo_deja_de_girar_ya():
+    ajuste = _barriendo(LECTURA.robot, [0])
+    ajuste._barrer(replace(LECTURA.robot, angulo=-4), 1.0)
+    assert ajuste._orden == PARADA and not ajuste._rumbos
+
+
+def test_al_llegar_a_un_lado_ya_gira_hacia_el_otro():
+    ajuste = _barriendo(LECTURA.robot, [40, -40, 0])
+    ajuste._barrer(replace(LECTURA.robot, angulo=37), 1.0)
+    assert ajuste._orden[2] < 0 and list(ajuste._rumbos) == [-40, 0]
+
+
+def test_si_no_consigue_girar_acaba_parado():
+    ajuste = _barriendo(LECTURA.robot, [40, -40, 0])
+    ajuste._barrer(replace(LECTURA.robot, angulo=0), ajuste_frontal.PLAZO_BARRIDO_S)
+    assert ajuste._orden == PARADA and not ajuste._rumbos
+
+
+def test_si_la_ve_de_primeras_no_gira(monkeypatch):
+    mundo = _MundoTorcido(monkeypatch, 8)
+    mundo.terminar()
+    assert not any(orden[2] for orden in mundo.ordenes)
+
+
+# 28-dic: buscando la blanca se paró de cara al trípode y la quiso coger desde ahí.
+@pytest.mark.parametrize("imagenes", [1, 2, 5])
+@pytest.mark.parametrize("rumbo", [25, -25])
+def test_si_girando_cree_verla_y_la_pierde_sigue_buscando(monkeypatch, imagenes, rumbo):
+    mundo = _MundoTorcido(monkeypatch, 0)
+    falsas = [(3, 0)] * imagenes
+    rumbos = []
+
+    def buscar(*_):
+        cerca = abs(mundo.real.angulo - rumbo) <= 3
+        return falsas.pop() if falsas and cerca else None
+
+    monkeypatch.setattr(ajuste_frontal.centrado_pieza, "buscar", buscar)
+    while mundo.paso():
+        rumbos.append(mundo.real.angulo)
+    assert not falsas
+    assert max(rumbos) >= 35 and min(rumbos) <= -35
+    assert abs(rumbos[-1]) <= ajuste_frontal.TOLERANCIA_BARRIDO_GRADOS + 1
+    assert mundo.ajuste.no_la_ha_visto()
+
+
+def test_una_falsa_al_llegar_no_evita_que_la_busque(monkeypatch):
+    mundo = _MundoTorcido(monkeypatch, 31)
+    buscar, falsas = mundo._buscar, [(3, 0)]
+    monkeypatch.setattr(
+        ajuste_frontal.centrado_pieza,
+        "buscar",
+        lambda *datos: falsas.pop() if falsas else buscar(*datos),
+    )
+    mundo.terminar()
+    assert math.hypot(*mundo.desvio) <= 1.2
+    assert not mundo.ajuste.no_la_ha_visto()
 
 
 def test_si_la_pierde_a_medias_para_enseguida_y_acaba(monkeypatch):
@@ -126,6 +273,15 @@ def test_sin_sitio_no_se_mueve(monkeypatch, robot, caja, estimado):
     mundo = _Mundo(monkeypatch, (5, 0))
     mundo.terminar(lectura)
     assert set(mundo.ordenes) == {PARADA}
+
+
+def test_sin_sitio_pero_viendola_espera_a_confirmarla_sin_moverse(monkeypatch):
+    monkeypatch.setitem(globals(), "RETRASO_CICLOS", 0)
+    mundo = _Mundo(monkeypatch, (5, 0))
+    mundo.terminar(replace(LECTURA, robot=Postura(96, 60, 0)))
+    assert set(mundo.ordenes) == {PARADA}
+    assert not mundo.ajuste.no_la_ha_visto()
+    assert mundo.ajuste.orientacion() is not None
 
 
 def test_el_brazo_espera_a_que_la_base_se_asiente(monkeypatch):

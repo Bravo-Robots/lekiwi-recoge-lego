@@ -460,14 +460,21 @@ class _Simulacion:
             return self.peticiones.get_nowait()
 
     def reproducir(self, modelo, acciones):
-        inicio = 0
+        inicio, self.pieza = 0, 0
         self.iniciar(dict(zip(motor.RANGO_BRAZO, acciones[0].tolist())))
         while peticion := self.hasta_peticion():
             indices = np.arange(inicio, inicio + modelo.cantidad)
             tanda = np.take(acciones, indices, axis=0, mode="clip")
             for _ in range(round(ESPERA_SIMULADA_S * motor.FPS)):
                 self.ciclo()
-            self.pieza = PIEZA if inicio >= len(acciones) // 2 else 0
+            hechas = [dict(zip(motor.RANGO_BRAZO, fila)) for fila in acciones[:inicio]]
+            # La pieza está entre los dedos desde que baja con la pinza abierta.
+            if any(
+                accion[HOMBRO] > agarre.HOMBRO_BAJADO
+                and accion[motor.PINZA] > agarre.PINZA_ABIERTA
+                for accion in hechas
+            ):
+                self.pieza = PIEZA
             peticion.respuesta = agarre._acciones(
                 modelo, SimpleNamespace(canonical_actions=tanda)
             )
@@ -513,6 +520,8 @@ def test_final_tras_salir_y_volver_plegado(simular, pieza):
     assert estado.lleva_pieza == bool(pieza)
     assert estado.fase == ("hecho" if pieza else "fallo")
     assert estado.motivo == ("" if pieza else "No he podido coger la pieza.")
+    assert estado.recuperable == (not pieza)
+    assert not simulacion.brazo.plegar()
     assert simulacion.motor.lectura_brazo().mando == motor.SOSTENIDO
 
 
@@ -525,6 +534,50 @@ def test_sin_avance_con_modelo_que_sigue_respondiendo(simular):
     assert simulacion.ahora == pytest.approx(
         motor.SIN_AVANCE_MAXIMO_S, abs=motor.PERIODO
     )
+
+
+def _cerrar_abajo(simulacion, pieza):
+    """Baja abierta, cierra, y a partir de ahí el modelo volvería a abrir."""
+    abajo = PLEGADO | {HOMBRO: 40.0, "arm_elbow_flex.pos": 0.0}
+    abierta = abajo | {motor.PINZA: 25.0}
+    simulacion.iniciar()
+    simulacion.hasta_peticion().respuesta = [_postura(abierta), _postura(abierta)]
+    simulacion.pieza = pieza
+    cerrada = [_postura(abajo)] * motor.FPS
+    simulacion.hasta_peticion().respuesta = cerrada + [_postura(abierta)]
+    return simulacion.hasta_peticion()
+
+
+def test_si_cierra_en_vacio_no_sigue_tanteando(simular):
+    simulacion = simular()
+    assert _cerrar_abajo(simulacion, 0.0) is None
+    estado = simulacion.brazo.estado()
+    assert estado.motivo == agarre.CERRADA_EN_VACIO
+    assert estado.recuperable and not estado.lleva_pieza
+    assert simulacion.brazo.plegar()
+    _hasta_parar(simulacion)
+    assert motor.esta_plegado(simulacion.postura)
+    assert simulacion.motor._fase == "listo"
+
+
+def test_cerrar_sobre_la_pieza_no_es_cerrar_en_vacio(simular):
+    simulacion = simular()
+    assert _cerrar_abajo(simulacion, PIEZA) is not None
+    assert simulacion.brazo.estado().fase == "moviendo"
+
+
+def test_tanteando_sin_cogerla_acaba_rindiendose(simular):
+    simulacion = simular()
+    simulacion.iniciar()
+    cerca = DESPLEGADO | {"arm_elbow_flex.pos": DESPLEGADO["arm_elbow_flex.pos"] - 8}
+    while peticion := simulacion.hasta_peticion():
+        peticion.respuesta = [_postura(DESPLEGADO), _postura(cerca)]
+    assert simulacion.brazo.estado().recuperable
+    assert "intentando coger" in simulacion.brazo.estado().motivo
+    assert simulacion.motor._ciclos_intento == pytest.approx(
+        motor.MOVIMIENTO_INTENTO_MAXIMO_S * motor.FPS, abs=1
+    )
+    assert simulacion.brazo.plegar()
 
 
 @pytest.mark.parametrize("tardia", [True, False])
@@ -568,6 +621,114 @@ def test_cancelar_anula_la_peticion_en_el_motor(simular):
     simulacion.brazo.cancelar()
     assert peticion.anulada
     assert simulacion.brazo.estado().fase == "quieto"
+
+
+def _a_medio_coger(simular, pieza=0.0):
+    simulacion = simular()
+    simulacion.iniciar()
+    peticion = simulacion.hasta_peticion()
+    simulacion.pieza = pieza
+    peticion.respuesta = [_postura(DESPLEGADO)]
+    while not simulacion.hasta_peticion():
+        pass
+    assert not motor.esta_plegado(simulacion.postura)
+    return simulacion
+
+
+def _hasta_parar(simulacion):
+    while simulacion.brazo.estado().fase == "moviendo":
+        simulacion.ciclo()
+
+
+@pytest.mark.parametrize("pieza", [0.0, PIEZA])
+def test_plegar_a_medio_coger_vuelve_a_reposo_y_admite_otra_orden(simular, pieza):
+    simulacion = _a_medio_coger(simular, pieza)
+    assert simulacion.brazo.plegar()
+    simulacion.brazo.cancelar()
+    assert "reposo" in simulacion.brazo.panel()["mensaje"]
+    _hasta_parar(simulacion)
+    assert simulacion.brazo.estado().fase == "hecho"
+    assert motor.esta_plegado(simulacion.postura)
+    assert simulacion.brazo.estado().lleva_pieza == bool(pieza)
+    assert not simulacion.brazo.plegar()
+    simulacion.brazo.coger(ETIQUETA)
+    assert simulacion.brazo.estado().fase == "moviendo"
+
+
+def test_plegar_otra_vez_no_reinicia_y_parar_lo_deja_ahi(simular):
+    simulacion = _a_medio_coger(simular)
+    assert simulacion.brazo.plegar()
+    simulacion.ciclo()
+    assert not simulacion.brazo.plegar()
+    assert simulacion.brazo.estado().fase == "moviendo"
+    simulacion.brazo.parar()
+    assert simulacion.brazo.estado().fase == "quieto"
+    simulacion.motor._cliente = Mock()
+    simulacion.ciclo()
+    assert simulacion.motor._fase == "pausado"
+    simulacion.motor._cliente = simulacion
+    assert simulacion.brazo.plegar()
+    _hasta_parar(simulacion)
+    assert motor.esta_plegado(simulacion.postura)
+    assert not simulacion.brazo.plegar()
+
+
+def test_plegar_tras_un_agarre_fallido(simular):
+    simulacion = _a_medio_coger(simular)
+    simulacion.brazo._agarre._conexion.estado = "Sin servidor."
+    _hasta_parar(simulacion)
+    assert simulacion.brazo.estado().recuperable
+    assert simulacion.brazo.plegar()
+    _hasta_parar(simulacion)
+    assert motor.esta_plegado(simulacion.postura)
+
+
+def test_plegar_choca_y_se_queda_en_pausa(simular):
+    simulacion = _a_medio_coger(simular)
+    assert simulacion.brazo.plegar()
+    simulacion.motor._cliente = Mock()
+    _hasta_parar(simulacion)
+    assert simulacion.brazo.estado().fase == "fallo"
+    assert not simulacion.brazo.estado().recuperable
+    assert simulacion.motor._fase == "pausado"
+    simulacion.motor._cliente = simulacion
+    simulacion._observar()
+    assert simulacion.brazo.plegar()
+    _hasta_parar(simulacion)
+    assert motor.esta_plegado(simulacion.postura)
+
+
+@pytest.mark.parametrize("impedimento", ["corte", "sin lecturas", "empujado"])
+def test_en_pausa_no_se_pliega_sin_saber_donde_esta(simular, impedimento):
+    simulacion = _a_medio_coger(simular)
+    simulacion.brazo.parar()
+    simulacion.motor._cliente = Mock()
+    simulacion.ciclo()
+    assert simulacion.motor._fase == "pausado"
+    if impedimento == "corte":
+        simulacion.motor._cortes[motor.IMAGEN] = simulacion.ahora
+    elif impedimento == "sin lecturas":
+        simulacion.ahora += motor.CADUCIDAD_DATOS + motor.PERIODO
+    else:
+        simulacion.postura["arm_elbow_flex.pos"] += 2 * motor.RETRASO_MAXIMO
+        simulacion._observar()
+    assert not simulacion.brazo.plegar()
+    assert simulacion.motor._fase == "pausado"
+
+
+def test_ninguna_demo_parece_un_cierre_en_vacio():
+    """Con lo que midió el brazo de verdad, no con lo que se le ordenó."""
+    archivos = sorted(motor.CARPETA.glob("data/*/*.parquet"))
+    if not archivos:
+        pytest.skip("No hay demos locales de agarre.")
+    for archivo in archivos:
+        columnas = ["timestamp", "observation.state"]
+        datos = parquet.read_table(archivo, columns=columnas).to_pydict()
+        intento = agarre._Intento(None, None)
+        for instante, medido in zip(*(datos[columna] for columna in columnas)):
+            postura = dict(zip(motor.RANGO_BRAZO, medido))
+            assert not intento.cerrada_en_vacio(instante, postura), archivo.name
+        assert intento._abierta, archivo.name
 
 
 @pytest.mark.parametrize("nombre", CAMARAS)

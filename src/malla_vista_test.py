@@ -1,14 +1,17 @@
 import http.client
+import tempfile
 import threading
 import time
 import unittest
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from io import StringIO
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
+import hoja_robot
 import malla
 import malla_vista
 from detector_piezas import Deteccion, area, interseccion
@@ -73,10 +76,10 @@ class MallaVistaTest(unittest.TestCase):
     def test_postura_del_robot_compartida_con_la_vista(self):
         escena, vistos = _escena_y_vistos()
         postura = malla_vista._posturas(escena, vistos)[malla.ID_ROBOT]
-        # _cuadro gira el borde superior 30 grados desde el eje y.
+        # _cuadro gira el borde superior 30 grados desde el eje y; el centro de giro va 7,1 cm delante.
         self.assertAlmostEqual(postura.angulo, 120, places=2)
-        self.assertAlmostEqual(postura.x, CENTRO_ROBOT_PRUEBA[0] - 2.75, places=2)
-        self.assertAlmostEqual(postura.y, CENTRO_ROBOT_PRUEBA[1] + 4.763, places=2)
+        self.assertAlmostEqual(postura.x, CENTRO_ROBOT_PRUEBA[0] - 3.55, places=2)
+        self.assertAlmostEqual(postura.y, CENTRO_ROBOT_PRUEBA[1] + 6.149, places=2)
         self.assertIsNone(malla_vista._posturas(escena, {}))
         vistos[malla.ID_ROBOT] = np.zeros((4, 2))
         self.assertEqual(malla_vista._posturas(escena, vistos), {})
@@ -109,9 +112,11 @@ class MallaVistaTest(unittest.TestCase):
         self.assertTrue(_hay_color(vista, malla_vista.NARANJA))
 
     def test_el_centro_del_robot_queda_delante_del_marcador(self):
-        centro = malla_vista._desplazar(malla.Postura(60.0, 30.0, 90.0), 5.5)
+        centro = malla_vista._desplazar(
+            malla.Postura(60.0, 30.0, 90.0), malla_vista.DESVIO_CENTRO_CM["robot"]
+        )
         self.assertAlmostEqual(centro.x, 60.0)
-        self.assertAlmostEqual(centro.y, 35.5)
+        self.assertAlmostEqual(centro.y, 37.1)
         self.assertEqual(centro.angulo, 90.0)
 
     def test_avisa_y_no_pinta_posiciones_sin_arucos_del_suelo_suficientes(self):
@@ -300,7 +305,7 @@ class MarcadoresTest(unittest.TestCase):
         _, robot, deposito = lineas.call_args_list
         self.assertTrue(robot.args[2] and deposito.args[2])
         suelo = self.escena.calculada.a_suelo(robot.args[1][0])
-        centro = np.array([60, 60]) + 5.5 * np.array([-0.5, np.sqrt(3) / 2])
+        centro = np.array([60, 60]) + 7.1 * np.array([-0.5, np.sqrt(3) / 2])
         np.testing.assert_allclose(
             np.linalg.norm(suelo - centro, axis=1), 11, atol=0.25
         )
@@ -377,6 +382,81 @@ class MarcadoresTest(unittest.TestCase):
         self.assertEqual([texto for texto, _ in self._carteles()], ["DEPOSITO I7"])
         self.vistos[malla.ID_CAJA] = np.zeros((4, 2))
         self.assertEqual(self._carteles(), [])
+
+    def test_preparar_escena_carga_hoja_o_sigue_igual_si_falta_o_esta_rota(self):
+        calculada = _malla_real()
+        forma = hoja_robot.FormaHoja((12.6, 12.1, 10.4, 10.8))
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta_malla = Path(carpeta) / "malla.json"
+            ruta_hoja = Path(carpeta) / "hoja_robot.json"
+            malla.guardar(calculada, ruta_malla)
+            with (
+                mock.patch.object(malla_vista, "RUTA_MALLA", ruta_malla),
+                mock.patch.object(malla_vista, "RUTA_HOJA_ROBOT", ruta_hoja),
+                redirect_stderr(StringIO()),
+            ):
+                self.assertIsNone(malla_vista.preparar_escena().forma_robot)
+                ruta_hoja.write_text("{roto", encoding="utf-8")
+                self.assertIsNone(malla_vista.preparar_escena().forma_robot)
+                hoja_robot.guardar(forma, ruta_hoja)
+                self.assertEqual(malla_vista.preparar_escena().forma_robot, forma)
+
+    def test_hoja_robot_dibuja_circulo_y_flecha_desde_postura_nueva(self):
+        calculada = _malla_real()
+        forma = hoja_robot.FormaHoja((12.6, 12.1, 10.4, 10.8))
+        estado = np.array([60.0, 60.0, np.radians(15.0)])
+        esquinas = calculada.a_pixel(
+            hoja_robot._puntos_mundo(estado, np.asarray(forma.alturas))
+        )
+        escena = malla_vista.construir_escena(calculada, forma_robot=forma)
+        vistos = {**_ver(calculada), malla.ID_ROBOT: esquinas}
+        postura = malla_vista._posturas(escena, vistos)[malla.ID_ROBOT]
+        self.assertAlmostEqual(postura.angulo, 15.0, delta=0.2)
+        self.assertAlmostEqual(
+            postura.x, 60.0 + 7.1 * np.cos(np.radians(15.0)), delta=0.2
+        )
+        self.assertAlmostEqual(
+            postura.y, 60.0 + 7.1 * np.sin(np.radians(15.0)), delta=0.2
+        )
+        with (
+            mock.patch.object(malla_vista.cv2, "polylines") as lineas,
+            mock.patch.object(malla_vista.cv2, "arrowedLine") as flecha,
+        ):
+            malla_vista._pintar_vista(escena, self.imagen, vistos)
+        _, robot_circulo = lineas.call_args_list
+        suelo_circulo = calculada.a_suelo(robot_circulo.args[1][0])
+        np.testing.assert_allclose(
+            np.linalg.norm(suelo_circulo - (postura.x, postura.y), axis=1),
+            11.0,
+            atol=0.25,
+        )
+        flecha_esperada = malla_vista._a_vista(
+            calculada.a_pixel(
+                np.c_[malla_vista._flecha(postura), np.full(2, forma.altura_media)]
+            )
+        )
+        self.assertEqual(flecha.call_args.args[1], tuple(flecha_esperada[0]))
+        self.assertEqual(flecha.call_args.args[2], tuple(flecha_esperada[1]))
+
+    def test_hoja_robot_descarta_lectura_absurda_o_con_encaje_malisimo(self):
+        calculada = _malla_real()
+        forma = hoja_robot.FormaHoja((12.6, 12.1, 10.4, 10.8))
+        estado = np.array([60.0, 60.0, np.radians(15.0)])
+        esquinas = calculada.a_pixel(
+            hoja_robot._puntos_mundo(estado, np.asarray(forma.alturas))
+        )
+        escena = malla_vista.construir_escena(calculada, forma_robot=forma)
+        suelo = _ver(calculada)
+        self.assertEqual(
+            malla_vista._posturas(
+                escena, {**suelo, malla.ID_ROBOT: np.full((4, 2), np.nan)}
+            ),
+            {},
+        )
+        torcida = esquinas + np.array([[25.0, 0.0], [0, 0], [0, 0], [0, 0]])
+        self.assertEqual(
+            malla_vista._posturas(escena, {**suelo, malla.ID_ROBOT: torcida}), {}
+        )
 
 
 class TableroTest(unittest.TestCase):

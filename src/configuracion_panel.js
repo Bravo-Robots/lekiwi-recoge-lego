@@ -8,6 +8,16 @@ const RUTA_IA_ACTIVAR = "/api/configuracion/ia/activar";
 const RUTA_IA_BORRAR = "/api/configuracion/ia/borrar";
 const RUTA_IA_PROBAR = "/api/configuracion/ia/probar";
 const RUTA_IA_QR = "/api/configuracion/ia/qr";
+const RUTA_ADMIN_ENTRAR = "/api/admin/entrar";
+const RUTA_ADMIN_SALIR = "/api/admin/salir";
+
+const PIN_MINIMO = 4;
+const PIN_MAXIMO = 8;
+const EXPRESION_PIN = /^[0-9]{4,8}$/;
+const TEXTO_AVISO_PIN =
+  "El PIN evita entrar sin querer en las opciones avanzadas; no pretende ser seguridad fuerte.";
+const TEXTO_OLVIDO_PIN =
+  "Si olvidas el PIN, borra ~/.config/lekiwi/admin.json y podrás crear otro.";
 
 const MAX_BYTES_IMAGEN_QR = 5 * 1024 * 1024;
 const INTERVALO_ESCANEO_QR_MS = 600;
@@ -663,13 +673,16 @@ function registrarCierreCamaraAlSalir(estado) {
   }
 }
 
-function crearEstadoInicial(enviar) {
+function crearEstadoInicial(enviar, alCambiarAdmin) {
   return {
     enviar,
+    alCambiarAdmin: typeof alCambiarAdmin === "function" ? alCambiarAdmin : null,
     tipos: TIPOS_DEFECTO.slice(),
     conexiones: [],
     activa: null,
     conexionEditadaId: null,
+    admin: { activo: false, pin_creado: false },
+    adminInicializado: false,
     flujoCamara: null,
     idIntentoCamara: 0,
     esperandoPermisoCamara: false,
@@ -679,10 +692,215 @@ function crearEstadoInicial(enviar) {
   };
 }
 
+function aplicarEstadoAdmin(estado, admin) {
+  if (!admin || typeof admin !== "object") {
+    return;
+  }
+  const activo = Boolean(admin.activo);
+  const pinCreado = Boolean(admin.pin_creado);
+  if (
+    estado.adminInicializado &&
+    estado.admin.activo === activo &&
+    estado.admin.pin_creado === pinCreado
+  ) {
+    return;
+  }
+  estado.adminInicializado = true;
+  estado.admin = { activo, pin_creado: pinCreado };
+  estado.nodos.bloqueAdminEntrar.hidden = activo;
+  estado.nodos.bloqueAdminEntrar.classList.toggle("oculta", activo);
+  estado.nodos.bloqueAdminSalir.hidden = !activo;
+  estado.nodos.bloqueAdminSalir.classList.toggle("oculta", !activo);
+  estado.nodos.grupoPinConfirmar.hidden = pinCreado;
+  estado.nodos.grupoPinConfirmar.classList.toggle("oculta", pinCreado);
+  estado.nodos.etiquetaPin.textContent = pinCreado
+    ? "PIN:"
+    : `Nuevo PIN (${PIN_MINIMO} a ${PIN_MAXIMO} cifras):`;
+  estado.nodos.botonEntrarAdmin.textContent = pinCreado
+    ? "Entrar en modo admin"
+    : "Crear PIN y entrar";
+}
+
+function construirCuerpoAdmin(estado) {
+  const pin = estado.nodos.campoPin.value.trim();
+  if (!EXPRESION_PIN.test(pin)) {
+    return {
+      error: `El PIN debe tener entre ${PIN_MINIMO} y ${PIN_MAXIMO} cifras.`,
+    };
+  }
+  const cuerpo = {
+    pin,
+    recordar: Boolean(estado.nodos.casillaRecordar.checked),
+  };
+  if (!estado.admin.pin_creado) {
+    const confirmacion = estado.nodos.campoPinConfirmar.value.trim();
+    if (pin !== confirmacion) {
+      return { error: "Los dos PIN no coinciden." };
+    }
+    cuerpo.confirmacion = confirmacion;
+  }
+  return { cuerpo };
+}
+
+async function enviarAccionAdmin(estado, ruta, cuerpo) {
+  mostrarMensaje(estado.nodos.errorAdmin, "");
+  mostrarMensaje(estado.nodos.estadoAdmin, "");
+  try {
+    const respuesta = await estado.enviar(ruta, cuerpo);
+    if (!respuesta) {
+      return null;
+    }
+    if (respuesta.error) {
+      mostrarMensaje(estado.nodos.errorAdmin, respuesta.error);
+      return null;
+    }
+    return respuesta;
+  } catch (error) {
+    mostrarMensaje(
+      estado.nodos.errorAdmin,
+      extraerMensajeError(error, "No se pudo completar la petición.")
+    );
+    return null;
+  }
+}
+
+async function entrarModoAdmin(estado) {
+  const resultado = construirCuerpoAdmin(estado);
+  if (resultado.error) {
+    mostrarMensaje(estado.nodos.estadoAdmin, "");
+    mostrarMensaje(estado.nodos.errorAdmin, resultado.error);
+    return;
+  }
+  estado.nodos.campoPin.value = "";
+  estado.nodos.campoPinConfirmar.value = "";
+  const datos = await enviarAccionAdmin(
+    estado,
+    RUTA_ADMIN_ENTRAR,
+    resultado.cuerpo
+  );
+  if (!datos || !datos.admin) {
+    return;
+  }
+  aplicarEstadoAdmin(estado, datos.admin);
+  mostrarMensaje(estado.nodos.estadoAdmin, "Modo admin activado.");
+  if (estado.alCambiarAdmin) {
+    estado.alCambiarAdmin(datos.admin);
+  }
+}
+
+async function salirModoAdmin(estado) {
+  const datos = await enviarAccionAdmin(estado, RUTA_ADMIN_SALIR, {});
+  if (!datos || !datos.admin) {
+    return;
+  }
+  aplicarEstadoAdmin(estado, datos.admin);
+  mostrarMensaje(
+    estado.nodos.estadoAdmin,
+    datos.aviso || "Has salido del modo admin."
+  );
+  if (estado.alCambiarAdmin) {
+    estado.alCambiarAdmin(datos.admin);
+  }
+}
+
+function crearInputPin(marcador, estado) {
+  const campo = crearInput("password", marcador);
+  campo.inputMode = "numeric";
+  campo.maxLength = PIN_MAXIMO;
+  campo.addEventListener("keydown", (evento) => {
+    if (evento.key === "Enter") {
+      evento.preventDefault();
+      entrarModoAdmin(estado);
+    }
+  });
+  return campo;
+}
+
+function crearFilaRecordarAdmin() {
+  const fila = crearElemento("div", "campo-lugar-bloque");
+  const casilla = crearElemento("input", "casilla-admin");
+  casilla.type = "checkbox";
+  casilla.id = "admin-recordar";
+  const etiqueta = crearElemento("label", "", "Recordar en este equipo");
+  etiqueta.htmlFor = "admin-recordar";
+  fila.appendChild(casilla);
+  fila.appendChild(etiqueta);
+  return { fila, casilla };
+}
+
+function construirBloqueEntrarAdmin(estado) {
+  const bloque = crearElemento("div", "bloque-admin-campos");
+  const campoPin = crearInputPin("4 a 8 cifras", estado);
+  const grupoPin = crearGrupoCampo("admin-pin", "Nuevo PIN (4 a 8 cifras):", campoPin);
+  const campoPinConfirmar = crearInputPin("Repite el PIN", estado);
+  const grupoPinConfirmar = crearGrupoCampo(
+    "admin-pin-confirmar",
+    "Repite el PIN:",
+    campoPinConfirmar
+  );
+  const { fila: filaRecordar, casilla: casillaRecordar } = crearFilaRecordarAdmin();
+  const botonEntrarAdmin = crearBoton(
+    "Crear PIN y entrar",
+    "boton-accion accion-primaria",
+    () => entrarModoAdmin(estado)
+  );
+  botonEntrarAdmin.id = "admin-boton-entrar";
+  bloque.appendChild(grupoPin);
+  bloque.appendChild(grupoPinConfirmar);
+  bloque.appendChild(filaRecordar);
+  bloque.appendChild(botonEntrarAdmin);
+  Object.assign(estado.nodos, {
+    bloqueAdminEntrar: bloque,
+    etiquetaPin: grupoPin.children[0],
+    campoPin,
+    grupoPinConfirmar,
+    campoPinConfirmar,
+    casillaRecordar,
+    botonEntrarAdmin,
+  });
+  return bloque;
+}
+
+function construirBloqueSalirAdmin(estado) {
+  const bloque = crearElemento("div", "bloque-admin-campos oculta");
+  bloque.hidden = true;
+  bloque.appendChild(crearElemento("div", "ia-estado-mensaje", "Modo admin activo."));
+  const botonSalir = crearBoton(
+    "Salir del modo admin",
+    "boton-accion accion-pausa",
+    () => salirModoAdmin(estado)
+  );
+  botonSalir.id = "admin-boton-salir";
+  bloque.appendChild(botonSalir);
+  Object.assign(estado.nodos, { bloqueAdminSalir: bloque, botonSalirAdmin: botonSalir });
+  return bloque;
+}
+
+function construirBloqueAdmin(estado) {
+  const tarjeta = crearElemento("section", "tarjeta");
+  tarjeta.id = "bloque-modo-admin";
+  tarjeta.appendChild(crearElemento("div", "titulo-seccion", "Modo admin"));
+  tarjeta.appendChild(crearElemento("div", "ia-estado-mensaje", TEXTO_AVISO_PIN));
+  tarjeta.appendChild(crearElemento("div", "ia-estado-mensaje", TEXTO_OLVIDO_PIN));
+  tarjeta.appendChild(construirBloqueEntrarAdmin(estado));
+  tarjeta.appendChild(construirBloqueSalirAdmin(estado));
+  const estadoAdmin = crearElemento("div", "ia-estado-mensaje", "");
+  estadoAdmin.id = "admin-estado";
+  estadoAdmin.setAttribute("role", "status");
+  const errorAdmin = crearElemento("div", "aviso-error-accion", "");
+  errorAdmin.id = "admin-error";
+  errorAdmin.setAttribute("role", "alert");
+  tarjeta.appendChild(estadoAdmin);
+  tarjeta.appendChild(errorAdmin);
+  Object.assign(estado.nodos, { estadoAdmin, errorAdmin });
+  aplicarEstadoAdmin(estado, estado.admin);
+  return tarjeta;
+}
+
 // --- API pública ---
 
-function montarConfiguracion(contenedor, enviar) {
-  const estado = crearEstadoInicial(enviar);
+function montarConfiguracion(contenedor, enviar, alCambiarAdmin) {
+  const estado = crearEstadoInicial(enviar, alCambiarAdmin);
   contenedor.textContent = "";
   const formulario = crearElemento("section", "tarjeta");
   formulario.appendChild(
@@ -703,6 +921,7 @@ function montarConfiguracion(contenedor, enviar) {
   contenedor.appendChild(construirBloqueSelector(estado));
   contenedor.appendChild(formulario);
   contenedor.appendChild(construirBloqueQR(estado));
+  contenedor.appendChild(construirBloqueAdmin(estado));
   poblarModelosDetectados(estado, []);
   actualizarIndicadorClave(estado);
   registrarCierreCamaraAlSalir(estado);
@@ -710,6 +929,7 @@ function montarConfiguracion(contenedor, enviar) {
   return {
     recargar: () => cargarConfiguracionInicial(estado),
     detenerCamara: () => detenerCamaraQR(estado),
+    actualizarAdmin: (admin) => aplicarEstadoAdmin(estado, admin),
   };
 }
 

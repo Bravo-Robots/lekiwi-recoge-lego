@@ -8,6 +8,7 @@ from statistics import fmean, median
 
 import malla
 import malla_vista
+from numeros_pieza import MISMA_PIEZA_CM
 from odometria import Seguimiento
 from piezas_malla import PiezaSituada
 from tripode import (
@@ -49,6 +50,8 @@ RETROCESO_GIRO_MAXIMO_GRADOS = 10
 SEPARACION_PIEZA_CM = 30
 # Más de 90° obligaría a pasar por encima de la pieza.
 DESVIOS_PIEZA_GRADOS = (0, 30, -30, 60, -60, 90, -90)
+# shortcut: media pinza abierta y media pieza, a ojo; medirlo con el robot delante.
+SEMIANCHO_PINZA_CM = 8
 # De cara a la cámara el brazo tapa el ArUco, y junto a la caja no se sigue sin verlo.
 SECTOR_TAPADO_GRADOS = 65
 # Radio de la base (11), media pieza 2x6 (2,4) y error de posición.
@@ -61,6 +64,8 @@ PIEZA_SIN_SITIO = (
 )
 DESFASE_CAJA_GRADOS = -90
 ESPERA_CM = 25
+# Hasta aquí sale a ciegas: ya puede girar, aunque se pare RADIO_LLEGADA_CM antes.
+ALEJADO_CM = 35
 DERIVA_GIRO_MAXIMA_CM = 10
 TOLERANCIA_GIRO_GRADOS = 3
 TOLERANCIA_LLEGADA_GRADOS = 10
@@ -124,6 +129,7 @@ class Colocacion:
     nombre: str
     punto: tuple[float, float]
     rumbo: float | None = None
+    radio_cm: float = RADIO_LLEGADA_CM
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,18 @@ class Llegada:
     casilla: str
     giro: float = 0
     rumbo: float | None = None
+
+
+@dataclass(frozen=True)
+class AntePieza:
+    """Delante de una pieza, por donde menos de las `otras` queden en medio.
+
+    `desvios`: desde dónde, por orden de preferencia, respecto a ir de frente.
+    """
+
+    pieza: PiezaSituada
+    otras: tuple[PiezaSituada, ...] = ()
+    desvios: tuple[int, ...] = DESVIOS_PIEZA_GRADOS
 
 
 class GiroRelativo:
@@ -196,9 +214,10 @@ class Tramo:
     rumbo: float
     # Lo que debe quedar delante de la pinza, se pare donde se pare.
     mira: tuple[float, float] | None = None
+    radio_cm: float = RADIO_LLEGADA_CM
 
     def colocado(self, robot):
-        return self._dentro(robot, RADIO_LLEGADA_CM, TOLERANCIA_LLEGADA_GRADOS)
+        return self._dentro(robot, self.radio_cm, TOLERANCIA_LLEGADA_GRADOS)
 
     def centrado(self, robot):
         return self._dentro(robot, RADIO_DEPOSITO_CM, TOLERANCIA_DEPOSITO_GRADOS)
@@ -239,7 +258,11 @@ class _Deposito:
         self.rumbo = caja.angulo + DESFASE_CAJA_GRADOS
         angulo = math.radians(self.rumbo)
         self.coseno, self.seno = math.cos(angulo), math.sin(angulo)
-        self.espera = caja.x - ESPERA_CM * self.coseno, caja.y - ESPERA_CM * self.seno
+        self.espera = self.delante(ESPERA_CM)
+
+    def delante(self, distancia):
+        x, y = self.centro
+        return x - distancia * self.coseno, y - distancia * self.seno
 
     def profundidad(self, punto, centro=None):
         x, y = centro if centro is not None else self.centro
@@ -275,6 +298,7 @@ class _Ruta:
         self.calculada = lectura.calculada
         self.inicio = punto_de(lectura.robot)
         self.rumbo = lectura.robot.angulo
+        self.a_ciegas = lectura.seguimiento.estimado
         self.deposito = _Deposito(lectura.caja) if lectura.caja else None
         self.obstaculos = dict(self.calculada.centros)
         if self.deposito:
@@ -283,6 +307,18 @@ class _Ruta:
     def cerca_de_caja(self, robot, limite=SEPARACION_MINIMA_CM):
         caja = self.obstaculos.get(malla.ID_CAJA)
         return caja is not None and _distancia(robot, caja) < limite
+
+    def libra_la_caja(self, inicio, fin, error_cm):
+        """Pasa de largo o, si ya está cerca, ni se arrima ni avanza hacia ella."""
+        caja = self.obstaculos[malla.ID_CAJA]
+        antes, despues = map(self.deposito.profundidad, (inicio, fin))
+        if max(antes, despues) > LIMITE_HACIA_CAJA_CM:
+            return False
+        separacion, _ = separacion_al_tramo(inicio, fin, caja)
+        if separacion >= SEPARACION_GIRO_CAJA_CM + error_cm:
+            return True
+        cerca = math.dist(inicio, caja) - RADIO_DEPOSITO_CM
+        return separacion >= cerca and despues <= antes
 
     def validar_tramo(self, inicio, tramo, inicio_tramo=None):
         limite = (
@@ -338,17 +374,19 @@ class _Ruta:
             return alternativa
         return [final]
 
-    def _salida(self, robot):
-        if (
-            not self.deposito
-            or _distancia(robot, self.deposito.centro) >= SEPARACION_MINIMA_CM
-        ):
+    def _salir_hasta(self, distancia, robot, limite):
+        if not self.cerca_de_caja(robot, limite) or not self.deposito.en_acceso(robot):
             return []
-        if not self.deposito.en_acceso(robot):
-            return []
-        salida = Tramo(SALIDA, self.deposito.espera, self.rumbo)
+        salida = Tramo(SALIDA, self.deposito.delante(distancia), self.rumbo)
         self.validar_tramo(self.inicio, salida)
         return [salida]
+
+    def _salida(self, robot):
+        if self.a_ciegas:
+            with suppress(ViajeRechazado):
+                return self._salir_hasta(ALEJADO_CM, robot, SEPARACION_RAPIDA_CM)
+        limite = ESPERA_CM if self.a_ciegas else SEPARACION_MINIMA_CM
+        return self._salir_hasta(ESPERA_CM, robot, limite)
 
     def _al_deposito(self, robot):
         deposito = self.deposito
@@ -378,6 +416,9 @@ class _Ruta:
             return salida + self._hasta(inicio, Tramo(MARCHA, centro, self.rumbo))
         # Gira durante el recorrido y termina de colocarse al llegar.
         marcha = self._hasta(inicio, Tramo(MARCHA, centro, rumbo))
+        if salida and math.dist(inicio, self.deposito.centro) > SEPARACION_RAPIDA_CM:
+            # Girado suele verse otra vez, y así no pasa junto a la caja sin verse.
+            salida.append(Tramo(GIRO, inicio, rumbo))
         return [*salida, *marcha, Tramo(GIRO, centro, rumbo)]
 
     def _cabe_ante_pieza(self, frente):
@@ -402,15 +443,29 @@ class _Ruta:
             inicio = tramo.centro
         return False
 
-    def ante_pieza(self, robot, pieza):
-        """Se queda cerca, mirándola; si de frente no cabe, desde un lado."""
+    def _estorban(self, frente, pieza, otras):
+        inicio = punto_de(frente)
+        return sum(
+            math.dist(inicio, otra) < SEPARACION_PIEZA_CM
+            and math.dist(pieza, otra) > MISMA_PIEZA_CM
+            and separacion_al_tramo(inicio, pieza, otra)[0] < SEMIANCHO_PINZA_CM
+            for otra in otras
+        )
+
+    def ante_pieza(self, robot, objetivo):
+        """Se queda cerca, mirándola; si de frente no cabe o hay otras, desde un lado."""
+        pieza, otras = objetivo.pieza.punto, [otra.punto for otra in objetivo.otras]
         directo = rumbo_hacia(robot, pieza)
         frentes = [
             malla.Postura(*desplazado(pieza, rumbo, -SEPARACION_PIEZA_CM), rumbo)
-            for rumbo in (directo + desvio for desvio in DESVIOS_PIEZA_GRADOS)
+            for rumbo in (directo + desvio for desvio in objetivo.desvios)
         ]
         for frente in sorted(
-            filter(self._cabe_ante_pieza, frentes), key=self._se_perderia
+            filter(self._cabe_ante_pieza, frentes),
+            key=lambda frente: (
+                self._se_perderia(frente),
+                self._estorban(frente, pieza, otras),
+            ),
         ):
             with suppress(ViajeRechazado):
                 tramos = self.hasta_punto(robot, punto_de(frente), frente.angulo)
@@ -527,7 +582,7 @@ def _desplazamiento(robot, centro, marcha):
 
 
 def calcular_orden(robot, tramo, marcha=1.0):
-    if _distancia(robot, tramo.centro) <= RADIO_LLEGADA_CM:
+    if _distancia(robot, tramo.centro) <= tramo.radio_cm:
         return PARADA
     giro = _giro(_error_angular(robot, tramo.rumbo), marcha)
     return *_desplazamiento(robot, tramo.centro, marcha), giro
@@ -538,6 +593,7 @@ class Viaje:
         validar_salida(lectura, ahora)
         self.ruta = _Ruta(lectura)
         self.giro = objetivo if isinstance(objetivo, GiroRelativo) else None
+        self._radio_cm = RADIO_LLEGADA_CM
         self.sentido = 0
         self._planificar(lectura, objetivo)
         self.cajas_giro = deque(maxlen=LECTURAS_LLEGADA)
@@ -550,11 +606,11 @@ class Viaje:
         self.marcha = 1.0
         self.seguimiento = lectura.seguimiento
         self.recolocado = False
+        self._iniciar_tramo(ahora)
         if self._falta_verlo(lectura):
             raise RobotSinSituar(
                 f"Tan cerca del depósito hay que ver el ArUco del robot. {HASTA_VERLO}"
             )
-        self._iniciar_tramo(ahora)
 
     def _planificar(self, lectura, objetivo):
         if self.giro:
@@ -569,13 +625,15 @@ class Viaje:
             return
         if isinstance(objetivo, Colocacion):
             self.destino, self.casilla = objetivo.nombre, None
+            self._radio_cm = objetivo.radio_cm
             self.tramos = self.ruta.hasta_punto(
                 lectura.robot, objetivo.punto, objetivo.rumbo
             )
             return
-        if isinstance(objetivo, PiezaSituada):
-            self.destino, self.casilla = nombre_pieza(objetivo), objetivo.casilla
-            self.tramos = self.ruta.ante_pieza(lectura.robot, objetivo.punto)
+        if isinstance(objetivo, AntePieza):
+            self.destino = nombre_pieza(objetivo.pieza)
+            self.casilla = objetivo.pieza.casilla
+            self.tramos = self.ruta.ante_pieza(lectura.robot, objetivo)
             return
         self.destino = destino_de_casilla(lectura, objetivo.casilla)
         self.casilla = (
@@ -692,13 +750,22 @@ class Viaje:
         antes = self.seguimiento.recolocaciones
         return lectura is not None and lectura.seguimiento.recolocaciones != antes
 
-    def _falta_verlo(self, lectura):
-        """Junto a la caja no basta con contar las ruedas."""
-        if not lectura.seguimiento.estimado:
-            return None
+    def _libra_la_caja(self, error_cm):
+        if self.destino == DEPOSITO or self.tramo.nombre == GIRO:
+            return False
+        return self.ruta.libra_la_caja(self.inicio_tramo, self.tramo.centro, error_cm)
+
+    def _a_ciegas_junto_a_la_caja(self, robot, seguimiento):
         limite = SEPARACION_GIRO_CAJA_CM if self.giro else SEPARACION_RAPIDA_CM
-        limite = max(limite, SEPARACION_MINIMA_CM + lectura.seguimiento.error_cm)
-        return PERDIDA_ROBOT if self.ruta.cerca_de_caja(lectura.robot, limite) else None
+        limite = max(limite, SEPARACION_MINIMA_CM + seguimiento.error_cm)
+        return seguimiento.estimado and self.ruta.cerca_de_caja(robot, limite)
+
+    def _falta_verlo(self, lectura):
+        """Junto a la caja no basta con contar las ruedas, salvo para apartarse de ella."""
+        cerca = self._a_ciegas_junto_a_la_caja(lectura.robot, lectura.seguimiento)
+        if not cerca or self._libra_la_caja(lectura.seguimiento.error_cm):
+            return None
+        return PERDIDA_ROBOT
 
     def _pausar(self, motivo, ahora):
         if self.pausa_desde is None:
@@ -753,7 +820,14 @@ class Viaje:
             return self.tramo.colocado(robot)
         return self.tramo.centrado(robot)
 
-    def _orden_tramo(self, robot):
+    def _radio_llegada(self, ahora):
+        if self.tramo.nombre != MARCHA or self.seguimiento.estimado:
+            return RADIO_LLEGADA_CM
+        if ahora - self.progreso_desde >= PLAZO_AFINAR_S + self._pausa_total(ahora):
+            return RADIO_LLEGADA_CM
+        return self._radio_cm
+
+    def _orden_tramo(self, robot, radio_cm=RADIO_LLEGADA_CM):
         if self.tramo.nombre == GIRO:
             error = self._error_giro()
             if abs(error) <= TOLERANCIA_GIRO_GRADOS:
@@ -762,15 +836,17 @@ class Viaje:
         if self.tramo.nombre == ENTRADA:
             return self._orden_entrada(robot)
         rumbo = self._rumbo_tramo(robot)
-        if self.tramo.nombre == SALIDA or self.ruta.cerca_de_caja(
-            robot, FIN_CORRECCION_CM
+        if (
+            self.tramo.nombre == SALIDA
+            or self.ruta.cerca_de_caja(robot, FIN_CORRECCION_CM)
+            or self._a_ciegas_junto_a_la_caja(robot, self.seguimiento)
         ):
             rumbo = robot.angulo
-        destino = Tramo(self.tramo.nombre, self.tramo.centro, rumbo)
+        destino = Tramo(self.tramo.nombre, self.tramo.centro, rumbo, radio_cm=radio_cm)
         return calcular_orden(robot, destino, self._marcha_tramo())
 
     def _avanzar_tramo(self, robot, ahora):
-        orden = self._orden_tramo(robot)
+        orden = self._orden_tramo(robot, self._radio_llegada(ahora))
         llegado = orden == PARADA
         if self.tramo.nombre == ENTRADA:
             llegado = self._en_deposito(robot, ahora)

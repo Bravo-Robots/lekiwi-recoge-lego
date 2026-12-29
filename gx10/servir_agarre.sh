@@ -754,7 +754,7 @@ arrancar_modelo() {
     ruta_servir="$CARPETA_SERVIR_BASE/${modelo}_${paso}"
     preparar_enlaces_modelo "$ruta_modelo" "$ruta_servir" || return 1
     adaptar_config_modelo "$modelo" "$ruta_modelo" "$ruta_servir" || return 1
-    DIRECCION_ACTIVA="$(detectar_direccion_local)" || return 1
+    DIRECCION_ACTIVA="${DIRECCION_SERVIR:-$(detectar_direccion_local)}" || return 1
     avisar_si_poca_memoria "$modelo"
     ruta_yaml="$CARPETA_SERVIR_BASE/servidor_${modelo}.yaml"
     ruta_registro="$(archivo_registro_de "$modelo")"

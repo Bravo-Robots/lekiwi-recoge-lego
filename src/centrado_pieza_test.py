@@ -1,6 +1,7 @@
 import math
 import time
 from collections import deque
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -20,6 +21,11 @@ RETRASO_TOTAL_S = 0.3
 LIMITE_SOBREPICO_CM = 1.0
 LIMITE_TIEMPO_MS = 10.0
 REPETICIONES_TIEMPO = 25
+TOLERANCIA_ANGULAR_GRADOS = 5
+TOLERANCIA_FOTOS_GRADOS = 25
+DATOS_PRUEBA = Path(__file__).with_name("datos_prueba")
+IZQUIERDA_RECORTE = 260
+PIEZA_DEMASIADO_ANCHA = (388, 411, 180, 38)
 
 # Colores RGB representativos medidos en las piezas y el fondo del LeKiwi.
 COLOR_PARED_RGB = (205, 210, 214)
@@ -28,6 +34,19 @@ COLOR_RODAPIE_RGB = (112, 86, 62)
 COLOR_SUELO_RGB = (182, 166, 146)
 COLOR_REFLEJO_RGB = (212, 208, 202)
 COLOR_PINZA_RGB = (232, 108, 48)
+COLOR_BLANCA_RGB = (238, 238, 240)
+REFLEJO_SATURADO_RGB = (255, 255, 255)
+FRANJA_REFLEJO = (407, 394, 96, 26)
+PIEZA_CENTRADA = (388, 411, 76, 38)
+AZUL_CONTIGUA = (464, 411, 76, 38)
+REFLEJO_LATERAL = (456, 397, 60, 20)
+MORADA_BAJO_REFLEJO = (388, 446, 76, 35)
+BLANCA_LEJANA = (388, 372, 56, 28)
+SOMBRA_BLANCA_RGB = (130, 125, 108)
+CONTACTO_SUELO_RGB = (80, 75, 60)
+ALTO_SOMBRA = 7
+BALANCE_CALIDO = (1.2, 1.0, 0.8)
+BALANCE_FRIO = (0.8, 1.0, 1.2)
 
 COLORES_PIEZA_RGB = {
     "verde": (33, 131, 64),
@@ -71,6 +90,38 @@ def _dibujar_pieza(
     derecha = min(ANCHO, izquierda + ancho)
     arriba = max(0, base_v - alto)
     imagen[arriba:base_v, izquierda:derecha] = color_rgb
+
+
+def _escena_real(foto: str) -> np.ndarray:
+    ruta = DATOS_PRUEBA / f"orientacion_{foto}.png"
+    recorte = cv2.cvtColor(cv2.imread(str(ruta)), cv2.COLOR_BGR2RGB)
+    alto, ancho = recorte.shape[:2]
+    return cv2.copyMakeBorder(
+        recorte,
+        ALTO - alto,
+        0,
+        IZQUIERDA_RECORTE,
+        ANCHO - IZQUIERDA_RECORTE - ancho,
+        cv2.BORDER_REPLICATE,
+    )
+
+
+def _escena_girada(tamano: str, angulo: float) -> np.ndarray:
+    imagen = _escena_vacia()
+    medidas = (centrado.ANCHO_PIEZA_CM, centrado.LARGO_PIEZA_CM[tamano])
+    lateral, avance = cv2.boxPoints(((0, 0), medidas, -angulo)).T
+    distancia = centrado.CONSTANTE_PROFUNDIDAD / (
+        centrado.OBJETIVO_V - centrado.HORIZONTE_V
+    )
+    altura = centrado.CONSTANTE_PROFUNDIDAD / (distancia + avance - avance.min())
+    columnas = centrado.OBJETIVO_U - lateral * centrado.PENDIENTE_ESCALA_U * altura
+    base = np.column_stack((columnas, centrado.HORIZONTE_V + altura))
+    techo = np.column_stack(
+        (columnas, centrado.HORIZONTE_V + altura * centrado.RATIO_TECHO)
+    )
+    vertices = np.rint(np.vstack((base, techo))).astype(np.int32)
+    cv2.fillConvexPoly(imagen, cv2.convexHull(vertices), COLORES_PIEZA_RGB["verde"])
+    return imagen
 
 
 def _aplicar_brillo(imagen: np.ndarray, factor: float) -> np.ndarray:
@@ -165,13 +216,146 @@ def test_buscar_detecta_color_en_espanol_e_ingles_sin_falsos_positivos(color):
             assert centrado.buscar(imagen, ausente) is None
 
 
-def test_buscar_ignora_escena_vacia_pinza_y_blanco():
+def test_buscar_ignora_escena_vacia_y_pinza():
     imagen = _escena_vacia()
     for color in (*COLORES_PIEZA_RGB, "blanco", "white", "gris"):
         assert centrado.buscar(imagen, color) is None
-    _dibujar_pieza(imagen, (238, 238, 240), (390, 412, 76, 38))
-    assert centrado.buscar(imagen, "blanco") is None
-    assert centrado.buscar(imagen, "white") is None
+
+
+@pytest.mark.parametrize("tamano", ["2x4", "2x6"])
+@pytest.mark.parametrize("angulo", [0, 90, 45, -45])
+def test_orientacion_de_punta_costado_y_diagonales(tamano, angulo):
+    imagen = _escena_girada(tamano, angulo)
+    medida = centrado.orientacion(imagen, "verde", tamano)
+    assert medida is not None
+    assert -90 < medida <= 90
+    assert medida == pytest.approx(angulo, abs=TOLERANCIA_ANGULAR_GRADOS)
+
+
+@pytest.mark.parametrize("angulo", [-12, 12])
+def test_orientacion_conserva_extremos_casi_de_punta(angulo):
+    medida = centrado.orientacion(_escena_girada("2x4", angulo), "verde", "2x4")
+    assert medida == pytest.approx(angulo, abs=TOLERANCIA_ANGULAR_GRADOS)
+
+
+# Referencias aproximadas a partir de las fotos y los giros del centrado.
+@pytest.mark.parametrize(
+    "foto,pieza,esperado",
+    [
+        ("165252", "2x6 azul", -57),
+        ("170030", "2x6 naranja", 85),
+        ("170531", "2x4 blanco", 57),
+        ("171133", "2x4 blanco", -80),
+        ("171158", "2x4 blanco", -80),
+        ("171223", "2x4 blanco", 90),
+        ("171251", "2x4 blanco", -65),
+        ("171319", "2x4 blanco", -69),
+        ("171342", "2x4 blanco", -65),
+    ],
+)
+def test_orientacion_real_con_pivotes_y_reflejos(foto, pieza, esperado):
+    tamano, color = pieza.split()
+    medida = centrado.orientacion(_escena_real(foto), color, tamano)
+    assert medida is not None
+    assert -90 < medida <= 90
+    error = (medida - esperado + 90) % 180 - 90
+    assert abs(error) <= TOLERANCIA_FOTOS_GRADOS
+
+
+def test_orientacion_ignora_pieza_cuadrada():
+    imagen = _escena_girada("2x2", 45)
+    assert centrado.buscar(imagen, "verde", "2x2") is not None
+    assert centrado.orientacion(imagen, "verde", "2x2") is None
+
+
+def test_orientacion_sin_pieza():
+    assert centrado.orientacion(_escena_vacia(), "verde", "2x4") is None
+
+
+def test_orientacion_descarta_encaje_incompatible():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLORES_PIEZA_RGB["verde"], PIEZA_DEMASIADO_ANCHA)
+    assert centrado.buscar(imagen, "verde", "2x4") is not None
+    assert centrado.orientacion(imagen, "verde", "2x4") is None
+
+
+def test_buscar_blanca_centrada():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_BLANCA_RGB, PIEZA_CENTRADA)
+    vista = centrado.buscar(imagen, "blanco", "2x4")
+    assert vista is not None
+    assert vista.color == "blanco"
+    assert vista == centrado.buscar(imagen, "white")
+    assert vista == centrado.buscar(imagen, "blanca")
+    assert vista.v == centrado.OBJETIVO_V
+    assert centrado.centrada(centrado.desvio(vista))
+
+
+@pytest.mark.parametrize("balance", [BALANCE_CALIDO, BALANCE_FRIO])
+def test_buscar_blanca_con_cambio_de_luz(balance):
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_BLANCA_RGB, PIEZA_CENTRADA)
+    vista = centrado.buscar(_aplicar_balance(imagen, balance), "blanco", "2x4")
+    assert vista is not None
+    assert centrado.centrada(centrado.desvio(vista))
+
+
+@pytest.mark.parametrize(
+    "rgb, geometria",
+    [(COLOR_REFLEJO_RGB, PIEZA_CENTRADA), (REFLEJO_SATURADO_RGB, FRANJA_REFLEJO)],
+)
+def test_buscar_descarta_reflejo_brillante_sin_blanca(rgb, geometria):
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, rgb, geometria)
+    assert centrado.buscar(imagen, "blanco", "2x4") is None
+
+
+def test_buscar_descarta_reflejo_junto_a_morada():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_REFLEJO_RGB, PIEZA_CENTRADA)
+    _dibujar_pieza(imagen, COLORES_PIEZA_RGB["morado"], MORADA_BAJO_REFLEJO)
+    assert centrado.buscar(imagen, "blanco", "2x4") is None
+
+
+def test_buscar_blanca_con_reflejo_lateral_pegado():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_BLANCA_RGB, PIEZA_CENTRADA)
+    _dibujar_pieza(imagen, COLOR_REFLEJO_RGB, REFLEJO_LATERAL)
+    vista = centrado.buscar(imagen, "blanco", "2x4")
+    assert vista is not None
+    assert abs(vista.u - centrado.OBJETIVO_U) <= 1
+    assert vista.v == centrado.OBJETIVO_V
+
+
+def test_buscar_blanca_entre_ocho_y_diez_centimetros():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_BLANCA_RGB, BLANCA_LEJANA)
+    vista = centrado.buscar(imagen, "blanco", "2x4")
+    assert vista is not None
+    assert vista.v == BLANCA_LEJANA[1]
+    assert 8 < math.hypot(*centrado.desvio(vista)) < 10
+
+
+def test_buscar_blanca_pegada_a_azul():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_BLANCA_RGB, PIEZA_CENTRADA)
+    _dibujar_pieza(imagen, COLORES_PIEZA_RGB["azul"], AZUL_CONTIGUA)
+    vista = centrado.buscar(imagen, "blanco", "2x4")
+    assert vista is not None
+    assert vista.caja[2] <= AZUL_CONTIGUA[0] - AZUL_CONTIGUA[2] // 2
+    assert centrado.centrada(centrado.desvio(vista))
+
+
+def test_buscar_recupera_base_de_blanca_en_sombra():
+    imagen = _escena_vacia()
+    _dibujar_pieza(imagen, COLOR_BLANCA_RGB, PIEZA_CENTRADA)
+    centro, base, ancho, _ = PIEZA_CENTRADA
+    _dibujar_pieza(imagen, SOMBRA_BLANCA_RGB, (centro, base, ancho, ALTO_SOMBRA))
+    _dibujar_pieza(imagen, CONTACTO_SUELO_RGB, (centro, base, ancho, 1))
+    vista = centrado.buscar(imagen, "blanco", "2x4")
+    assert vista is not None
+    assert abs(vista.v - centrado.OBJETIVO_V) <= 1
+    assert vista.caja[3] == vista.v
 
 
 def test_buscar_descarta_pinza_naranja_descendida_al_horizonte():
@@ -186,6 +370,27 @@ def test_buscar_no_confunde_naranja_sobreexpuesta_con_amarillo():
     imagen[378:398, 342:434] = (255, 212, 85)
     assert centrado.buscar(imagen, "amarillo") is None
     assert centrado.buscar(imagen, "naranja") is not None
+
+
+@pytest.mark.parametrize("calidez", [0.2, 0.25, 0.3])
+def test_buscar_separa_la_amarilla_de_la_madera_con_luz_calida(calidez):
+    balance = (1.0 + calidez, 1.0, 1.0 - calidez)
+    vacia = _escena_vacia()
+    imagen = vacia.copy()
+    _dibujar_pieza(imagen, COLORES_PIEZA_RGB["amarillo"], (388, 411, 76, 38))
+    vista = centrado.buscar(_aplicar_balance(imagen, balance), "amarillo", "2x4")
+    assert vista is not None
+    assert centrado.centrada(centrado.desvio(vista))
+    assert centrado.buscar(_aplicar_balance(vacia, balance), "amarillo") is None
+
+
+def test_buscar_ve_la_amarilla_apagada_sobre_suelo_azulado():
+    imagen = _escena_vacia()
+    imagen[312:, :] = (140, 160, 195)
+    _dibujar_pieza(imagen, (180, 155, 85), (388, 411, 76, 38))
+    vista = centrado.buscar(imagen, "amarillo", "2x4")
+    assert vista is not None
+    assert centrado.centrada(centrado.desvio(vista))
 
 
 def test_buscar_no_confunde_blanca_con_luz_fria_con_azul():
@@ -292,12 +497,15 @@ def test_lazo_cerrado_converge_sin_oscilar_ni_pasarse(
     assert max_cola < centrado.TOLERANCIA_CENTRADO_CM
 
 
-def test_rendimiento_cpu_menor_de_10_ms():
+@pytest.mark.parametrize(
+    "color, rgb", [("verde", COLORES_PIEZA_RGB["verde"]), ("blanco", COLOR_BLANCA_RGB)]
+)
+def test_rendimiento_cpu_menor_de_10_ms(color, rgb):
     imagen = _escena_vacia()
-    _dibujar_pieza(imagen, COLORES_PIEZA_RGB["verde"], (388, 411, 78, 38))
-    centrado.buscar(imagen, "verde", "2x4")
+    _dibujar_pieza(imagen, rgb, PIEZA_CENTRADA)
+    centrado.buscar(imagen, color, "2x4")
     inicio = time.perf_counter()
     for _ in range(REPETICIONES_TIEMPO):
-        assert centrado.buscar(imagen, "verde", "2x4") is not None
+        assert centrado.buscar(imagen, color, "2x4") is not None
     media_ms = (time.perf_counter() - inicio) * 1000.0 / REPETICIONES_TIEMPO
     assert media_ms < LIMITE_TIEMPO_MS

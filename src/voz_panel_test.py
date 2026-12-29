@@ -604,12 +604,16 @@ def test_motivo_bloqueo_impide_mover_y_no_bloquea_parar(
     [
         ("cancelar", ""),
         ("limpiarPropuesta", ""),
+        (
+            "anularOrden",
+            "Orden anulada: has tomado tú el mando. Repítela cuando quieras.",
+        ),
         ("escape", ""),
         ("detener", ""),
         ("ocultar", ""),
         ("noVisible", "Consultando…"),
-        ("temporizador10s", "La respuesta ha tardado demasiado. Repite la orden."),
-        ("reloj11s", "La respuesta ha tardado demasiado. Repite la orden."),
+        ("temporizador", "La respuesta ha tardado demasiado. Repite la orden."),
+        ("reloj23s", "La respuesta ha tardado demasiado. Repite la orden."),
     ],
 )
 def test_invalidacion_descarta_movimiento_y_permite_parar(
@@ -636,12 +640,14 @@ def test_invalidacion_descarta_movimiento_y_permite_parar(
         const activarEvento = (nombre) => {{
           if (nombre === "cancelar") buscarBoton(contenedor, "Cancelar voz").click();
           if (nombre === "limpiarPropuesta") controlador.limpiarPropuesta();
+          // La segunda tecla no puede borrar el aviso de la primera.
+          if (nombre === "anularOrden") {{ controlador.anularOrden(); controlador.anularOrden(); }}
           if (nombre === "escape") escuchasDocumento.keydown({{ key: "Escape" }});
           if (nombre === "detener") controlador.detener();
           if (nombre === "ocultar") {{ document.hidden = true; escuchasDocumento.visibilitychange(); }}
           if (nombre === "noVisible") visible = false;
-          if (nombre === "temporizador10s") dispararTemporizadores();
-          if (nombre === "reloj11s") tiempoActual += 11000;
+          if (nombre === "temporizador") dispararTemporizadores();
+          if (nombre === "reloj23s") tiempoActual += 23000;
         }};
         campo.value = "gira";
         buscarBoton(contenedor, "Enviar texto").click();

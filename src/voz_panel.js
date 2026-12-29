@@ -13,7 +13,9 @@ const UMBRAL_VOZ_RMS = 0.02;
 const SILENCIO_CORTE_MS = 1000;
 const MAX_GRABACION_MS = 8000;
 const MAX_ESPERA_HABLA_MS = 5000;
-const PLAZO_MAXIMO_EJECUCION_MS = 10000;
+// El servidor espera a la IA hasta 20 s: rendirse antes tira órdenes ya entendidas.
+const PLAZO_MAXIMO_EJECUCION_MS = 22000;
+const ORDEN_ANULADA = "Orden anulada: has tomado tú el mando. Repítela cuando quieras.";
 const ESCALA_INT16 = 32767;
 const MIN_MUESTRA = -1;
 const MAX_MUESTRA = 1;
@@ -634,14 +636,13 @@ function formatearListaFonetica(lista) {
 
 function construirAyudaFonetica(estado) {
   const envoltura = crearElemento("span", "voz-ayuda-corta");
-  const textoAyuda = crearElemento("span", "voz-aviso-corto", AYUDA_CORTA_FONETICA);
   const botonAyuda = crearElemento("button", "voz-boton-ayuda", "?");
   botonAyuda.type = "button";
   botonAyuda.setAttribute("aria-label", "Lista completa de palabras por letra");
   const globo = crearElemento(
     "div",
     "voz-panel-flotante oculta",
-    formatearListaFonetica(PALABRAS_FONETICAS_DEFECTO)
+    [AYUDA_CORTA_FONETICA, formatearListaFonetica(PALABRAS_FONETICAS_DEFECTO), AVISO_SEGURIDAD_VOZ].join(" — ")
   );
   globo.hidden = true;
   globo.setAttribute("role", "tooltip");
@@ -652,7 +653,6 @@ function construirAyudaFonetica(estado) {
   botonAyuda.addEventListener("focus", mostrar);
   botonAyuda.addEventListener("blur", ocultar);
   botonAyuda.addEventListener("click", () => establecerVisible(globo, globo.hidden));
-  envoltura.appendChild(textoAyuda);
   envoltura.appendChild(botonAyuda);
   estado.nodos.globoAyudaFonetica = globo;
   estado.nodos.botonAyudaFonetica = botonAyuda;
@@ -677,14 +677,12 @@ function construirControlesVoz(estado, contenedor) {
   botonCancelar.hidden = true;
   const [campoTexto, botonEnviarTexto] = construirCampoOrdenEscrita(estado);
   const [ayudaFonetica, globoAyuda] = construirAyudaFonetica(estado);
-  const aviso = crearElemento("span", "voz-aviso-corto", AVISO_SEGURIDAD_VOZ);
 
   fila.appendChild(botonHablar);
   fila.appendChild(botonCancelar);
   fila.appendChild(campoTexto);
   fila.appendChild(botonEnviarTexto);
   fila.appendChild(ayudaFonetica);
-  fila.appendChild(aviso);
 
   const panelFlotante = crearElemento("div", "voz-panel-flotante oculta");
   panelFlotante.hidden = true;
@@ -740,17 +738,19 @@ function montarVoz(contenedor, opciones) {
   construirControlesVoz(estado, contenedor);
   registrarEventosSalidaYTeclado(estado);
   comprobarDisponibilidadVoz(estado);
+  const limpiarPropuesta = (mensaje) => {
+    cerrarGloboAyuda(estado);
+    if (estado.ejecutandoOrden) {
+      return;
+    }
+    detenerGrabacion(estado, false);
+    limpiarOpciones(estado);
+    invalidarPeticionEnCurso(estado, mensaje);
+  };
   return {
     recargarEstado: () => comprobarDisponibilidadVoz(estado),
-    limpiarPropuesta: () => {
-      cerrarGloboAyuda(estado);
-      if (estado.ejecutandoOrden) {
-        return;
-      }
-      detenerGrabacion(estado, false);
-      limpiarOpciones(estado);
-      invalidarPeticionEnCurso(estado, "");
-    },
+    limpiarPropuesta: () => limpiarPropuesta(""),
+    anularOrden: () => limpiarPropuesta(estado.controladorAborto ? ORDEN_ANULADA : undefined),
     detener: () => {
       cerrarGloboAyuda(estado);
       detenerGrabacion(estado, false);

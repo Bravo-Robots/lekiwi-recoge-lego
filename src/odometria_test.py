@@ -313,3 +313,12 @@ def test_distingue_el_desvio_de_las_ruedas_de_un_empujon(escala, salto, recoloca
     base.mover(QUIETO, 1)
     assert base.recolocaciones() == recolocado
     assert base.errores()[1] < 1
+
+
+def test_si_lo_mueven_queda_apuntado_cuanto():
+    base = _Base()
+    base.mover(QUIETO, 1)
+    base.postura = replace(base.postura, x=base.postura.x + 30)
+    base.mover(QUIETO, 1)
+    assert base.recolocaciones() == 1
+    assert base.ruedas.resumen()["ultimo_tramo_sin_ver"]["error_cm"] == 30

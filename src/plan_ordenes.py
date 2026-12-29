@@ -95,7 +95,7 @@ CLAVES_GIRAR = frozenset({"accion", "grados"})
 CLAVES_ORIENTAR = frozenset({"accion", "rumbo", "hacia"})
 CLAVES_PIEZA = frozenset({"numero", "cual", "color", "tamano", "respecto", "lado"})
 CLAVES_ACERCARSE = CLAVES_PIEZA | {"accion"}
-CLAVES_RECOGER = CLAVES_PIEZA | {"accion", "cuantas", "depositar"}
+CLAVES_RECOGER = CLAVES_PIEZA | {"accion", "cuantas", "depositar", "excepto"}
 CLAVES_MIRAR = CLAVES_PIEZA | {"accion", "casilla"}
 CLAVES_MOVER = frozenset({"accion", "hacia", "cm"})
 CLAVES_VELOCIDAD = frozenset({"accion", "cm_s"})
@@ -250,6 +250,54 @@ def _validar_cuantas(valor: Any) -> int | str:
     )
 
 
+def _validar_elemento_excepto(valor: Any) -> str | int:
+    if valor in COLORES_PIEZA or valor in TAMANOS_PIEZA:
+        return valor
+    if _es_entero_estricto(valor) and valor >= NUMERO_PIEZA_MINIMO:
+        return valor
+    raise ValueError(
+        f"Elemento no válido en «excepto»: {valor!r}. "
+        "Usa un color, un tamaño (2x2, 2x4, 2x6) o un número de pieza."
+    )
+
+
+def _validar_excepto(valor: Any) -> list[str | int]:
+    if not isinstance(valor, list) or not valor:
+        raise ValueError("El campo «excepto» debe ser una lista no vacía.")
+    return list(dict.fromkeys(_validar_elemento_excepto(item) for item in valor))
+
+
+def _queda_algun_tipo(campos: dict[str, Any], excepto: list[str | int]) -> bool:
+    color_pedido = campos.get("color")
+    tamano_pedido = campos.get("tamano")
+    for tamano, colores in PIEZAS_EXISTENTES.items():
+        if tamano in excepto or (tamano_pedido and tamano != tamano_pedido):
+            continue
+        if any(
+            color not in excepto and (not color_pedido or color == color_pedido)
+            for color in colores
+        ):
+            return True
+    return False
+
+
+def _comprobar_contradiccion_excepto(
+    campos: dict[str, Any], excepto: list[str | int]
+) -> None:
+    if campos.get("color") in excepto:
+        raise ValueError(
+            f"Contradicción: pides color {campos['color']} y lo excluyes en «excepto»."
+        )
+    if campos.get("tamano") in excepto:
+        raise ValueError(
+            f"Contradicción: pides tamaño {campos['tamano']} y lo excluyes en «excepto»."
+        )
+    if not _queda_algun_tipo(campos, excepto):
+        raise ValueError(
+            "Contradicción: con ese «excepto» no queda ningún tipo de pieza posible."
+        )
+
+
 def _validar_paso_recoger(paso: dict[str, Any]) -> dict[str, Any]:
     """Con cuantas>1 elige esas N extremas; con «todas», cual/respecto fijan orden y lado filtra ese lado."""
     _exigir_claves(paso, CLAVES_RECOGER)
@@ -265,12 +313,22 @@ def _validar_paso_recoger(paso: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             "Un número señala una sola pieza: no puede ir con varias ni «todas»."
         )
-    return {
+    if "numero" in paso and "excepto" in paso:
+        raise ValueError(
+            "Un número señala una sola pieza: no se combina con «excepto»."
+        )
+    campos = _validar_campos_pieza(paso)
+    resultado: dict[str, Any] = {
         "accion": "recoger",
         "cuantas": cuantas,
         "depositar": depositar,
-        **_validar_campos_pieza(paso),
+        **campos,
     }
+    if "excepto" in paso:
+        excepto = _validar_excepto(paso["excepto"])
+        _comprobar_contradiccion_excepto(campos, excepto)
+        resultado["excepto"] = excepto
+    return resultado
 
 
 def _validar_paso_mirar(paso: dict[str, Any]) -> dict[str, Any]:
@@ -397,27 +455,55 @@ def _criterio_pieza(paso: dict[str, Any]) -> str:
     return f"más {paso['cual']}"
 
 
+def _texto_elemento_excepto(elemento: str | int) -> str:
+    if isinstance(elemento, int):
+        return f"la {elemento}"
+    if elemento in COLORES_PIEZA:
+        return f"las {_color_femenino(elemento, plural=True)}"
+    return f"las {elemento}"
+
+
+def _texto_excepto(excepto: list[str | int]) -> str:
+    if not excepto:
+        return ""
+    elementos = [_texto_elemento_excepto(elemento) for elemento in excepto]
+    if len(elementos) == 1:
+        return f"menos {elementos[0]}"
+    return f"menos {', '.join(elementos[:-1])} y {elementos[-1]}"
+
+
+def _orden_todas(paso: dict[str, Any]) -> list[str]:
+    if paso["cual"] == CUAL_POR_DEFECTO and "respecto" not in paso:
+        return []
+    partes = [f"empezando por la más {paso['cual']}"]
+    if "respecto" in paso:
+        partes.append(_destino_texto(paso["respecto"]))
+    return partes
+
+
 def _descripcion_pieza(paso: dict[str, Any]) -> str:
     color = _color_femenino(paso.get("color", ""))
     partes = ["pieza", paso.get("tamano", ""), color, _criterio_pieza(paso)]
     if "respecto" in paso:
         partes.append(_destino_texto(paso["respecto"]))
+    if "excepto" in paso:
+        partes.append(_texto_excepto(paso["excepto"]))
     return " ".join(parte for parte in partes if parte)
 
 
 def _descripcion_piezas_varias(paso: dict[str, Any]) -> str:
     color = _color_femenino(paso.get("color", ""), plural=True)
     partes = ["piezas", paso.get("tamano", ""), color]
+    excepto = _texto_excepto(paso.get("excepto", []))
     if "lado" in paso:
-        partes.append(_criterio_lado(paso["lado"]))
+        partes.extend((_criterio_lado(paso["lado"]), excepto))
     elif paso["cuantas"] != CUANTAS_TODAS:
         partes.append(f"más {paso['cual']}s")
         if "respecto" in paso:
             partes.append(_destino_texto(paso["respecto"]))
-    elif paso["cual"] != CUAL_POR_DEFECTO or "respecto" in paso:
-        partes.append(f"empezando por la más {paso['cual']}")
-        if "respecto" in paso:
-            partes.append(_destino_texto(paso["respecto"]))
+        partes.append(excepto)
+    else:
+        partes.extend((excepto, *_orden_todas(paso)))
     return " ".join(parte for parte in partes if parte)
 
 

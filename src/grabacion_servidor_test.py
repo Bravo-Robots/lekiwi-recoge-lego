@@ -28,6 +28,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+import grabacion_servidor
 import malla
 import malla_vista
 from grabacion_demo import BrazoFalso, MotorGrabacionFalso, _camara_simulada
@@ -59,6 +60,7 @@ from grabacion_servidor import (
     arrancar_servidor,
     crear_aplicacion,
 )
+from interprete_ia import ErrorInterprete
 from malla import Postura
 from malla_test import _malla_real
 from navegacion import PARADA
@@ -73,6 +75,7 @@ RUTA_PLAN = "/api/base/plan"
 GIRO = {"accion": "girar", "grados": -90}
 RUTA_VELOCIDAD = "/api/base/velocidad"
 RUTA_PARAR_VIAJE = "/api/base/parar"
+RUTA_PLEGAR = "/api/base/plegar"
 RUTA_MODELO = "/api/brazo/modelo/"
 RUTA_SOLTAR = "/api/brazo/soltar"
 RUTAS_BRAZO = {
@@ -90,6 +93,19 @@ CASILLA = {"casilla": "g11"}
 MILISEGUNDOS = 1000
 ETIQUETAS = {"luz": "mezcla", "uso": "validar"}
 TOKEN_PRUEBA = "token-secreto-de-prueba-123456"
+PIN_PRUEBA = "1234"
+RUTA_ADMIN_ENTRAR = "/api/admin/entrar"
+RUTA_ADMIN_SALIR = "/api/admin/salir"
+RUTAS_SOLO_ADMIN = (
+    "/api/empezar",
+    "/api/terminar",
+    "/api/guardar",
+    "/api/descartar",
+    RUTA_GRABAR,
+    RUTA_PARAR,
+    *RUTAS_BRAZO.values(),
+)
+HTTP_DEMASIADAS_PETICIONES = 429
 FOTOGRAMA_PRUEBA = b"\xff\xd8\xff\xe0JPEG_PRUEBA\xff\xd9"
 ESPERA_ARRANQUE_SEGUNDOS = 3.0
 RETRASO_CADUCADO_MS = 600
@@ -98,6 +114,23 @@ LATIDO_NORMAL_PRUEBA_S = 0.9
 MARGEN_LATIDO_PRUEBA_S = 0.1
 HTTP_NO_ENCONTRADO = 404
 LIMITE_CIERRE_SEGUNDOS = 5.0
+
+
+# --- Preparación ---
+
+
+def setUpModule():
+    """Las órdenes rechazadas y el modo admin no deben tocar archivos reales."""
+    carpeta = TemporaryDirectory()
+    unittest.addModuleCleanup(carpeta.cleanup)
+    for objetivo, nombre in (
+        ("grabacion_servidor.RUTA_ORDENES", "o.jsonl"),
+        ("grabacion_servidor.RUTA_ARCHIVO_ADMIN", "admin.json"),
+        ("modo_admin.RUTA_ARCHIVO_ADMIN", "admin.json"),
+    ):
+        parche = patch(objetivo, Path(carpeta.name) / nombre)
+        parche.start()
+        unittest.addModuleCleanup(parche.stop)
 
 
 # --- Tipos ---
@@ -242,9 +275,19 @@ class BrazoEspia:
 
     def cancelar(self) -> None:
         self._anotar("cancelar")
+
+    def parar(self) -> None:
+        self._anotar("parar")
         if self.moviendo:
             self.moviendo = False
             self.motor.fase = "pausado"
+
+    def volviendo(self) -> bool:
+        return self.moviendo and "plegar" in self.llamadas
+
+    def plegar(self) -> bool:
+        self._anotar("plegar")
+        return self.moviendo and self.llamadas.count("plegar") == 1
 
     def disponible(self) -> str:
         return "Sin agarre."
@@ -325,12 +368,14 @@ class _ServidorPrueba:
         self.puerto = _buscar_puerto_libre()
         self.motor = motor
         self.hilo_bucle: int | None = None
+        self._carpeta_admin = TemporaryDirectory()
         configuracion = ConfiguracionServidor(
             puerto=self.puerto,
             token=TOKEN_PRUEBA,
             abrir_navegador=False,
             gestionar_motor=gestionar_motor,
             tiempo_sin_latido=tiempo_sin_latido,
+            ruta_admin=Path(self._carpeta_admin.name) / "admin.json",
         )
         aplicacion = crear_aplicacion(motor, configuracion)
         ajustes = uvicorn.Config(
@@ -359,28 +404,37 @@ class _ServidorPrueba:
     def detener(self) -> None:
         self.servidor.should_exit = True
         self._hilo.join(timeout=LIMITE_CIERRE_SEGUNDOS)
+        self._carpeta_admin.cleanup()
 
 
 @contextmanager
-def _panel_yolo(tripode=None, ajustes=None, motor=None):
-    ajustes = ajustes or ConfiguracionServidor(token=TOKEN_PRUEBA)
-    origen = f"http://{HOST_LOCAL}:{ajustes.puerto}"
-    aplicacion = crear_aplicacion(motor or MotorEspia(), ajustes, tripode)
-    opciones = {"use_uvloop": find_spec("uvloop") is not None}
-    with (
-        TestClient(
-            aplicacion,
-            base_url=origen,
-            headers={"Origin": origen, "Host": f"{HOST_LOCAL}:{ajustes.puerto}"},
-            backend_options=opciones,
-        ) as cliente,
-        cliente.websocket_connect(f"/ws/control?token={TOKEN_PRUEBA}") as control,
-    ):
-        sesion = control.receive_json()
-        cliente.headers.update(
-            {CABECERA_TOKEN: TOKEN_PRUEBA, CABECERA_CLIENTE: sesion["cliente_id"]}
-        )
-        yield cliente, control
+def _panel_yolo(tripode=None, ajustes=None, motor=None, admin=False):
+    with TemporaryDirectory() as carpeta_admin:
+        ajustes = ajustes or ConfiguracionServidor(token=TOKEN_PRUEBA)
+        if ajustes.ruta_admin is None:
+            ajustes = replace(ajustes, ruta_admin=Path(carpeta_admin) / "admin.json")
+        origen = f"http://{HOST_LOCAL}:{ajustes.puerto}"
+        aplicacion = crear_aplicacion(motor or MotorEspia(), ajustes, tripode)
+        opciones = {"use_uvloop": find_spec("uvloop") is not None}
+        with (
+            TestClient(
+                aplicacion,
+                base_url=origen,
+                headers={"Origin": origen, "Host": f"{HOST_LOCAL}:{ajustes.puerto}"},
+                backend_options=opciones,
+            ) as cliente,
+            cliente.websocket_connect(f"/ws/control?token={TOKEN_PRUEBA}") as control,
+        ):
+            sesion = control.receive_json()
+            cliente.headers.update(
+                {CABECERA_TOKEN: TOKEN_PRUEBA, CABECERA_CLIENTE: sesion["cliente_id"]}
+            )
+            if admin:
+                respuesta = cliente.post(
+                    RUTA_ADMIN_ENTRAR, json={"pin": PIN_PRUEBA, "recordar": False}
+                )
+                assert respuesta.status_code == HTTP_OK
+            yield cliente, control
 
 
 def _salida(cliente, ruta, cuerpo=None):
@@ -424,6 +478,7 @@ class NavegacionTest(unittest.TestCase):
             tiempo_sin_latido_viaje=LATIDO_CORTO_SEGUNDOS,
         )
         self.tripode = Mock(spec=Tripode)
+        self.tripode.piezas.return_value = ()
         self.tripode.estado.return_value = {"malla_vigente": True}
         self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
             time.monotonic(), calculada, Postura(60, 60, 0)
@@ -528,6 +583,14 @@ class NavegacionTest(unittest.TestCase):
             rechazada = _salida(cliente, RUTA_IR, orden)
             self.assertEqual(rechazada.status_code, HTTP_CONFLICTO)
             self.assertIn("Cambió la malla", rechazada.json()["error"])
+            anotada = json.loads(
+                grabacion_servidor.RUTA_ORDENES.read_text(
+                    encoding="utf-8"
+                ).splitlines()[-1]
+            )
+            self.assertEqual(anotada["motivo"], rechazada.json()["error"])
+            self.assertEqual(anotada["motor"]["fase"], "listo")
+            self.assertEqual(anotada["rechazada"]["casilla"], "L7")
             self.assertEqual(cliente.app.state.contexto.motor.movimientos, [])
             orden["version_malla"] = "actual"
             self.assertEqual(_salida(cliente, RUTA_IR, orden).status_code, HTTP_OK)
@@ -676,7 +739,7 @@ class NavegacionTest(unittest.TestCase):
             )
 
     def test_pausa_y_demo_cancelan_el_viaje(self):
-        with _panel_yolo(self.tripode) as (cliente, _):
+        with _panel_yolo(self.tripode, admin=True) as (cliente, _):
             contexto = self._salir(cliente)
             self.assertEqual(cliente.post("/api/pausar").status_code, HTTP_OK)
             self.assertFalse(contexto.navegacion.estado()["activo"])
@@ -742,6 +805,7 @@ class BrazoTest(unittest.TestCase):
     def setUp(self):
         calculada = _malla_real()
         self.tripode = Mock(spec=Tripode)
+        self.tripode.piezas.return_value = ()
         self.tripode.estado.return_value = {"malla_vigente": True}
         self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
             time.monotonic(), calculada, Postura(60, 60, 0)
@@ -757,7 +821,7 @@ class BrazoTest(unittest.TestCase):
     def _panel(self, soltando=True):
         ajustes = replace(self.ajustes, tiempo_sin_latido=ESPERA_ARRANQUE_SEGUNDOS)
         ajustes = replace(ajustes, tiempo_sin_latido_viaje=ESPERA_ARRANQUE_SEGUNDOS)
-        with _panel_yolo(self.tripode, ajustes) as (cliente, control):
+        with _panel_yolo(self.tripode, ajustes, admin=True) as (cliente, control):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
             if soltando:
@@ -765,7 +829,7 @@ class BrazoTest(unittest.TestCase):
             yield cliente, control, contexto
 
     def _verificar_cortado(self, contexto):
-        self.assertEqual(contexto.brazo.llamadas.count("cancelar"), 1)
+        self.assertEqual(contexto.brazo.llamadas.count("parar"), 1)
         self.assertFalse(contexto.brazo.moviendo)
         self.assertEqual(contexto.motor.fase, "pausado")
 
@@ -829,7 +893,7 @@ class BrazoTest(unittest.TestCase):
                 contexto.brazo.fallo = None
 
     def test_sin_brazo_se_rechaza_en_llano(self):
-        with _panel_yolo(self.tripode) as (cliente, control):
+        with _panel_yolo(self.tripode, admin=True) as (cliente, control):
             self.assertIsNone(_mensaje_control(control, "estado")["brazo"])
             for ruta in RUTAS_BRAZO.values():
                 respuesta = _salida(cliente, ruta)
@@ -868,6 +932,46 @@ class BrazoTest(unittest.TestCase):
             with self.subTest(ruta=ruta), self._panel() as (cliente, _, contexto):
                 self.assertEqual(cliente.post(ruta).status_code, HTTP_OK)
                 self._verificar_cortado(contexto)
+
+    def test_el_parar_del_operador_pliega_y_repetido_lo_deja_quieto(self):
+        with self._panel() as (cliente, _, contexto):
+            contexto.navegacion.cancelar = Mock()
+            version = contexto.version_base
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            contexto.navegacion.cancelar.assert_called_once()
+            self.assertGreater(contexto.version_base, version)
+            self.assertNotIn("parar", contexto.brazo.llamadas)
+            self.assertEqual(contexto.motor.fase, "listo")
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            self._verificar_cortado(contexto)
+            del contexto.navegacion.cancelar
+
+    def test_parar_mientras_se_pliega_solo_corta_la_orden_y_no_el_brazo(self):
+        with self._panel() as (cliente, _, contexto):
+            contexto.brazo.plegar()
+            contexto.navegacion.cancelar = Mock()
+            contexto.navegacion.estado = Mock(return_value={"activo": True})
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            contexto.navegacion.cancelar.assert_called_once()
+            self.assertNotIn("parar", contexto.brazo.llamadas)
+            contexto.navegacion.estado.return_value = {"activo": False}
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            del contexto.navegacion.cancelar, contexto.navegacion.estado
+            self._verificar_cortado(contexto)
+
+    def test_si_no_se_puede_plegar_se_para_todo(self):
+        with self._panel() as (cliente, _, contexto):
+            contexto.brazo.plegar = Mock(side_effect=RuntimeError("bus"))
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            self._verificar_cortado(contexto)
+
+    def test_plegando_corta_el_brazo_si_falla_la_base(self):
+        with self._panel() as (_, _, contexto):
+            contexto.navegacion.cancelar = Mock(side_effect=RuntimeError("base"))
+            with self.assertRaises(RuntimeError):
+                contexto.parar_y_plegar()
+            del contexto.navegacion.cancelar
+            self._verificar_cortado(contexto)
 
     def test_parar_corta_el_brazo_aunque_falle_la_base(self):
         with self._panel() as (_, _, contexto):
@@ -914,10 +1018,10 @@ class BrazoTest(unittest.TestCase):
     def test_si_el_brazo_no_obedece_a_la_tecla_se_pausa_y_se_rechaza(self):
         for pulsar in (lambda c: _enviar_tecla(c, 1, 1), self._tecla_caducada):
             with self.subTest(pulsar=pulsar), self._panel() as (_, control, contexto):
-                contexto.brazo.cancelar = Mock(side_effect=RuntimeError("bus"))
+                contexto.brazo.parar = Mock(side_effect=RuntimeError("bus"))
                 pulsar(control)
                 self._esperar_que(lambda: contexto.motor.fase == "pausado")
-                del contexto.brazo.cancelar
+                del contexto.brazo.parar
                 self.assertIsNotNone(contexto.cliente_activo)
                 respuesta = _mensaje_control(control, "movimiento")
                 self.assertFalse(respuesta["aceptada"])
@@ -926,11 +1030,11 @@ class BrazoTest(unittest.TestCase):
 
     def test_si_tampoco_se_puede_pausar_se_cierra_la_sesion(self):
         with self._panel() as (_, control, contexto):
-            contexto.brazo.cancelar = Mock(side_effect=RuntimeError("bus"))
+            contexto.brazo.parar = Mock(side_effect=RuntimeError("bus"))
             contexto.motor.pausar_seguimiento = Mock(side_effect=RuntimeError("bus"))
             _enviar_tecla(control, 1, 1)
             self._esperar_que(lambda: contexto.cliente_activo is None)
-            del contexto.brazo.cancelar, contexto.motor.pausar_seguimiento
+            del contexto.brazo.parar, contexto.motor.pausar_seguimiento
 
     def test_una_salida_anterior_a_la_ultima_parada_no_arranca(self):
         paradas = (
@@ -978,7 +1082,7 @@ class BrazoTest(unittest.TestCase):
             contexto.brazo.fallo = None
 
     def test_sin_latido_el_gesto_se_corta_en_el_plazo_corto(self):
-        with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
+        with _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, control):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
             _mensaje_control(control, "estado")
@@ -1010,8 +1114,28 @@ class BrazoTest(unittest.TestCase):
             )
             self._verificar_cortado(contexto)
 
-    def test_con_latido_el_gesto_dura_mas_que_el_plazo(self):
+    def test_al_plegar_rige_el_plazo_corto(self):
         with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
+            contexto = cliente.app.state.contexto
+            contexto.motor.fase = "listo"
+
+            def plegar():
+                contexto.brazo.moviendo = True
+                return True
+
+            contexto.brazo.plegar = plegar
+            inicio = time.monotonic()
+            self.assertEqual(_salida(cliente, RUTA_PLEGAR).status_code, HTTP_OK)
+            with self.assertRaises(WebSocketDisconnect):
+                _mensaje_control(control, "movimiento")
+            self.assertLess(
+                time.monotonic() - inicio,
+                LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S,
+            )
+            self._verificar_cortado(contexto)
+
+    def test_con_latido_el_gesto_dura_mas_que_el_plazo(self):
+        with _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, control):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
             self.assertEqual(_salida(cliente, RUTA_SOLTAR).status_code, HTTP_OK)
@@ -1023,7 +1147,7 @@ class BrazoTest(unittest.TestCase):
             self.assertEqual(contexto.brazo.llamadas, ["soltar"])
 
     def test_sin_latido_reciente_no_empieza_a_soltar(self):
-        with _panel_yolo(self.tripode, self.ajustes) as (cliente, _):
+        with _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, _):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
             time.sleep(LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S)
@@ -1058,12 +1182,15 @@ class BrazoTest(unittest.TestCase):
         with TestClient(aplicacion, backend_options=opciones):
             brazo.moviendo = True
             brazo.fallo = fallo
-        self.assertEqual(cortes_al_cerrar, [["cancelar"]])
+        self.assertEqual(cortes_al_cerrar, [["parar"]])
 
     @contextmanager
     def _demo(self):
         ajustes = replace(self.ajustes, crear_brazo=BrazoFalso)
-        with _panel_yolo(self.tripode, ajustes, MotorGrabacionFalso()) as (cliente, _):
+        with _panel_yolo(self.tripode, ajustes, MotorGrabacionFalso(), admin=True) as (
+            cliente,
+            _,
+        ):
 
             def pedir(orden):
                 return _salida(cliente, RUTAS_BRAZO.get(orden, orden))
@@ -1177,7 +1304,14 @@ class YoloTest(unittest.TestCase):
                     "version_base": 0,
                     "yolo": None,
                     "brazo": None,
+                    "admin": {"activo": False, "pin_creado": False},
                 },
+            )
+            self.assertEqual(
+                cliente.post(
+                    RUTA_ADMIN_ENTRAR, json={"pin": PIN_PRUEBA, "recordar": False}
+                ).status_code,
+                HTTP_OK,
             )
             respuesta = cliente.post(RUTA_GRABAR, json=ETIQUETAS)
             self.assertEqual(respuesta.status_code, HTTP_NO_DISPONIBLE)
@@ -1186,7 +1320,7 @@ class YoloTest(unittest.TestCase):
             self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
 
     def test_validacion(self):
-        with _panel_yolo(self.tripode) as (cliente, _):
+        with _panel_yolo(self.tripode, admin=True) as (cliente, _):
             for ruta in (RUTA_GRABAR, RUTA_PARAR):
                 token = cliente.post(
                     ruta, headers={CABECERA_TOKEN: "otro"}, json=ETIQUETAS
@@ -1217,7 +1351,7 @@ class YoloTest(unittest.TestCase):
                 self.assertTrue(camara.receive_bytes().startswith(b"\xff\xd8"))
 
     def test_camara_estado_y_ordenes(self):
-        with _panel_yolo(self.tripode) as (cliente, control):
+        with _panel_yolo(self.tripode, admin=True) as (cliente, control):
             limite = time.monotonic() + ESPERA_ARRANQUE_SEGUNDOS
             while not (estado := control.receive_json()["yolo"])["disponible"]:
                 self.assertLess(time.monotonic(), limite, estado)
@@ -1372,6 +1506,13 @@ class GrabacionServidorTest(unittest.TestCase):
             url = f"ws://{self.host_ok}/ws/control?token={TOKEN_PRUEBA}"
             async with websockets.connect(url, origin=self.origen_ok) as conexion:
                 cliente_id = json.loads(await conexion.recv())["cliente_id"]
+                _peticion_http(
+                    self.puerto,
+                    "POST",
+                    RUTA_ADMIN_ENTRAR,
+                    self._cabeceras_validas(cliente_id),
+                    {"pin": PIN_PRUEBA, "recordar": False},
+                )
                 cuerpo = {"tamano": "2x2", "color": "azul", "lugar": "malla"}
                 codigo, _, datos = _peticion_http(
                     self.puerto,
@@ -1535,6 +1676,13 @@ class GrabacionServidorTest(unittest.TestCase):
 
             async with websockets.connect(url, origin=self.origen_ok) as tercera:
                 cliente_id = json.loads(await tercera.recv())["cliente_id"]
+                _peticion_http(
+                    self.puerto,
+                    "POST",
+                    RUTA_ADMIN_ENTRAR,
+                    self._cabeceras_validas(cliente_id),
+                    {"pin": PIN_PRUEBA, "recordar": False},
+                )
                 _peticion_http(
                     self.puerto,
                     "POST",
@@ -1769,7 +1917,9 @@ const estadoBase = {
   fotogramas_repetidos_pct: 0, antiguedad_imagen_ms: 10, diferencia_maxima_grados: 1,
   articulacion_mas_lejana: "gripper", episodios_guardados: 0, conteo: {}, ultimo_episodio: null,
 };
-wsControl.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c1", estado: estadoBase }) });
+aplicarModoAdmin({ activo: true, pin_creado: true });
+cambiarPestana("agarre");
+wsControl.onmessage({ data: JSON.stringify({ tipo: "sesion", cliente_id: "c1", estado: estadoBase, admin: { activo: true, pin_creado: true } }) });
 
 function tecla(code, extras = {}) {
   let prevenido = false;
@@ -1962,6 +2112,319 @@ class RegistroOrdenesTest(unittest.TestCase):
         self.assertEqual(lineas[0]["respuesta"], respuesta)
         ruedas = [linea["ruedas"] for linea in lineas]
         self.assertEqual(ruedas, [{"escala_giro": 1.1}, None])
+        self.assertGreaterEqual(lineas[0]["segundos"], 0)
+
+    def test_anota_tambien_cuando_la_ia_no_contesta(self) -> None:
+        error = ErrorInterprete("La IA ha tardado demasiado en responder.")
+        with (
+            TemporaryDirectory() as carpeta,
+            patch("grabacion_servidor.RUTA_ORDENES", Path(carpeta) / "o.jsonl") as ruta,
+            patch("grabacion_servidor.describir_situacion", return_value={}),
+            patch("configuracion_ia.conexion_activa", return_value={"modelo": "m"}),
+            patch("interprete_ia.interpretar_con_ia", side_effect=error),
+        ):
+            with self.assertRaises(ErrorInterprete):
+                _crear_interprete_ia(Mock())("ve a G7")
+            linea = json.loads(ruta.read_text())
+        self.assertEqual((linea["texto"], linea["error"]), ("ve a G7", str(error)))
+        self.assertIn("segundos", linea)
+
+
+class ModoAdminServidorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        calculada = _malla_real()
+        self.tripode = Mock(spec=Tripode)
+        self.tripode.piezas.return_value = ()
+        self.tripode.estado.return_value = {"malla_vigente": True, "grabando": False}
+        self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
+            time.monotonic(), calculada, Postura(60, 60, 0)
+        )
+        self.ajustes = ConfiguracionServidor(
+            token=TOKEN_PRUEBA,
+            crear_brazo=BrazoEspia,
+        )
+
+    def test_arranca_en_usuario_y_bloquea_todas_las_rutas_admin_con_403(self) -> None:
+        with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
+            estado = _mensaje_control(control, "estado")
+            self.assertEqual(estado["admin"], {"activo": False, "pin_creado": False})
+            for ruta in RUTAS_SOLO_ADMIN:
+                with self.subTest(ruta=ruta):
+                    respuesta = _salida(cliente, ruta, ETIQUETAS)
+                    self.assertEqual(respuesta.status_code, HTTP_PROHIBIDO)
+                    self.assertIn("modo admin", respuesta.json()["error"])
+            self.assertEqual(cliente.post("/api/activar").status_code, HTTP_OK)
+            self.assertEqual(cliente.post("/api/pausar").status_code, HTTP_OK)
+            self.assertEqual(
+                cliente.post(RUTA_VELOCIDAD, json={"cm_s": 10}).status_code, HTTP_OK
+            )
+            self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
+            self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            self.assertEqual(cliente.post("/api/voz/estado").status_code, HTTP_OK)
+
+    def test_rutas_admin_exigen_cabeceras_token_y_cliente(self) -> None:
+        with _panel_yolo(self.tripode, self.ajustes) as (cliente, _):
+            for ruta in (RUTA_ADMIN_ENTRAR, RUTA_ADMIN_SALIR):
+                for cabecera, esperado in (
+                    ("Host", HTTP_PROHIBIDO),
+                    ("Origin", HTTP_PROHIBIDO),
+                    (CABECERA_TOKEN, HTTP_PROHIBIDO),
+                    (CABECERA_CLIENTE, HTTP_CONFLICTO),
+                ):
+                    respuesta = cliente.post(
+                        ruta, headers={cabecera: "otro"}, json={"pin": PIN_PRUEBA}
+                    )
+                    self.assertEqual(respuesta.status_code, esperado)
+
+    def test_entrar_salir_recordar_bloqueo_y_usar_leader(self) -> None:
+        class MotorConLeader(MotorEspia):
+            def __init__(self) -> None:
+                super().__init__()
+                self.leader_estados: list[bool] = []
+
+            def usar_leader(self, activo: bool) -> None:
+                self.leader_estados.append(activo)
+
+        with TemporaryDirectory() as carpeta:
+            ruta_admin = Path(carpeta) / "admin.json"
+            ajustes = replace(self.ajustes, ruta_admin=ruta_admin)
+            motor = MotorConLeader()
+            with _panel_yolo(self.tripode, ajustes, motor=motor) as (cliente, _):
+                self.assertEqual(motor.leader_estados, [False])
+                desajuste = cliente.post(
+                    RUTA_ADMIN_ENTRAR,
+                    json={"pin": "1234", "confirmacion": "9999", "recordar": False},
+                )
+                self.assertEqual(desajuste.status_code, HTTP_PETICION_INVALIDA)
+
+                entrada = cliente.post(
+                    RUTA_ADMIN_ENTRAR,
+                    json={"pin": "1234", "confirmacion": "1234", "recordar": True},
+                )
+                self.assertEqual(entrada.status_code, HTTP_OK)
+                self.assertEqual(
+                    entrada.json(), {"admin": {"activo": True, "pin_creado": True}}
+                )
+                self.assertNotIn("1234", entrada.text)
+                self.assertEqual(motor.leader_estados, [False, True])
+
+            motor_reinicio = MotorConLeader()
+            with _panel_yolo(self.tripode, ajustes, motor=motor_reinicio) as (
+                cliente,
+                control,
+            ):
+                self.assertEqual(motor_reinicio.leader_estados, [True])
+                self.assertEqual(
+                    _mensaje_control(control, "estado")["admin"],
+                    {"activo": True, "pin_creado": True},
+                )
+                salida = cliente.post(RUTA_ADMIN_SALIR)
+                self.assertEqual(salida.status_code, HTTP_OK)
+                self.assertEqual(
+                    salida.json(), {"admin": {"activo": False, "pin_creado": True}}
+                )
+                self.assertEqual(motor_reinicio.leader_estados, [True, False])
+
+                for _ in range(5):
+                    fallo = cliente.post(
+                        RUTA_ADMIN_ENTRAR, json={"pin": "0000", "recordar": False}
+                    )
+                    self.assertEqual(fallo.status_code, HTTP_PROHIBIDO)
+                bloqueado = cliente.post(
+                    RUTA_ADMIN_ENTRAR, json={"pin": "1234", "recordar": False}
+                )
+                self.assertEqual(bloqueado.status_code, HTTP_DEMASIADAS_PETICIONES)
+
+    def test_no_se_puede_salir_a_mitad_de_demo_yolo_o_gesto(self) -> None:
+        with _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, _):
+            contexto = cliente.app.state.contexto
+            for fase in ("grabando", "revision", "guardando"):
+                contexto.motor.fase = fase
+                respuesta = cliente.post(RUTA_ADMIN_SALIR)
+                self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+                self.assertIn("demo", respuesta.json()["error"])
+                self.assertTrue(contexto.admin.activo)
+            contexto.motor.fase = "listo"
+
+            self.tripode.estado.return_value = {"malla_vigente": True, "grabando": True}
+            respuesta_yolo = cliente.post(RUTA_ADMIN_SALIR)
+            self.assertEqual(respuesta_yolo.status_code, HTTP_CONFLICTO)
+            self.assertIn("YOLO", respuesta_yolo.json()["error"])
+            self.assertTrue(contexto.admin.activo)
+            self.tripode.estado.return_value = {
+                "malla_vigente": True,
+                "grabando": False,
+            }
+
+            with patch.object(
+                contexto.brazo,
+                "panel",
+                return_value={"ensenando": True, "moviendo": False},
+            ):
+                respuesta_gesto = cliente.post(RUTA_ADMIN_SALIR)
+            self.assertEqual(respuesta_gesto.status_code, HTTP_CONFLICTO)
+            self.assertIn("gesto", respuesta_gesto.json()["error"])
+            self.assertTrue(contexto.admin.activo)
+
+            self.assertEqual(cliente.post(RUTA_ADMIN_SALIR).status_code, HTTP_OK)
+            self.assertFalse(contexto.admin.activo)
+
+    def test_salir_vuelve_a_pi05_y_bloquea_con_409_si_no_puede_cambiar(self) -> None:
+        class BrazoConModelo(BrazoEspia):
+            def __init__(self, motor: MotorEspia) -> None:
+                super().__init__(motor)
+                self.modelo = "vla_jepa"
+                self.fallo_modelo: Exception | None = None
+
+            def cambiar_modelo(self, nombre: str) -> None:
+                self.llamadas.append("modelo/" + nombre)
+                if self.fallo_modelo is not None:
+                    raise self.fallo_modelo
+                self.modelo = nombre
+
+            def panel(self) -> dict[str, Any]:
+                datos = super().panel()
+                datos["agarre"] = {"modelo": self.modelo, "motivo": None}
+                return datos
+
+        ajustes = replace(self.ajustes, crear_brazo=BrazoConModelo)
+        with _panel_yolo(self.tripode, ajustes, admin=True) as (cliente, _):
+            contexto = cliente.app.state.contexto
+            contexto.brazo.modelo = "vla_jepa"
+            contexto.brazo.llamadas.clear()
+
+            self.assertEqual(_salida(cliente, RUTA_IR, CASILLA).status_code, HTTP_OK)
+            en_marcha = cliente.post(RUTA_ADMIN_SALIR)
+            self.assertEqual(en_marcha.status_code, HTTP_CONFLICTO)
+            self.assertIn("Parar", en_marcha.json()["error"])
+            self.assertTrue(contexto.admin.activo)
+            self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+
+            contexto.brazo.fallo_modelo = OrdenNoPermitida(
+                "No he podido guardar el modelo en agarre.json."
+            )
+            fallo_archivo = cliente.post(RUTA_ADMIN_SALIR)
+            self.assertEqual(fallo_archivo.status_code, HTTP_CONFLICTO)
+            self.assertIn("agarre.json", fallo_archivo.json()["error"])
+            self.assertTrue(contexto.admin.activo)
+            contexto.brazo.fallo_modelo = None
+
+            contexto.brazo.llamadas.clear()
+            salida = cliente.post(RUTA_ADMIN_SALIR)
+            self.assertEqual(salida.status_code, HTTP_OK)
+            self.assertFalse(contexto.admin.activo)
+            self.assertEqual(contexto.brazo.modelo, "pi05")
+            self.assertEqual(contexto.brazo.llamadas, ["modelo/pi05"])
+
+        with _panel_yolo(self.tripode, admin=True) as (cliente, _):
+            self.assertIsNone(cliente.app.state.contexto.brazo)
+            self.assertEqual(cliente.post(RUTA_ADMIN_SALIR).status_code, HTTP_OK)
+
+    def test_arranque_sin_admin_activa_pi05_y_avisa_si_falla_sin_impedir_arranque(
+        self,
+    ) -> None:
+        eventos: list[str] = []
+
+        class MotorRastreado(MotorEspia):
+            def iniciar(self) -> None:
+                super().iniciar()
+                eventos.append("iniciar")
+
+        class BrazoArranque(BrazoEspia):
+            fallo_inicio: Exception | None = None
+
+            def __init__(self, motor: MotorEspia) -> None:
+                super().__init__(motor)
+                self.modelo = "vla_jepa"
+
+            def cambiar_modelo(self, nombre: str) -> None:
+                eventos.append("modelo:" + nombre)
+                if self.fallo_inicio is not None:
+                    raise self.fallo_inicio
+                self.modelo = nombre
+
+            def panel(self) -> dict[str, Any]:
+                return {"agarre": {"modelo": self.modelo, "motivo": None}}
+
+        ajustes = replace(self.ajustes, gestionar_motor=True, crear_brazo=BrazoArranque)
+        with _panel_yolo(self.tripode, ajustes, motor=MotorRastreado()) as (cliente, _):
+            self.assertEqual(eventos, ["iniciar", "modelo:pi05"])
+            self.assertEqual(cliente.app.state.contexto.brazo.modelo, "pi05")
+
+        eventos.clear()
+        BrazoArranque.fallo_inicio = OrdenNoPermitida(
+            "No he podido guardar el modelo en agarre.json."
+        )
+        try:
+            with (
+                patch("sys.stderr") as stderr_falso,
+                _panel_yolo(self.tripode, ajustes, motor=MotorRastreado()) as (
+                    cliente,
+                    _,
+                ),
+            ):
+                self.assertEqual(eventos, ["iniciar", "modelo:pi05"])
+                self.assertFalse(cliente.app.state.contexto.admin.activo)
+                escrito = "".join(
+                    llamada.args[0] for llamada in stderr_falso.write.call_args_list
+                )
+                self.assertIn("agarre.json", escrito)
+        finally:
+            BrazoArranque.fallo_inicio = None
+
+        with TemporaryDirectory() as carpeta:
+            ruta_admin = Path(carpeta) / "admin.json"
+            ajustes_recordar = replace(ajustes, ruta_admin=ruta_admin)
+            with _panel_yolo(
+                self.tripode, ajustes_recordar, motor=MotorRastreado()
+            ) as (cliente, _):
+                self.assertEqual(
+                    cliente.post(
+                        RUTA_ADMIN_ENTRAR, json={"pin": PIN_PRUEBA, "recordar": True}
+                    ).status_code,
+                    HTTP_OK,
+                )
+            eventos.clear()
+            with _panel_yolo(
+                self.tripode, ajustes_recordar, motor=MotorRastreado()
+            ) as (cliente, _):
+                self.assertTrue(cliente.app.state.contexto.admin.activo)
+                self.assertEqual(eventos, ["iniciar"])
+                self.assertEqual(cliente.app.state.contexto.brazo.modelo, "vla_jepa")
+
+    def test_error_escritura_admin_devuelve_409_al_entrar_y_aviso_al_salir(
+        self,
+    ) -> None:
+        with _panel_yolo(self.tripode, self.ajustes) as (cliente, _):
+            with patch(
+                "modo_admin._escribir_archivo_atomico",
+                side_effect=OSError("disco lleno"),
+            ):
+                fallo_entrar = cliente.post(
+                    RUTA_ADMIN_ENTRAR, json={"pin": PIN_PRUEBA, "recordar": True}
+                )
+            self.assertEqual(fallo_entrar.status_code, HTTP_CONFLICTO)
+            self.assertIn("No se pudo guardar", fallo_entrar.json()["error"])
+            self.assertFalse(cliente.app.state.contexto.admin.activo)
+
+            self.assertEqual(
+                cliente.post(
+                    RUTA_ADMIN_ENTRAR, json={"pin": PIN_PRUEBA, "recordar": True}
+                ).status_code,
+                HTTP_OK,
+            )
+            with patch(
+                "modo_admin._escribir_archivo_atomico",
+                side_effect=OSError("solo lectura"),
+            ):
+                salida = cliente.post(RUTA_ADMIN_SALIR)
+            self.assertEqual(salida.status_code, HTTP_OK)
+            self.assertEqual(
+                salida.json()["admin"], {"activo": False, "pin_creado": True}
+            )
+            self.assertIn("próximo arranque", salida.json().get("aviso", ""))
+            self.assertFalse(cliente.app.state.contexto.admin.activo)
 
 
 if __name__ == "__main__":

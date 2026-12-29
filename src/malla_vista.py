@@ -5,6 +5,7 @@ python src/malla_vista.py ver
 """
 
 import argparse
+import os
 import re
 import string
 import sys
@@ -22,14 +23,20 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
+import hoja_robot
 import malla
 from detector_piezas import area, interseccion
 from piezas_malla import PiezaSituada
 
 # --- Constantes ---
 
-RUTA_CAMARA = "/dev/v4l/by-id/usb-HD_Web_Camera_HD_Web_Camera_Ucamera001-video-index0"
+# La elige instalar/app.sh en cada ordenador; sin ella, la del equipo de desarrollo.
+RUTA_CAMARA = os.environ.get(
+    "LEKIWI_CAMARA",
+    "/dev/v4l/by-id/usb-HD_Web_Camera_HD_Web_Camera_Ucamera001-video-index0",
+)
 RUTA_MALLA = Path(__file__).resolve().parent.parent / "calibracion" / "malla.json"
+RUTA_HOJA_ROBOT = hoja_robot.RUTA_HOJA_ROBOT
 FOTOGRAMAS_ARRANQUE = 30
 FOTOGRAMAS_CALIBRACION = 25
 IMAGENES_POR_SEGUNDO_VISTA = (
@@ -39,8 +46,8 @@ PERIODO_VISTA_S = 1 / IMAGENES_POR_SEGUNDO_VISTA
 CALIDAD_JPEG = 80
 
 ALTURA_ROBOT_CM = 9.0
-# El ArUco 10 está a medio radio (base de 22 cm) del centro, hacia atrás: el centro queda delante.
-DESVIO_CENTRO_CM = {"robot": 5.5}
+# El centro de giro del robot está 7,1 cm por delante del centro de la hoja del ArUco 10.
+DESVIO_CENTRO_CM = {"robot": 7.1}
 PASO_CM = 10
 COLUMNAS = string.ascii_uppercase
 TOLERANCIA_BORDE_CM = 3
@@ -128,11 +135,13 @@ class Escena:
     anclas_piezas: tuple = ()
     ejes: tuple = ()
     cardinales: tuple = field(default=(), kw_only=True)
+    forma_robot: hoja_robot.FormaHoja | None = field(default=None, kw_only=True)
     version: str = field(default_factory=lambda: uuid4().hex)
     robot_para_filtro: malla.Postura | None = field(default=None, init=False)
     filtrar_hasta: float = field(default=0.0, init=False)
     # Por dónde irá si el brazo tapa su ArUco.
     robot_estimado: malla.Postura | None = field(default=None, init=False)
+    ultimo_error_robot: float | None = field(default=None, init=False)
 
 
 @dataclass(frozen=True)
@@ -310,18 +319,42 @@ def _base_robot(situado):
     return CIRCULO_BASE_CM + (situado.x, situado.y, 0)
 
 
+def _postura_robot_con_hoja(escena, esquinas):
+    forma = escena.forma_robot
+    if not hoja_robot.es_creible_hoja(escena.calculada, esquinas, forma.altura_media):
+        return None
+    encaje = hoja_robot.situar(escena.calculada, esquinas, forma)
+    if encaje is None:
+        escena.ultimo_error_robot = float("inf")
+        return None
+    escena.ultimo_error_robot = encaje.error_pixeles
+    if encaje.error_pixeles > hoja_robot.ERROR_ENCAJE_MAXIMO_PX:
+        return None
+    return encaje.postura
+
+
+def _postura_marcador(escena, marcador):
+    nombre, esquinas, medidas = marcador
+    if nombre == "robot" and escena.forma_robot is not None:
+        return _postura_robot_con_hoja(escena, esquinas)
+    if not malla.es_creible(escena.calculada, esquinas, medidas):
+        return None
+    _, altura = medidas
+    return malla.postura(escena.calculada, esquinas, altura)
+
+
 def _posturas(escena, vistos):
     if escena is None or not malla.vigente(escena.calculada, vistos):
         return None
+    escena.ultimo_error_robot = None
     posturas = {}
     for nombre, identificador, medidas, _ in escena.marcadores:
         esquinas = vistos.get(identificador)
-        if esquinas is None or not malla.es_creible(
-            escena.calculada, esquinas, medidas
-        ):
+        if esquinas is None:
             continue
-        _, altura = medidas
-        centro = malla.postura(escena.calculada, esquinas, altura)
+        centro = _postura_marcador(escena, (nombre, esquinas, medidas))
+        if centro is None:
+            continue
         posturas[identificador] = _desplazar(centro, DESVIO_CENTRO_CM.get(nombre, 0.0))
     if escena.robot_estimado is not None:
         posturas.setdefault(malla.ID_ROBOT, escena.robot_estimado)
@@ -897,13 +930,24 @@ def leer_imagen(camara):
     return imagen
 
 
-def construir_escena(calculada, altura_robot=ALTURA_ROBOT_CM):
+def cargar_forma_robot() -> hoja_robot.FormaHoja | None:
+    return hoja_robot.cargar_si_existe(RUTA_HOJA_ROBOT)
+
+
+def construir_escena(
+    calculada,
+    altura_robot=ALTURA_ROBOT_CM,
+    forma_robot: hoja_robot.FormaHoja | None = None,
+):
     lineas = [
         _a_vista(calculada.a_pixel(np.c_[linea, np.zeros(len(linea))]))
         for linea in _lineas_suelo(calculada)
     ]
+    altura_dibujo = (
+        forma_robot.altura_media if forma_robot is not None else altura_robot
+    )
     marcadores = (
-        ("robot", malla.ID_ROBOT, (malla.LADO_ROBOT_CM, altura_robot), NARANJA),
+        ("robot", malla.ID_ROBOT, (malla.LADO_ROBOT_CM, altura_dibujo), NARANJA),
         ("caja", malla.ID_CAJA, (malla.LADO_SUELO_CM, 0.0), AZUL),
     )
     return Escena(
@@ -912,11 +956,14 @@ def construir_escena(calculada, altura_robot=ALTURA_ROBOT_CM):
         marcadores,
         ejes=_ejes(calculada),
         cardinales=_cardinales(calculada),
+        forma_robot=forma_robot,
     )
 
 
-def preparar_escena(altura_robot):
-    return construir_escena(malla.cargar(RUTA_MALLA), altura_robot)
+def preparar_escena(altura_robot=ALTURA_ROBOT_CM):
+    return construir_escena(
+        malla.cargar(RUTA_MALLA), altura_robot, cargar_forma_robot()
+    )
 
 
 def zona_piezas(escena, imagen):

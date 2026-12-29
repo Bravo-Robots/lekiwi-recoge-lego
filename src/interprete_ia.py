@@ -12,6 +12,7 @@ from typing import Any
 
 import requests
 
+from ajuste_plan import ajustar_plan
 from plan_ordenes import (
     COLORES_PIEZA,
     CUAL_POR_DEFECTO,
@@ -192,13 +193,15 @@ Pasos posibles (1 a 10 pasos):
 - {"accion":"orientar","rumbo":90} (rumbo ABSOLUTO 0..359: colocarse mirando a un ángulo fijo)
 - {"accion":"orientar","hacia":"arriba"} (colocarse mirando hacia un lado de la pantalla o un punto cardinal: "norte", "sureste"...)
 - {"accion":"mirar","casilla":"H7"} (casilla o "Depósito")
-- {"accion":"acercarse","color":"morado","tamano":"2x4","cual":"lejana","respecto":"C4"} (ponerse delante de una pieza)
+- {"accion":"acercarse","color":"morado","tamano":"2x4","cual":"lejana","respecto":"C4"} (ponerse delante de una pieza, sin cogerla)
 - {"accion":"acercarse","color":"verde","lado":"arriba izquierda"} (lo mismo, eligiéndola por su sitio en la pantalla o punto cardinal)
-- {"accion":"acercarse","numero":4} (ir a una pieza concreta por su número; combinable con color y tamano, no con cual, respecto ni lado)
+- {"accion":"acercarse","numero":4} (ponerse delante de una pieza concreta por su número; combinable con color y tamano, no con cual, respecto ni lado)
 - {"accion":"mirar","color":"azul","cual":"cercana"} (mirar a una pieza; mismos campos que acercarse)
   Campos de pieza: color opcional: azul amarillo naranja verde morado blanco; tamano opcional: 2x2 2x4 2x6. Para decir cuál de ellas, una de tres: "numero" (entero >= 1 de esa pieza en la malla; no combinar con cual, respecto ni lado), "lado" (la que está más hacia ese lado de la pantalla o punto cardinal), o "cual" "cercana"|"lejana" (si no lo dice, "cercana") con "respecto" opcional: casilla o "Depósito" desde donde se mide (si no, desde el robot).
-- {"accion":"recoger","cuantas":1,"depositar":true,"color":"morado","tamano":"2x4","cual":"cercana"} (coger una o varias piezas y dejarlas en la caja; mismos campos de pieza que acercarse)
-  cuantas: 1..20 o "todas" (si no se dice, 1; con "numero", siempre 1). depositar: true|false (si no se dice, true; false si pide «ve a coger» sin hablar de la caja o pide únicamente coger/sujetar una pieza sin llevarla a la caja; con varias o "todas" siempre true). Con cuantas distinto de 1, "cual"/"respecto" o "lado" indican qué piezas entran y por cuál empieza; con "todas" y "lado", solo entran las de esa mitad de la malla.
+- {"accion":"recoger","cuantas":1,"depositar":true,"color":"morado","tamano":"2x4","cual":"cercana"} (ir hasta una o varias piezas, cogerlas, llevarlas a la caja y soltarlas; mismos campos de pieza que acercarse)
+  cuantas: 1..20 o "todas" (si no se dice, 1; con "numero", siempre 1). depositar: true|false (si no se dice, true; false si pide «ve a coger» o «ve a por» sin hablar de la caja o pide únicamente coger/sujetar una pieza sin llevarla a la caja; con varias o "todas" siempre true). Con cuantas distinto de 1, "cual"/"respecto" o "lado" indican qué piezas entran y por cuál empieza; con "todas" y "lado", solo entran las de esa mitad de la malla.
+  excepto (opcional, solo en recoger y sin "numero"): lista no vacía de colores, tamaños o números de pieza a excluir, ej. ["blanco", 5]. Úsalo para exclusiones («menos», «excepto», «salvo», «las X no, el resto sí»); NUNCA pongas lo excluido en color o tamano. Cada elemento excluye por separado: para dejar una pieza concreta por color y tamaño, usa su número de piezas.
+  Un solo "recoger" hace el recorrido entero: no le pongas antes "ir" ni "acercarse" a la pieza, ni después "ir" a "Depósito" ni "depositar".
 - {"accion":"depositar"} (llevar a la caja y soltar la pieza que lleva en la pinza; sin más campos)
 - {"accion":"mover","hacia":"izquierda","cm":20} (desplazarse sin girar; 5..100)
 - {"accion":"volver"} | {"accion":"inicio"} | {"accion":"guardar_inicio"}
@@ -217,20 +220,19 @@ Direcciones: escribe la palabra que toca y el código hace las cuentas. No uses 
 - Al girar, "sentido" es la palabra que diga la persona: «gira a la derecha» -> "derecha".
 - Esquinas: malla.en_pantalla dice qué casilla se ve en cada una. No supongas dónde está la fila 1.
 
-Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), puede_agarrar (si el brazo sabe agarrar piezas), malla {primera, ultima, centro, en_pantalla}, deposito, piezas (lista de {numero, pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
+Contexto del robot (opcional): casilla, rumbo, velocidad_cm_s, inicio, ultimo_plan, ultimo_mensaje (lo último que dijo el robot), puede_agarrar (si el brazo sabe agarrar piezas), lleva_pieza (si ahora lleva una pieza en la pinza), malla {primera, ultima, centro, en_pantalla}, deposito, piezas (lista de {numero, pieza, casilla, distancia_cm} de la más cercana a la más lejana; null = ahora no ve la malla; [] = no ve ninguna).
 Úsalo para referencias al último movimiento (repetir, invertir sentido, avanzar algo más), cambios relativos de velocidad, volver al punto inicial y para responder preguntas.
 Geometría: una casilla (cuadro, bloque) mide 10 cm; la letra crece hacia rumbo 0 y el número crece hacia rumbo 90 (rumbo 180: letra decrece; 270: número decrece). «Dos casillas más allá» = dos casillas en el sentido del rumbo actual.
 «Depósito» solo si lo nombran (depósito, caja, cajón).
 
 Piezas:
-- Para ir a una pieza («ve a la...», «ve a por la...») usa "acercarse" (se queda delante mirándola); para mirarla, "mirar"; para cogerla o recogerla, "recoger". Usa SIEMPRE campos de pieza, NUNCA una casilla deducida de piezas. El código elige las piezas con la cámara; si no las ves en piezas, usa el paso igualmente y el código avisará.
+- «Ve a por» una pieza es ir a cogerla -> "recoger" (depositar false si no dice nada más; true si después pide depositarla, soltarla, dejarla o llevarla al depósito o a la caja). Para solo ir a una pieza («ve a la...», «acércate a la...») usa "acercarse" (se queda delante mirándola); para mirarla, "mirar"; para cogerla o recogerla, "recoger". Usa SIEMPRE campos de pieza, NUNCA una casilla deducida de piezas. El código elige las piezas con la cámara; si no las ves en piezas, usa el paso igualmente y el código avisará.
 - «la que está junto al depósito» -> respecto "Depósito"; «la de C4» -> cual "cercana", respecto "C4".
 - «la de la derecha», «la de arriba del todo», «la que está más al este» -> lado. Si dice un número de pieza («la 4», «la pieza 1», «la naranja 1») -> numero (combinable con color y tamano, sin cual/respecto/lado). Si la describe de otra forma («la del centro», «la que está pegada a la verde»), elige tú una de piezas y ponla con respecto = su casilla.
 - Casillas solo dentro de malla.
 - Preguntas sobre el robot, las piezas o lo que sabes hacer -> pasos vacíos y la respuesta en motivo, solo con datos del contexto. Si piezas es null, di que ahora no ve la malla. Si puede_agarrar es false y preguntan si sabes recoger o agarrar, responde que aún no sabes agarrar, pero puedes hacer el recorrido; las órdenes de recoger se dan igual.
-- Coger, agarrar, recoger, guardar, traer, quitar de en medio, limpiar o despejar piezas -> "recoger". En plural sin número o al limpiar/despejar -> cuantas "todas". Por defecto depositar true; depositar false si pide «ve a coger» sin hablar de la caja/depósito, o si pide únicamente sujetarla/cogerla sin llevarla a la caja.
-- "depositar" solo cuando pide soltar o dejar en la caja la pieza que ya tiene en la pinza; llevar el robot al depósito o cajón sin hablar de soltar una pieza sigue siendo "ir" a "Depósito".
-- Exclusiones que el esquema no expresa («todas menos X», «las que no sean X») -> pasos vacíos y explica en motivo que no puedes excluir un color o tamaño.
+- Coger, agarrar, recoger, guardar, traer, quitar de en medio, limpiar o despejar piezas -> "recoger". En plural sin número o al limpiar/despejar -> cuantas "todas". Por defecto depositar true; depositar false si pide «ve a coger» o «ve a por» sin hablar de la caja/depósito, o si pide únicamente sujetarla/cogerla sin llevarla a la caja.
+- "depositar" solo cuando pide soltar o dejar en la caja la pieza que ya tiene en la pinza; con lleva_pieza true, «llévala al depósito» o «ve a depositarla» también es "depositar" (él solo va hasta la caja). Llevar el robot al depósito o cajón sin hablar de soltar una pieza sigue siendo "ir" a "Depósito".
 
 Criterio:
 - Cada persona pide a su manera. Pedir algo como pregunta, deseo o favor («¿puedes...?», «¿me lo llevas a...?», «me gustaría que...», «a ver si...») es una ORDEN: haz el plan. Solo es pregunta si pide información («¿en qué casilla andas?», «¿vas a ir a D5?»).
@@ -251,15 +253,18 @@ Ejemplos:
 "haz una vuelta completa a la derecha" -> {"pasos":[{"accion":"girar","sentido":"derecha","grados":180},{"accion":"girar","sentido":"derecha","grados":180}],"motivo":""}
 "desplázate a C4 mientras giras a la izquierda 60º" -> {"pasos":[{"accion":"ir","casilla":"C4","sentido":"izquierda","giro":60}],"motivo":""}
 "ve a puerta dos mirando a 90" -> {"pasos":[{"accion":"ir","casilla":"P2","rumbo":90}],"motivo":""}
-"ve a por la blanca" (con piezas=[{"numero":1,"pieza":"2x4 blanco","casilla":"D3","distancia_cm":50}]) -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"blanco"}],"motivo":""}
+"ve a la blanca" (con piezas=[{"numero":1,"pieza":"2x4 blanco","casilla":"D3","distancia_cm":50}]) -> {"pasos":[{"accion":"acercarse","cual":"cercana","color":"blanco"}],"motivo":""}
 "ve a coger la pieza verde" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":false,"color":"verde","cual":"cercana"}],"motivo":""}
-"ve a por la pieza 1" -> {"pasos":[{"accion":"acercarse","numero":1}],"motivo":""}
+"ve a por la pieza 1" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":false,"numero":1}],"motivo":""}
+"ve a por la verde 5 y después déjala en la caja" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":true,"numero":5,"color":"verde"}],"motivo":""}
+"recoge la naranja 12 y deposítala, y luego recoge la verde 8 y deposítala" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":true,"numero":12,"color":"naranja"},{"accion":"recoger","cuantas":1,"depositar":true,"numero":8,"color":"verde"}],"motivo":""}
+"ahora llévala a la caja" (con lleva_pieza=true) -> {"pasos":[{"accion":"depositar"}],"motivo":""}
 "la naranja 1" -> {"pasos":[{"accion":"acercarse","numero":1,"color":"naranja"}],"motivo":""}
 "recoge la 4" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":true,"numero":4}],"motivo":""}
 "mira a la 3" -> {"pasos":[{"accion":"mirar","numero":3}],"motivo":""}
 "muévete dos casillas al norte" -> {"pasos":[{"accion":"mover","hacia":"norte","cm":20}],"motivo":""}
 "gira hacia el sureste" -> {"pasos":[{"accion":"orientar","hacia":"sureste"}],"motivo":""}
-"ve a por la pieza que está más al este" -> {"pasos":[{"accion":"acercarse","lado":"este"}],"motivo":""}
+"ve a la pieza que está más al este" -> {"pasos":[{"accion":"acercarse","lado":"este"}],"motivo":""}
 "ponte en el centro" (con malla.centro="G7") -> {"pasos":[{"accion":"ir","casilla":"G7"}],"motivo":""}
 "mira hacia atrás" -> {"pasos":[{"accion":"girar","sentido":"izquierda","grados":180}],"motivo":""}
 "apunta hacia D9" -> {"pasos":[{"accion":"mirar","casilla":"D9"}],"motivo":""}
@@ -293,7 +298,10 @@ Ejemplos:
 "despeja el tablero y luego ve al principio" -> {"pasos":[{"accion":"recoger","cuantas":"todas","depositar":true,"cual":"cercana"},{"accion":"inicio"}],"motivo":""}
 "tráeme la ficha grande naranja más alejada" -> {"pasos":[{"accion":"recoger","cuantas":1,"depositar":true,"color":"naranja","tamano":"2x6","cual":"lejana"}],"motivo":""}
 "suelta lo que llevas en la pinza" -> {"pasos":[{"accion":"depositar"}],"motivo":""}
-"recoge todas menos las blancas" -> {"pasos":[],"motivo":"No puedo excluir un color; dime qué color recoger o pídelas todas."}
+"todas menos la blanca" -> {"pasos":[{"accion":"recoger","cuantas":"todas","depositar":true,"cual":"cercana","excepto":["blanco"]}],"motivo":""}
+"limpia todo excepto la 5" -> {"pasos":[{"accion":"recoger","cuantas":"todas","depositar":true,"cual":"cercana","excepto":[5]}],"motivo":""}
+"las moradas no, el resto sí" -> {"pasos":[{"accion":"recoger","cuantas":"todas","depositar":true,"cual":"cercana","excepto":["morado"]}],"motivo":""}
+"recoge las azules menos la grande" -> {"pasos":[{"accion":"recoger","cuantas":"todas","depositar":true,"cual":"cercana","color":"azul","excepto":["2x6"]}],"motivo":""}
 "¿eres capaz de agarrar fichas?" (con puede_agarrar=false) -> {"pasos":[],"motivo":"Todavía no sé agarrar piezas, pero puedo hacer el recorrido."}
 "¿eres capaz de agarrar fichas?" (con puede_agarrar=true) -> {"pasos":[],"motivo":"Sí, puedo recoger piezas y llevarlas a la caja."}
 "inmovilízate" -> {"accion":"parar","motivo":""}
@@ -321,7 +329,7 @@ class _PlanNoValido(ValueError):
 class _Consulta:
     conexion: dict[str, Any]
     mensajes: list[dict[str, str]]
-    malla: Any
+    contexto: dict[str, Any]
     inicio: float
 
 
@@ -520,9 +528,11 @@ def _normalizar_campos_pieza(paso: dict[str, Any]) -> None:
     for clave, normalizar in normalizadores:
         if clave in paso:
             paso[clave] = normalizar(paso[clave])
-    # Es el valor por defecto: junto a lado no pide otra cosa.
-    if "lado" in paso and paso.get("cual") == CUAL_POR_DEFECTO:
+    # Es el valor por defecto: junto a lado o a numero no pide otra cosa.
+    if {"lado", "numero"} & set(paso) and paso.get("cual") == CUAL_POR_DEFECTO:
         del paso["cual"]
+    if "numero" in paso and "cual" not in paso:
+        paso.pop("respecto", None)
     respecto = paso.get("respecto")
     if (
         "numero" not in paso
@@ -547,6 +557,21 @@ def _normalizar_booleano(valor: Any) -> Any:
     return valor
 
 
+def _normalizar_elemento_excepto(elemento: Any) -> Any:
+    numero = _entero_desde_modelo(elemento)
+    if isinstance(numero, int) and not isinstance(numero, bool):
+        return numero
+    color = _normalizar_color(elemento)
+    if color in COLORES_PIEZA:
+        return color
+    return _normalizar_tamano(elemento)
+
+
+def _normalizar_excepto(valor: Any) -> list[Any]:
+    elementos = valor if isinstance(valor, list) else [valor]
+    return [_normalizar_elemento_excepto(elemento) for elemento in elementos]
+
+
 def _normalizar_campos_recoger(paso: dict[str, Any]) -> None:
     for clave in ("cuantas", "depositar"):
         valor = paso.get(clave)
@@ -556,6 +581,8 @@ def _normalizar_campos_recoger(paso: dict[str, Any]) -> None:
         paso["cuantas"] = _normalizar_cuantas(paso["cuantas"])
     if "depositar" in paso:
         paso["depositar"] = _normalizar_booleano(paso["depositar"])
+    if "excepto" in paso:
+        paso["excepto"] = _normalizar_excepto(paso["excepto"])
 
 
 def _leer_numero_palabras(tokens: list[str], indice: int = 0) -> tuple[int | None, int]:
@@ -717,7 +744,7 @@ def _normalizar_paso_ia(crudo: Any) -> list[Any]:
 
 
 def _validar_lista_pasos(
-    pasos_crudos: list[Any], motivo: str, malla: Any
+    pasos_crudos: list[Any], motivo: str, contexto: dict[str, Any]
 ) -> dict[str, Any]:
     if not pasos_crudos:
         return _ninguna(motivo)
@@ -730,7 +757,8 @@ def _validar_lista_pasos(
     for paso in limpios:
         normalizados.extend(_normalizar_paso_ia(paso))
     try:
-        validados = validar_plan(normalizados)
+        validados = ajustar_plan(validar_plan(normalizados), contexto)
+        malla = contexto.get("malla")
         if isinstance(malla, dict):
             comprobar_casillas_en_malla(validados, malla)
     except ValueError as error:
@@ -738,9 +766,9 @@ def _validar_lista_pasos(
     return {"accion": "plan", "pasos": validados, "motivo": ""}
 
 
-def _interpretar_propuesta(propuesta: Any, malla: Any) -> dict[str, Any]:
+def _interpretar_propuesta(propuesta: Any, contexto: dict[str, Any]) -> dict[str, Any]:
     if isinstance(propuesta, list):
-        return _validar_lista_pasos(propuesta, "", malla)
+        return _validar_lista_pasos(propuesta, "", contexto)
     if not isinstance(propuesta, dict):
         return _ninguna(SIN_ORDEN)
     motivo = propuesta.get("motivo")
@@ -759,9 +787,9 @@ def _interpretar_propuesta(propuesta: Any, malla: Any) -> dict[str, Any]:
     if "pasos" in propuesta:
         if not isinstance(propuesta["pasos"], list):
             return _ninguna(SIN_ORDEN)
-        return _validar_lista_pasos(propuesta["pasos"], texto_motivo, malla)
+        return _validar_lista_pasos(propuesta["pasos"], texto_motivo, contexto)
     if accion_limpia is not None:
-        return _validar_lista_pasos([propuesta], texto_motivo, malla)
+        return _validar_lista_pasos([propuesta], texto_motivo, contexto)
     return _ninguna(SIN_ORDEN)
 
 
@@ -797,10 +825,10 @@ def _contenido_respuesta(cuerpo: bytes) -> str:
     return contenido if isinstance(contenido, str) else ""
 
 
-def _plan_desde_contenido(contenido: str, malla: Any) -> dict[str, Any]:
+def _plan_desde_contenido(contenido: str, contexto: dict[str, Any]) -> dict[str, Any]:
     propuesta = _extraer_unico_json(RAZONAMIENTO.sub("", contenido))
     return (
-        _interpretar_propuesta(propuesta, malla)
+        _interpretar_propuesta(propuesta, contexto)
         if propuesta is not None
         else _ninguna(SIN_ORDEN)
     )
@@ -820,7 +848,7 @@ def _repreguntar(
         nuevo_contenido = _contenido_respuesta(
             _preguntar(consulta.conexion, mensajes, limite)
         )
-        return _plan_desde_contenido(nuevo_contenido, consulta.malla)
+        return _plan_desde_contenido(nuevo_contenido, consulta.contexto)
     except _PlanNoValido as nuevo_error:
         return _ninguna(f"{NO_SE_PUEDE} {nuevo_error}")
     except ErrorInterprete:
@@ -834,7 +862,7 @@ def _consultar(consulta: _Consulta) -> dict[str, Any]:
         )
     )
     try:
-        return _plan_desde_contenido(contenido, consulta.malla)
+        return _plan_desde_contenido(contenido, consulta.contexto)
     except _PlanNoValido as error:
         if time.monotonic() - consulta.inicio >= MARGEN_PARA_REPREGUNTAR_S:
             return _ninguna(f"{NO_SE_PUEDE} {error}")
@@ -860,7 +888,7 @@ def interpretar_con_ia(
     consulta = _Consulta(
         conexion=conexion,
         mensajes=_mensajes_iniciales(frase, contexto),
-        malla=(contexto or {}).get("malla"),
+        contexto=contexto or {},
         inicio=time.monotonic(),
     )
     return _consultar(consulta)

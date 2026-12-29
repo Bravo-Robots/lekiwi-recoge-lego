@@ -241,13 +241,14 @@ class Odometria:
             and abs(_giro(prevista, vista.postura)) <= margen_grados
         )
 
+    def _se_ha_movido(self):
+        return (
+            self._girado >= GIRO_ANOTABLE_GRADOS
+            or self._recorrido >= RECORRIDO_ANOTABLE_CM
+        )
+
     def _anotar_tramo(self, vista):
         """Cuánto se desviaron las ruedas mientras no se veía el ArUco."""
-        if (
-            self._girado < GIRO_ANOTABLE_GRADOS
-            and self._recorrido < RECORRIDO_ANOTABLE_CM
-        ):
-            return
         prevista = _llevar(self._ultima, vista.marca)
         self._ultimo_tramo = {
             "giro_grados": round(self._girado),
@@ -263,8 +264,10 @@ class Odometria:
             if not self._pudo_llegar(vista):
                 self._recolocaciones += 1
                 self._aprendizaje = None
-            elif vista.marca.instante - anterior.marca.instante > AUSENCIA_S:
                 self._anotar_tramo(vista)
+            elif vista.marca.instante - anterior.marca.instante > AUSENCIA_S:
+                if self._se_ha_movido():
+                    self._anotar_tramo(vista)
             elif seguida:
                 vista = _suavizar(anterior, vista)
         self._ultima = vista

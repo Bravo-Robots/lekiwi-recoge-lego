@@ -93,7 +93,7 @@ for (const id of [
   "yolo-boton-grabar", "yolo-cronometro", "yolo-imagenes", "yolo-error-accion",
   "yolo-recuento", "yolo-lista-videos",
   "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "progreso-recogida", "estado-viaje", "error-viaje",
-  "bloque-agarre", "estado-agarre", "modelo-pi05", "modelo-vla_jepa",
+  "bloque-agarre", "titulo-agarre", "estado-agarre", "modelo-pi05", "modelo-vla_jepa",
   "bloque-soltar", "pasos-gesto", "estado-gesto", "segundos-gesto", "mensaje-brazo",
   "boton-probar-gesto", "boton-ensenar-gesto", "boton-guardar-gesto", "boton-descartar-gesto",
 ]) {
@@ -183,7 +183,7 @@ const estadoBase = {
   ficha_activa: null,
 };
 
-function enviarSesion(cambios, yolo) {
+function enviarSesion(cambios, yolo, admin) {
   const paquete = {
     tipo: "sesion",
     cliente_id: "c1",
@@ -193,7 +193,14 @@ function enviarSesion(cambios, yolo) {
   if (arguments.length >= 2) {
     paquete.yolo = yolo;
   }
+  if (arguments.length >= 3) {
+    paquete.admin = admin;
+  }
   wsControl.onmessage({ data: JSON.stringify(paquete) });
+}
+
+function activarAdmin() {
+  aplicarModoAdmin({ activo: true, pin_creado: true });
 }
 
 function enviarEstado(cambios, yolo) {
@@ -234,6 +241,8 @@ function vaciarMicrotareas() {
 
 ESCENARIO_BLOQUEO_Y_RECHAZO_JS = """
 (async () => {
+  activarAdmin();
+  cambiarPestana("agarre");
   enviarSesion({ fase: "listo" });
   seleccionarPieza("2x2", "azul");
   pulsarTecla("Space");
@@ -292,6 +301,8 @@ ESCENARIO_BLOQUEO_Y_RECHAZO_JS = """
 
 ESCENARIO_DOBLE_ESPACIO_TRAS_OK_JS = """
 (async () => {
+  activarAdmin();
+  cambiarPestana("agarre");
   enviarSesion({ fase: "listo" });
   seleccionarPieza("2x4", "blanco");
   pulsarTecla("Space");
@@ -359,6 +370,8 @@ console.log("JS_OK");
 """
 
 ESCENARIO_ULTIMA_FICHA_INVALIDA_JS = """
+activarAdmin();
+cambiarPestana("agarre");
 enviarSesion({
   fase: "listo",
   ultimo_episodio: { indice: 5, tamano: "2x4", color: "naranja", segundos: 7 },
@@ -429,8 +442,12 @@ const yoloDisponible = {
   videos: [],
 };
 
-assert.strictEqual(aplicacion.pestanaActiva, "agarre");
+assert.strictEqual(aplicacion.pestanaActiva, "ordenes");
 assert.strictEqual(socketsTripode().length, 0);
+
+activarAdmin();
+cambiarPestana("agarre");
+assert.strictEqual(aplicacion.pestanaActiva, "agarre");
 
 enviarSesion({ fase: "listo" }, null);
 elementosPorId["pestana-yolo"].listeners.click({ currentTarget: elementosPorId["pestana-yolo"] });
@@ -484,6 +501,8 @@ function socketsTripode() {
   return sockets.filter((s) => s.url.includes("/ws/camara/tripode"));
 }
 
+activarAdmin();
+cambiarPestana("agarre");
 enviarSesion({ fase: "listo" }, {
   disponible: true,
   error: null,
@@ -526,6 +545,8 @@ const yoloDisponible = {
   videos: [],
 };
 
+activarAdmin();
+cambiarPestana("agarre");
 enviarSesion({ fase: "listo" }, yoloDisponible);
 elementosPorId["pestana-yolo"].listeners.click({ currentTarget: elementosPorId["pestana-yolo"] });
 assert.strictEqual(socketsTripode().length, 1);
@@ -560,8 +581,9 @@ ESCENARIO_YOLO_GRABAR_PARAR_Y_SELECTORES_JS = """
       { nombre: "v1.mp4", luz: "encendida", uso: "entrenar", segundos: 65, imagenes: 120 },
     ],
   };
-  enviarSesion({ fase: "listo" }, yoloListo);
+  activarAdmin();
   cambiarPestana("yolo");
+  enviarSesion({ fase: "listo" }, yoloListo);
 
   assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
   assert.strictEqual(elementosPorId["yolo-boton-grabar"].textContent, "Grabar");
@@ -661,8 +683,9 @@ ESCENARIO_YOLO_ERRORES_HTTP_JS = """
     actual: null,
     videos: [],
   };
-  enviarSesion({ fase: "listo" }, yoloBase);
+  activarAdmin();
   cambiarPestana("yolo");
+  enviarSesion({ fase: "listo" }, yoloBase);
 
   elementosPorId["yolo-boton-grabar"].listeners.click({
     currentTarget: elementosPorId["yolo-boton-grabar"],
@@ -780,6 +803,8 @@ console.log("JS_OK");
 """
 
 ESCENARIO_YOLO_ZOOM_JS = """
+activarAdmin();
+cambiarPestana("yolo");
 const lienzo = elementosPorId["lienzo-tripode"];
 lienzo.parentElement = {
   getBoundingClientRect: () => ({ left: 100, top: 50, width: 800, height: 450 }),
@@ -830,6 +855,8 @@ function abrirPestana(nombre) {
   assert.strictEqual(elementos.vistaTripode.classList.contains("oculta"), nombre === "agarre");
 }
 
+activarAdmin();
+cambiarPestana("agarre");
 enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, videos: [] });
 abrirPestana("yolo");
 const conexiones = () => sockets.filter(socket => socket.url.includes("/ws/camara/tripode"));
@@ -876,7 +903,7 @@ function comprobarCampoCasilla() {
   cambiarPestana("ordenes");
   assert.ok(elementos.ordenesEstadoBase.textContent.includes("Puedes dar una orden"));
   enviarEstado({ fase: "listo" });
-  assert.ok(ir.disabled && elementos.ordenesEstadoBase.textContent.includes("Escribe una casilla"));
+  assert.ok(ir.disabled);
   enviarEstado({ fase: "grabando" });
   campo.value = " g11 ";
   campo.listeners.input();
@@ -914,7 +941,9 @@ function comprobarCampoCasilla() {
   parar.listeners.click();
   document.hidden = true;
   listeners["doc:visibilitychange"]();
-  assert.deepStrictEqual(peticiones.slice(1).map(p => p.ruta), Array(4).fill("/api/base/parar"));
+  assert.deepStrictEqual(peticiones.slice(1).map(p => p.ruta), [
+    "/api/base/parar", "/api/base/plegar", "/api/base/plegar", "/api/base/parar",
+  ]);
   navegacion.activo = false;
   navegacion.mensaje = "Destino alcanzado.";
   actualizar();
@@ -950,6 +979,7 @@ console.log("JS_OK");
 
 ESCENARIO_GIRAR_JS = """
 (async () => {
+  cambiarPestana("configuracion");
   enviarSesion({ fase: "listo" });
   ejecutarPlan([{ accion: "girar", grados: -90 }]);
   assert.strictEqual(peticiones.length, 0);
@@ -1027,7 +1057,9 @@ ESCENARIO_PARADA_SIN_VIAJE_VISIBLE_JS = """
   elementos.botonPararViaje.listeners.click();
   pulsarTecla("Escape");
   pulsarTecla("Space");
-  assert.deepStrictEqual(peticiones.map(p => p.ruta), Array(3).fill("/api/base/parar"));
+  assert.deepStrictEqual(peticiones.map(p => p.ruta), [
+    "/api/base/plegar", "/api/base/parar", "/api/base/plegar",
+  ]);
   for (const peticion of resolversFetch) {
     peticion.resolve({ok: true, json: async () => ({aceptada: true})});
   }
@@ -1042,6 +1074,7 @@ ESCENARIO_PARADA_SIN_VIAJE_VISIBLE_JS = """
 """
 
 ESCENARIO_PARADA_CON_TECLA_PULSADA_JS = """
+activarAdmin();
 for (const pestana of ["agarre", "ordenes"]) {
   enviarSesion({ fase: "listo", brazo: "sostenido" });
   cambiarPestana(pestana);
@@ -1141,6 +1174,56 @@ assert.strictEqual(peticiones[0].opciones.keepalive, true);
 console.log("JS_OK");
 """
 
+ESCENARIO_PANTALLA_JS = """
+(async () => {
+  let encendidas = 0;
+  let pedidas = 0;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { wakeLock: {
+    request: async () => {
+      encendidas += 1;
+      pedidas += 1;
+      return { released: false, async release() { this.released = true; encendidas -= 1; } };
+    },
+  } } });
+  const avanzar = async (activo) => {
+    aplicacion.navegacion = { activo };
+    for (let vez = 0; vez < 3; vez += 1) actualizarViaje();
+    await vaciarMicrotareas();
+    actualizarViaje();
+    await vaciarMicrotareas();
+  };
+  enviarSesion({ fase: "listo" });
+  await avanzar(false);
+  assert.strictEqual(pedidas, 0);
+  await avanzar(true);
+  assert.deepStrictEqual([encendidas, pedidas], [1, 1]);
+  await avanzar(false);
+  assert.strictEqual(encendidas, 0);
+  await avanzar(true);
+  aplicacion.pantallaEncendida.released = true;
+  await avanzar(true);
+  assert.strictEqual(pedidas, 3);
+  await avanzar(false);
+  let conceder;
+  let soltadas = 0;
+  navigator.wakeLock.request = () => new Promise((resolve) => { conceder = resolve; });
+  aplicacion.navegacion = { activo: true };
+  actualizarViaje();
+  aplicacion.navegacion = null;
+  conceder({ released: false, async release() { soltadas += 1; } });
+  await vaciarMicrotareas();
+  assert.strictEqual(soltadas, 1);
+  let rechazos = 0;
+  console.warn = () => {};
+  navigator.wakeLock.request = async () => { rechazos += 1; throw new Error("sin permiso"); };
+  await avanzar(true);
+  await avanzar(true);
+  assert.strictEqual(rechazos, 1);
+  assert.strictEqual(aplicacion.pidiendoPantalla, false);
+  console.log("JS_OK");
+})();
+"""
+
 ESCENARIO_ERROR_BASE_JS = """
 (async () => {
   enviarSesion({ fase: "listo" });
@@ -1169,15 +1252,17 @@ ESCENARIO_PARADA_PENDIENTE_JS = """
   assert.strictEqual(elementos.errorViaje.textContent, "ArUco 3");
   elementos.botonIr.listeners.click();
   pulsarTecla("Space");
-  assert.strictEqual(peticiones.at(-1).ruta, "/api/base/parar");
+  assert.strictEqual(peticiones.at(-1).ruta, "/api/base/plegar");
   resolversFetch.shift().resolve({ ok: true, json: async () => ({ aceptada: true }) });
   await vaciarMicrotareas();
-  assert.deepStrictEqual(peticiones.slice(2).map(p => p.ruta), ["/api/base/parar", "/api/base/parar"]);
+  assert.deepStrictEqual(peticiones.slice(2).map(p => p.ruta), ["/api/base/plegar", "/api/base/parar"]);
   console.log("JS_OK");
 })();
 """
 
 ESCENARIO_YOLO_TECLADO_ESPACIO_Y_WASD_JS = """
+activarAdmin();
+cambiarPestana("yolo");
 enviarSesion({ fase: "listo" }, {
   disponible: true,
   error: null,
@@ -1186,7 +1271,6 @@ enviarSesion({ fase: "listo" }, {
   actual: null,
   videos: [],
 });
-cambiarPestana("yolo");
 
 pulsarTecla("Space");
 pulsarTecla("KeyP");
@@ -1366,6 +1450,7 @@ async function probarGestos() {
   aplicarZoomTripode(3, -1, -1);
   lienzo.listeners.dblclick();
   assert.strictEqual(aplicacion.zoomTripode.escala, 3);
+  activarAdmin();
   cambiarPestana("yolo");
   assert.ok(elementos.rotuloTripode.textContent.includes("Doble clic"));
   lienzo.listeners.dblclick();
@@ -1503,6 +1588,7 @@ async function responder(ok, cuerpo) {
 const rutas = () => peticiones.splice(0).map((peticion) => peticion.ruta);
 
 enviarSesion({ fase: "listo" });
+activarAdmin();
 cambiarPestana("ordenes");
 """
 
@@ -1649,20 +1735,24 @@ ESCENARIO_BRAZO_P_NO_SE_PIERDE_JS = """
   informarYEsperar(gestoAprendido);
   clic("probar");
   pulsarTecla("KeyP");
-  assert.deepStrictEqual(rutas(), ["/api/activar", "/api/brazo/soltar", "/api/base/parar"]);
+  assert.deepStrictEqual(rutas(), ["/api/activar", "/api/brazo/soltar", "/api/base/plegar"]);
   resolversFetch.shift();
   await responder(true, { aceptada: true });
   rutas();
-  for (const campo of [elementos.campoCasilla, { id: "voz-orden-escrita", tagName: "INPUT", blur() {} }]) {
+  const campoOrden = { id: "voz-orden-escrita", tagName: "INPUT", blur() {} };
+  for (const [campo, paradas] of [
+    [elementos.campoCasilla, ["/api/base/plegar"]],
+    [campoOrden, []],
+  ]) {
     document.activeElement = campo;
     informar(gestoEnMarcha, { modo: "autonomo" });
     pulsarTecla("KeyP", { repeat: true });
     assert.deepStrictEqual(rutas(), []);
     pulsarTecla("KeyP");
-    assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+    assert.deepStrictEqual(rutas(), paradas);
     informar(null, { modo: "autonomo" });
     pulsarTecla("KeyP");
-    assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+    assert.deepStrictEqual(rutas(), paradas);
     informar(gestoAprendido);
     pulsarTecla("KeyP");
     assert.deepStrictEqual(rutas(), []);
@@ -1705,18 +1795,31 @@ console.log("JS_OK");
 
 ESCENARIO_BRAZO_CORTES_JS = """
 informar(gestoEnMarcha, { modo: "autonomo" });
-for (const tecla of ["Escape", "Space", "KeyP", "KeyW"]) {
+for (const [tecla, ruta] of [
+  ["Escape", "/api/base/parar"],
+  ["Space", "/api/base/plegar"],
+  ["KeyP", "/api/base/plegar"],
+  ["KeyW", "/api/base/parar"],
+]) {
   pulsarTecla(tecla);
-  assert.deepStrictEqual(rutas(), ["/api/base/parar"], tecla);
+  assert.deepStrictEqual(rutas(), [ruta], tecla);
   listeners["win:keyup"]({ code: tecla });
 }
-elementos.botonPararViaje.listeners.click();
-assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+elementos.botonPararViaje.listeners.click({});
+assert.deepStrictEqual(rutas(), ["/api/base/plegar"]);
 botonesBase[0].listeners.pointerdown({ isPrimary: true, button: 0, preventDefault() {} });
 assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
-document.activeElement = { id: "voz-orden-escrita", tagName: "INPUT", blur() {} };
+let sueltaElCampo = false;
+document.activeElement = {
+  id: "voz-orden-escrita", tagName: "INPUT", blur() { sueltaElCampo = true; },
+};
 pulsarTecla("Space");
+pulsarTecla("KeyP");
+assert.deepStrictEqual(rutas(), []);
+assert.ok(!sueltaElCampo);
+pulsarTecla("Escape");
 assert.deepStrictEqual(rutas(), ["/api/base/parar"]);
+assert.ok(sueltaElCampo);
 document.activeElement = null;
 document.hidden = true;
 listeners["doc:visibilitychange"]();
@@ -1788,6 +1891,63 @@ assert.strictEqual(linea({ ...paso, fase: "cogiendo" }), "Pieza 2 de 3 · 2x4 mo
 assert.strictEqual(linea({ ...paso, hechas: 3, fase: "soltando" }), "Pieza 3 de 3 · 2x4 morada en G9 · soltándola en la caja");
 assert.strictEqual(linea({ ...paso, pieza: null, casilla: null, fase: "yendo" }), "Pieza 2 de 3 · buscándola");
 assert.strictEqual(linea(null), "");
+console.log("JS_OK");
+"""
+
+ESCENARIO_ORDENES_ARUCO_DEFORMADO_JS = """
+const baseYolo = {
+  disponible: true,
+  error: null,
+  malla_vigente: true,
+  malla: { estado: "vigente", referencias: 4, mensaje: null },
+  aruco_robot_deformado: false,
+  aruco_robot_movido: false,
+  grabando: false,
+  actual: null,
+  videos: [],
+};
+enviarSesion({ fase: "listo" }, baseYolo);
+cambiarPestana("ordenes");
+assert.strictEqual(elementosPorId["vista-tripode"].classList.contains("oculta"), false);
+assert.strictEqual(elementosPorId["yolo-aviso"].textContent, "Malla OK");
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("aviso-yolo-ok"), true);
+
+enviarEstado({ fase: "listo" }, { ...baseYolo, aruco_robot_deformado: true });
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("aviso-yolo-alerta"), true);
+assert.strictEqual(
+  elementosPorId["yolo-aviso"].textContent,
+  "El ArUco del robot está torcido y el rumbo puede fallar."
+);
+assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, false);
+
+enviarEstado({ fase: "listo" }, { ...baseYolo, aruco_robot_deformado: false });
+assert.strictEqual(elementosPorId["yolo-aviso"].textContent, "Malla OK");
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("aviso-yolo-ok"), true);
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("aviso-yolo-alerta"), false);
+
+enviarEstado({ fase: "listo" }, { ...baseYolo, aruco_robot_movido: true });
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("visible"), true);
+assert.strictEqual(elementosPorId["yolo-aviso"].classList.contains("aviso-yolo-alerta"), true);
+assert.strictEqual(
+  elementosPorId["yolo-aviso"].textContent,
+  "El ArUco del robot se ha movido: hay que volver a medirlo."
+);
+
+enviarEstado({ fase: "listo" }, { ...baseYolo, aruco_robot_movido: false });
+assert.strictEqual(elementosPorId["yolo-aviso"].textContent, "Malla OK");
+
+enviarEstado({ fase: "listo" }, {
+  ...baseYolo,
+  malla_vigente: false,
+  malla: { estado: "faltan_arucos", referencias: 1, mensaje: null },
+  aruco_robot_deformado: true,
+  aruco_robot_movido: true,
+});
+assert.strictEqual(
+  elementosPorId["yolo-aviso"].textContent,
+  "Faltan ArUcos del suelo (se ven 1 de 4)"
+);
 console.log("JS_OK");
 """
 
@@ -1982,6 +2142,9 @@ class GrabacionPanelFichasTest(unittest.TestCase):
     def test_pagehide_envia_parada_persistente(self):
         self._assert_js_ok(ESCENARIO_PAGEHIDE_JS)
 
+    def test_la_pantalla_no_se_apaga_durante_un_viaje(self):
+        self._assert_js_ok(ESCENARIO_PANTALLA_JS)
+
     def test_rechazo_sin_detalle_informa_de_la_base(self):
         self._assert_js_ok(ESCENARIO_ERROR_BASE_JS)
 
@@ -2020,14 +2183,15 @@ class GrabacionPanelFichasTest(unittest.TestCase):
         assert.strictEqual(peticiones.length, peticionesAntes);
 
         aplicacion.navegacion = { activo: true, destino: "G11", mensaje: "En marcha." };
+        const paradasAntes = peticiones.length;
         let prevenidoConViaje = false;
         listeners["win:keydown"]({
           code: "Space", key: " ", repeat: false,
           ctrlKey: false, altKey: false, metaKey: false, shiftKey: false,
           preventDefault() { prevenidoConViaje = true; },
         });
-        assert.strictEqual(prevenidoConViaje, true);
-        assert.strictEqual(peticiones[peticiones.length - 1].ruta, "/api/base/parar");
+        assert.strictEqual(prevenidoConViaje, false);
+        assert.strictEqual(peticiones.length, paradasAntes);
 
         pulsarTecla("Escape");
         assert.strictEqual(peticiones[peticiones.length - 1].ruta, "/api/base/parar");
@@ -2065,10 +2229,12 @@ class GrabacionPanelFichasTest(unittest.TestCase):
         enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, grabando: false, videos: [] });
         cambiarPestana("ordenes");
         let limpiadas = 0;
+        let anuladas = 0;
         let detenidasVoz = 0;
         let detenidasCamara = 0;
         aplicacion.panelVoz = {
           limpiarPropuesta() { limpiadas += 1; },
+          anularOrden() { anuladas += 1; },
           detener() { detenidasVoz += 1; },
           recargarEstado() {},
         };
@@ -2086,6 +2252,15 @@ class GrabacionPanelFichasTest(unittest.TestCase):
 
         pararViaje();
         assert.strictEqual(limpiadas, 2);
+        document.activeElement = null;
+        aplicacion.salidaPendiente = null;
+        activarTeclaBase("KeyW");
+        assert.strictEqual(anuladas, 1);
+        alternarPausa();
+        aplicacion.estado.fase = "pausado";
+        activarTeclaBase("KeyW");
+        alternarPausa();
+        assert.strictEqual(anuladas, 4);
 
         wsControl.onclose({ code: 1006 });
         assert.strictEqual(detenidasVoz, 1);
@@ -2215,6 +2390,140 @@ class GrabacionPanelFichasTest(unittest.TestCase):
 
     def test_progreso_de_recoger(self):
         self._assert_js_ok(UTILES_BRAZO_JS + ESCENARIO_RECOGIDA_JS)
+
+    def test_ordenes_avisa_aruco_robot_deformado_y_desaparece(self):
+        self._assert_js_ok(ESCENARIO_ORDENES_ARUCO_DEFORMADO_JS)
+
+    def test_dos_caras_usuario_y_admin_sin_recargar(self):
+        escenario = """
+        assert.strictEqual(aplicacion.pestanaActiva, "ordenes");
+        assert.strictEqual(elementosPorId["pestana-agarre"].hidden, true);
+        assert.strictEqual(elementosPorId["pestana-yolo"].hidden, true);
+        assert.strictEqual(elementosPorId["vista-ordenes"].classList.contains("oculta"), false);
+        assert.strictEqual(elementosPorId["vista-agarre"].classList.contains("oculta"), true);
+
+        const brazoConAgarre = {
+          agarre: { modelo: "pi05", motivo: null },
+          aprendido: true,
+          ensenando: false,
+          moviendo: false,
+          segundos: 0,
+          mensaje: "El brazo mantiene la postura.",
+        };
+        enviarSesion({ fase: "listo", brazo: "sostenido" }, null, { activo: false, pin_creado: false });
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "estado",
+            estado: { ...estadoBase, fase: "listo", brazo: "sostenido" },
+            version_base: 7,
+            brazo: brazoConAgarre,
+            navegacion: { activo: false },
+            admin: { activo: false, pin_creado: false },
+          }),
+        });
+        assert.strictEqual(elementosPorId["bloque-agarre"].hidden, true);
+        assert.strictEqual(elementosPorId["bloque-soltar"].hidden, true);
+        assert.strictEqual(elementosPorId["mensaje-brazo"].textContent, brazoConAgarre.mensaje);
+
+        cambiarPestana("agarre");
+        cambiarPestana("yolo");
+        assert.strictEqual(aplicacion.pestanaActiva, "ordenes");
+
+        pulsarTecla("KeyP");
+        assert.strictEqual(peticiones.length, 1);
+        assert.strictEqual(peticiones[0].ruta, "/api/activar");
+        peticiones.length = 0;
+
+        cambiarPestana("configuracion");
+        assert.strictEqual(aplicacion.pestanaActiva, "configuracion");
+        peticiones.length = 0;
+
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "estado",
+            estado: { ...estadoBase, fase: "listo" },
+            version_base: 7,
+            brazo: brazoConAgarre,
+            navegacion: { activo: false },
+            admin: { activo: true, pin_creado: true },
+          }),
+        });
+        assert.strictEqual(elementosPorId["pestana-agarre"].hidden, false);
+        assert.strictEqual(elementosPorId["pestana-yolo"].hidden, false);
+        assert.strictEqual(elementosPorId["bloque-agarre"].hidden, false);
+        assert.strictEqual(elementosPorId["bloque-soltar"].hidden, false);
+        assert.strictEqual(peticiones.length, 0);
+
+        aplicarModoAdmin({ activo: false, pin_creado: true });
+        assert.strictEqual(aplicacion.pestanaActiva, "configuracion");
+        assert.strictEqual(elementosPorId["pestana-agarre"].hidden, true);
+        assert.strictEqual(elementosPorId["pestana-yolo"].hidden, true);
+        assert.strictEqual(elementosPorId["bloque-agarre"].hidden, true);
+        assert.strictEqual(elementosPorId["bloque-soltar"].hidden, true);
+        assert.strictEqual(peticiones.length, 0);
+
+        aplicarModoAdmin({ activo: true, pin_creado: true });
+        cambiarPestana("agarre");
+        assert.strictEqual(aplicacion.pestanaActiva, "agarre");
+        peticiones.length = 0;
+
+        aplicarModoAdmin({ activo: false, pin_creado: true });
+        assert.strictEqual(aplicacion.pestanaActiva, "ordenes");
+        assert.strictEqual(peticiones.length, 0);
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_pasar_a_configuracion_para_viaje_y_escape_en_configuracion_para_con_foco(
+        self,
+    ):
+        escenario = """
+        enviarSesion({ fase: "listo" });
+        aplicacion.navegacion = { activo: true, destino: "G11" };
+        cambiarPestana("configuracion");
+        assert.strictEqual(aplicacion.pestanaActiva, "configuracion");
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/base/parar"]);
+        peticiones.length = 0;
+
+        for (const idCampo of ["admin-pin", "ia-nombre"]) {
+          let desenfocado = 0;
+          const campo = {
+            id: idCampo,
+            tagName: "INPUT",
+            blur() { desenfocado += 1; document.activeElement = null; },
+          };
+
+          document.activeElement = campo;
+          aplicacion.navegacion = { activo: true, destino: "G11" };
+          aplicacion.brazo = null;
+          pulsarTecla("Escape", { repeat: true });
+          assert.strictEqual(peticiones.length, 0);
+
+          document.activeElement = campo;
+          desenfocado = 0;
+          pulsarTecla("Escape");
+          assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/base/parar"], idCampo + " viaje");
+          assert.strictEqual(desenfocado, 1);
+          peticiones.length = 0;
+
+          document.activeElement = campo;
+          aplicacion.navegacion = { activo: false };
+          aplicacion.brazo = { moviendo: true };
+          pulsarTecla("Escape");
+          assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/base/parar"], idCampo + " gesto");
+          assert.strictEqual(desenfocado, 2);
+          peticiones.length = 0;
+
+          document.activeElement = campo;
+          aplicacion.brazo = { moviendo: false };
+          pulsarTecla("Escape");
+          assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/pausar"], idCampo + " quieto");
+          assert.strictEqual(desenfocado, 3);
+          peticiones.length = 0;
+        }
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
 
 
 # --- Entrada ---

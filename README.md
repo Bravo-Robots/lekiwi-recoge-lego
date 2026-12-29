@@ -1,33 +1,86 @@
 # LeKiwi recoge LEGO
 
-Un LeKiwi (base con ruedas + brazo SO-101) recorre el suelo y recoge las piezas de LEGO que han quedado tiradas.
+Un LeKiwi (base con ruedas y brazo SO-101) que recoge piezas de LEGO del suelo y las deja en una caja. Se le pide escribiendo o hablando: «recoge y deposita una por una las piezas moradas».
 
-## Hardware
+Una cámara en un trípode ve dónde están el robot y las piezas. Con eso el programa conduce la base, y un modelo entrenado por imitación (pi0.5) coge cada pieza.
 
-| Pieza | Dónde va | Cómo llega al PC |
-|---|---|---|
-| Raspberry Pi 5 | En el LeKiwi | Wifi |
-| Brazo follower y ruedas (un solo bus de motores) | USB de la Pi | Wifi, a través de la Pi |
-| Cámara frontal | USB de la Pi | Wifi, a través de la Pi |
-| Cámara de la muñeca | USB de la Pi | Wifi, a través de la Pi |
-| Cámara del trípode (vista de toda la zona) | USB del PC | Directa |
-| Brazo leader (para grabar demostraciones) | USB del PC | Directo |
+## Qué necesitas
 
-Del robot no sale ningún cable: va con batería y por wifi. Lo que tiene cable se queda quieto en la mesa.
+- **Un LeKiwi** con Raspberry Pi 5, brazo SO-101, cámara frontal y cámara en la muñeca.
+- **Un ordenador con Ubuntu 24.04 y gráfica NVIDIA** con más de 10 GB de memoria y 35 GB de disco libres. Está pensado para un GX10.
+- **Una cámara USB 1080p en un trípode**, conectada a ese ordenador, que vea toda la zona.
+- **Los marcadores** de [`arucos/arucos_lekiwi_A4.pdf`](arucos/arucos_lekiwi_A4.pdf), impresos al 100 %, y una caja cualquiera.
+- **Una IA** para entender las órdenes, tuya o gratuita en local (paso 5).
 
-## Idea
+## Instalación
 
-- **Moverse:** visión clásica con la cámara del trípode (dónde está el robot y dónde están las piezas).
-- **Agarrar:** un modelo aprendido por imitación con las cámaras frontal y de la muñeca, siempre desde la misma postura de llegada.
-- **Comparar:** varias políticas (pi0.5, VLA-JEPA y quizá una tercera) con los mismos datos, y la navegación aprendida frente a la clásica.
+### 1. El robot
 
-Plan completo en la [hoja de ruta](docs/hoja_de_ruta.md). Avances en la [bitácora](docs/bitacora.md).
+**Si tu LeKiwi ya funciona con LeRobot, pasa al paso 2.** Tiene que tener:
 
-## Órdenes por voz
+- Raspberry Pi OS de 64 bits, el usuario `lekiwi` y SSH activado, en la misma red que el ordenador.
+- LeRobot 0.7.0 en el entorno `lerobot` de Miniforge: `pip install "lerobot[feetech]==0.7.0" pyzmq`
+- El brazo y las ruedas calibrados con el nombre `lekiwi_lego`.
 
-Hace falta en el entorno de la app:
+El programa que prepara la microSD de un robot nuevo está en pruebas y aún no está aquí.
 
-- El paquete `vosk`: `python -m pip install vosk==0.3.45`
-- El modelo `vosk-model-small-es-0.42`, de la [web de Vosk](https://alphacephei.com/vosk/models), descomprimido en `~/.local/share/lekiwi/voz/`
+### 2. El suelo
 
-Sin ellos la app funciona igual y las órdenes se pueden escribir. La IA que ayuda a interpretarlas es opcional y se añade en la pestaña Configuración.
+- Marcadores **0, 1, 2 y 3** en las esquinas de un cuadrado de unos 123 cm de lado, medido de centro a centro. El 0 y el 1 al fondo; el 2 y el 3 del lado del trípode; los cuatro con el texto hacia el trípode.
+- Marcador **4** en el suelo, justo delante de la caja.
+- Marcador **10** encima del robot, lo más plano posible y con el texto hacia atrás: el borde de arriba de la hoja mira al frente del robot.
+
+### 3. El ordenador
+
+Entra con tu usuario en la pantalla del ordenador, no por SSH. Conecta la cámara del trípode, enciende el robot, abre una terminal y pega:
+
+```bash
+wget -nv -O- https://raw.githubusercontent.com/FateEnjoyer/lekiwi-recoge-lego/main/instalar/app.sh | bash
+```
+
+No pide permisos de administrador. Si hay varias cámaras o varias Raspberry en la red, pregunta cuál es la tuya. Pide la contraseña del robot una sola vez. Después descarga lo demás solo, incluido el modelo de agarre (9,4 GB).
+
+Si algo se corta, pega la misma línea: sigue por donde iba.
+
+### 4. Abrir la app
+
+Busca **LeKiwi** en tus aplicaciones. Deja espacio libre alrededor del robot y sigue lo que dice la terminal. Si te habla del brazo leader y no tienes, pulsa ENTER.
+
+**Escape para el robot** en cualquier momento. Al cerrar, el brazo se queda sin fuerza: sujétalo.
+
+### 5. La IA
+
+En la pestaña **Configuración**, añade un nombre, la dirección, la clave y el modelo de cualquier IA compatible con la API de OpenAI. Pulsa **Probar** y después **Guardar**. Puede ser una local y gratuita, como [Ollama](https://ollama.com) (`http://127.0.0.1:11434/v1`).
+
+Sin IA, la app solo entiende ir a una casilla, ir al depósito, girar y parar. **Para recoger piezas hace falta.**
+
+## Órdenes
+
+En la pestaña **Órdenes**, por texto o por voz y con tus palabras:
+
+- «Recoge todas las piezas y déjalas en la caja»
+- «Coge la 7» (cada pieza lleva su número en pantalla)
+- «Ve a G11», «gira 90 grados a la derecha», «vuelve al inicio»
+- «Para»
+
+Se ejecutan sin pedir confirmación.
+
+## Límites
+
+- El modelo solo se ha entrenado con un robot, un suelo y nueve tipos de pieza: 2x2 azul, amarilla y morada; 2x4 verde, morada y blanca; 2x6 azul, amarilla y naranja. En otro LeKiwi puede agarrar peor.
+- Las piezas blancas son las que más se le resisten.
+
+## Modo administrador
+
+En **Configuración** se activa con un PIN que eliges la primera vez. Saca las opciones de desarrollo: grabar demostraciones y vídeos, enseñar el gesto de soltar y cambiar de modelo.
+
+## Más
+
+- [Hoja de ruta](docs/hoja_de_ruta.md) y [bitácora](docs/bitacora.md)
+- [Modelo de agarre](https://huggingface.co/Panchesco4/lekiwi-agarre-pi05) y [demostraciones](https://huggingface.co/datasets/Panchesco4/lekiwi-agarre-lego)
+
+## Licencias
+
+- **Código:** puedes instalarlo y usarlo para probarlo. Para cualquier otro uso, pregunta antes.
+- **Detector de piezas** (`datos/piezas.torchscript`): entrenado con YOLO11 de Ultralytics, [AGPL-3.0](https://ultralytics.com/license).
+- **Modelo de agarre:** derivado de PaliGemma, con las [condiciones de Gemma](https://gemma.ai/resources/terms).

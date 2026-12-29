@@ -26,7 +26,9 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+import registro_intentos
 from malla_vista import casillas_proyectadas, pixel_de_postura
+from modo_admin import RUTA_ARCHIVO_ADMIN, ErrorModoAdmin, ModoAdmin
 from navegacion import Navegacion, ViajeRechazado
 from plan_ordenes import validar_plan
 from situacion_ia import describir_situacion
@@ -81,11 +83,14 @@ LIMITE_VELOCIDAD_BASE = 1.0
 BRAZO_AUTONOMO = "autonomo"
 SALIDA_ANULADA = "Orden anulada por una parada. Repítela si aún la quieres."
 MODELOS_AGARRE = ("pi05", "vla_jepa")
+MODELO_AGARRE_USUARIO = MODELOS_AGARRE[0]
 BRAZO_SIN_PARAR = "No se pudo parar el brazo. Todo queda en pausa."
 MAX_LONGITUD_LUGAR = 64
 
 CODIGO_WS_NO_AUTORIZADO = 4003
 CODIGO_WS_SIN_LATIDO = 4008
+PANEL_CERRADO = "Se ha cerrado la conexión con la página de la app."
+PANEL_DORMIDO = "La página de la app ha dejado de responder. ¿Se bloqueó la pantalla?"
 CODIGO_WS_OTRA_PESTANA = 4009
 
 HTTP_OK = 200
@@ -94,6 +99,21 @@ HTTP_PROHIBIDO = 403
 HTTP_NO_ENCONTRADO = 404
 HTTP_CONFLICTO = 409
 HTTP_NO_DISPONIBLE = 503
+
+MENSAJE_SOLO_ADMIN = "Hace falta activar el modo admin en Configuración."
+MOTIVOS_BLOQUEO_SALIDA_DEMO = {
+    "grabando": "No se puede salir del modo admin mientras se graba una demo.",
+    "revision": (
+        "No se puede salir del modo admin con una demo pendiente de guardar o descartar."
+    ),
+    "guardando": "No se puede salir del modo admin mientras se guarda una demo.",
+}
+MOTIVO_BLOQUEO_SALIDA_YOLO = (
+    "No se puede salir del modo admin mientras se graba un vídeo YOLO."
+)
+MOTIVO_BLOQUEO_SALIDA_GESTO = (
+    "No se puede salir del modo admin mientras enseñas el gesto de soltar."
+)
 
 
 # --- Tipos ---
@@ -120,6 +140,7 @@ class ConfiguracionServidor:
     crear_brazo: Callable[[Any], Any] | None = None
     tiempo_sin_latido: float = TIEMPO_SIN_LATIDO_SEGUNDOS
     tiempo_sin_latido_viaje: float = TIEMPO_SIN_LATIDO_VIAJE_SEGUNDOS
+    ruta_admin: Path | None = None
 
 
 @dataclass
@@ -131,6 +152,7 @@ class ContextoServidor:
     bloqueo_cliente: asyncio.Lock = field(default_factory=asyncio.Lock)
     tarea_pausa_guardado: asyncio.Task[None] | None = None
     error_inicio: Exception | None = None
+    admin: ModoAdmin = field(init=False)
     brazo: Any = field(init=False)
     navegacion: Navegacion = field(init=False)
     velocimetro: Velocimetro = field(default_factory=Velocimetro)
@@ -139,9 +161,12 @@ class ContextoServidor:
     cambio_plazo: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self):
+        ruta_admin = self.configuracion.ruta_admin or RUTA_ARCHIVO_ADMIN
+        self.admin = ModoAdmin(ruta_admin)
         crear_brazo = self.configuracion.crear_brazo
         self.brazo = crear_brazo(self.motor) if crear_brazo else None
         self.navegacion = Navegacion(self.motor, self.tripode, brazo=self.brazo)
+        self.navegacion.anotar_intento = registro_intentos.anotar
 
     def panel_brazo(self):
         # Es informativo: un fallo del brazo no puede cerrar la sesión de control.
@@ -196,7 +221,26 @@ class ContextoServidor:
             self.navegacion.cancelar(mensaje)
         finally:
             if self.brazo:
-                self.brazo.cancelar()
+                self.brazo.parar()
+
+    def parar_y_plegar(self):
+        """El Parar del operador: el brazo vuelve a reposo. Otro mientras vuelve lo deja ahí."""
+        plegando = False
+        with suppress(Exception):
+            # Tras un agarre fallido se pliega él solo: el primer Parar corta la orden, no eso.
+            solo = self.navegacion.estado()["activo"] and self.brazo.volviendo()
+            plegando = solo or self.brazo.plegar()
+        if not plegando:
+            self.parar_viaje()
+            return
+        self.version_base += 1
+        # El brazo puede haber arrancado ahora: desde ya rige el plazo corto del latido.
+        self.cambio_plazo.set()
+        try:
+            self.navegacion.cancelar()
+        except Exception:
+            self.brazo.parar()
+            raise
 
     def pausar(self):
         en_marcha = self.brazo_moviendo() or self.navegacion.estado()["activo"]
@@ -494,8 +538,13 @@ async def _ruta_salida(
         return JSONResponse({"error": str(fallo)}, status_code=HTTP_PETICION_INVALIDA)
     # Cada parada o tecla manual cambia la versión: lo que se envió antes ya no arranca.
     if datos.get("version_base") != contexto.version_base:
-        return JSONResponse({"error": SALIDA_ANULADA}, status_code=HTTP_CONFLICTO)
-    return await _ejecutar_accion_motor(peticion, contexto, accion)
+        respuesta = JSONResponse({"error": SALIDA_ANULADA}, status_code=HTTP_CONFLICTO)
+    else:
+        respuesta = await _ejecutar_accion_motor(peticion, contexto, accion)
+    if respuesta.status_code == HTTP_CONFLICTO:
+        orden = {"ruta": peticion.scope.get("path"), **datos}
+        _anotar_rechazo(contexto, orden, respuesta)
+    return respuesta
 
 
 async def _ruta_velocidad(
@@ -649,6 +698,7 @@ async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -
                 "yolo": contexto.tripode.estado() if contexto.tripode else None,
                 "navegacion": _estado_navegacion(contexto),
                 "brazo": contexto.panel_brazo(),
+                "admin": contexto.admin.estado(),
             }
         )
 
@@ -721,13 +771,13 @@ async def _adquirir_cliente_control(contexto: ContextoServidor) -> str | None:
         return cliente_id
 
 
-async def _liberar_cliente_control(contexto: ContextoServidor, cliente_id: str) -> None:
+async def _liberar_cliente_control(
+    contexto: ContextoServidor, cliente_id: str, motivo: str = PANEL_CERRADO
+) -> None:
     liberado = False
     async with contexto.bloqueo_cliente:
         if contexto.cliente_activo == cliente_id:
-            _parar_viaje_seguro(
-                contexto, "Viaje cancelado al perder el control de la sesión."
-            )
+            _parar_viaje_seguro(contexto, f"Viaje cancelado. {motivo}")
             contexto.cliente_activo = None
             liberado = True
     if not liberado:
@@ -758,7 +808,7 @@ async def _mantener_sesion(conexion, sesion, contexto):
         for tarea in terminadas:
             tarea.result()
     except TimeoutError:
-        await _liberar_cliente_control(contexto, sesion.cliente_id)
+        await _liberar_cliente_control(contexto, sesion.cliente_id, PANEL_DORMIDO)
         await asyncio.gather(*tareas, return_exceptions=True)
         await conexion.close(
             code=CODIGO_WS_SIN_LATIDO, reason="Sesión expirada sin latido"
@@ -785,6 +835,7 @@ async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) ->
                 "cliente_id": cliente_id,
                 "estado": contexto.motor.estado(),
                 "version_base": contexto.version_base,
+                "admin": contexto.admin.estado(),
             }
         )
         await _mantener_sesion(conexion, sesion, contexto)
@@ -895,6 +946,9 @@ def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], A
             except Exception as error:
                 contexto.error_inicio = error
                 raise
+        _notificar_leader(contexto.motor, contexto.admin.activo)
+        if not contexto.admin.activo:
+            _restaurar_modelo_al_arrancar(contexto)
         if contexto.configuracion.abrir_navegador:
             _abrir_navegador_diferido(contexto.configuracion.puerto)
         try:
@@ -910,6 +964,116 @@ def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], A
     return _ciclo_vida
 
 
+def _notificar_leader(motor: Any, activo: bool) -> None:
+    usar_leader = getattr(motor, "usar_leader", None)
+    if callable(usar_leader):
+        usar_leader(activo)
+
+
+def _restaurar_modelo_usuario(contexto: ContextoServidor) -> str | None:
+    panel = contexto.panel_brazo()
+    agarre = panel.get("agarre") if isinstance(panel, dict) else None
+    if not isinstance(agarre, dict) or agarre.get("modelo") == MODELO_AGARRE_USUARIO:
+        return None
+    try:
+        _ordenar_brazo(contexto, MODELO_AGARRE_USUARIO)
+    except Exception as error:
+        if isinstance(error, (ViajeRechazado, OSError)) or _es_orden_no_permitida(
+            error
+        ):
+            return str(error)
+        raise
+    return None
+
+
+def _restaurar_modelo_al_arrancar(contexto: ContextoServidor) -> None:
+    try:
+        motivo = _restaurar_modelo_usuario(contexto)
+    except Exception as error:  # noqa: BLE001
+        motivo = str(error)
+    if motivo:
+        print(
+            f"Aviso: no se pudo activar {MODELO_AGARRE_USUARIO} al arrancar: {motivo}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _motivo_bloqueo_salida_admin(contexto: ContextoServidor) -> str | None:
+    fase = contexto.motor.estado().get("fase")
+    if fase in MOTIVOS_BLOQUEO_SALIDA_DEMO:
+        return MOTIVOS_BLOQUEO_SALIDA_DEMO[fase]
+    if contexto.tripode and contexto.tripode.estado().get("grabando"):
+        return MOTIVO_BLOQUEO_SALIDA_YOLO
+    if (contexto.panel_brazo() or {}).get("ensenando"):
+        return MOTIVO_BLOQUEO_SALIDA_GESTO
+    return None
+
+
+async def _ruta_admin_entrar(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    error = _validar_peticion_orden(peticion, contexto)
+    if error is not None:
+        return error
+    datos = await _leer_json_cuerpo(peticion)
+    if datos is None:
+        return JSONResponse(
+            {"error": "Cuerpo JSON inválido"}, status_code=HTTP_PETICION_INVALIDA
+        )
+    if (
+        not contexto.admin.pin_creado
+        and "confirmacion" in datos
+        and datos.get("confirmacion") != datos.get("pin")
+    ):
+        return JSONResponse(
+            {"error": "Los dos PIN no coinciden."},
+            status_code=HTTP_PETICION_INVALIDA,
+        )
+    try:
+        contexto.admin.entrar(datos.get("pin"), datos.get("recordar", False))
+    except ErrorModoAdmin as fallo:
+        return JSONResponse({"error": str(fallo)}, status_code=fallo.codigo_http)
+    _notificar_leader(contexto.motor, True)
+    return JSONResponse({"admin": contexto.admin.estado()}, status_code=HTTP_OK)
+
+
+async def _ruta_admin_salir(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    error = _validar_peticion_orden(peticion, contexto)
+    if error is not None:
+        return error
+    motivo = _motivo_bloqueo_salida_admin(contexto)
+    if motivo is not None:
+        return JSONResponse({"error": motivo}, status_code=HTTP_CONFLICTO)
+    motivo_modelo = _restaurar_modelo_usuario(contexto)
+    if motivo_modelo is not None:
+        return JSONResponse({"error": motivo_modelo}, status_code=HTTP_CONFLICTO)
+    aviso = contexto.admin.salir()
+    _notificar_leader(contexto.motor, False)
+    respuesta: dict[str, Any] = {"admin": contexto.admin.estado()}
+    if aviso:
+        respuesta["aviso"] = aviso
+    return JSONResponse(respuesta, status_code=HTTP_OK)
+
+
+def _solo_admin(
+    manejador: Callable[[Request], Any], contexto: ContextoServidor
+) -> Callable[[Request], Any]:
+    async def _envuelto(peticion: Request) -> JSONResponse:
+        error = _validar_peticion_orden(peticion, contexto)
+        if error is not None:
+            return error
+        if not contexto.admin.activo:
+            return JSONResponse(
+                {"error": MENSAJE_SOLO_ADMIN}, status_code=HTTP_PROHIBIDO
+            )
+        return await manejador(peticion)
+
+    return _envuelto
+
+
 def _ruta_accion(
     ruta: str, contexto: ContextoServidor, accion: Callable[[], None]
 ) -> Route:
@@ -918,6 +1082,13 @@ def _ruta_accion(
         partial(_ejecutar_accion_motor, contexto=contexto, accion=accion),
         methods=["POST"],
     )
+
+
+def _ruta_accion_admin(
+    ruta: str, contexto: ContextoServidor, accion: Callable[[], None]
+) -> Route:
+    manejador = partial(_ejecutar_accion_motor, contexto=contexto, accion=accion)
+    return Route(ruta, _solo_admin(manejador, contexto), methods=["POST"])
 
 
 async def _servir_script_panel(
@@ -955,6 +1126,20 @@ def _anotar_orden(orden: dict[str, Any]) -> None:
             archivo.write(f"{linea}\n")
 
 
+def _anotar_rechazo(
+    contexto: ContextoServidor, orden: dict[str, Any], respuesta: JSONResponse
+) -> None:
+    with suppress(Exception):
+        estado = contexto.motor.estado()
+        _anotar_orden(
+            {
+                "rechazada": orden,
+                "motivo": json.loads(respuesta.body)["error"],
+                "motor": {clave: estado.get(clave) for clave in ("fase", "brazo")},
+            }
+        )
+
+
 def _crear_interprete_ia(
     contexto: ContextoServidor,
 ) -> Callable[[str], dict[str, Any]] | None:
@@ -972,13 +1157,21 @@ def _crear_interprete_ia(
         if conexion is None:
             raise ErrorInterprete("No hay ninguna IA activa en Configuración.")
         situacion = describir_situacion(contexto.tripode, contexto.navegacion)
-        respuesta = interpretar_con_ia(conexion, texto, situacion)
+        inicio = time.monotonic()
+        try:
+            respuesta = interpretar_con_ia(conexion, texto, situacion)
+        except ErrorInterprete as error:
+            segundos = round(time.monotonic() - inicio, 1)
+            _anotar_orden({"texto": texto, "error": str(error), "segundos": segundos})
+            raise
+        segundos = round(time.monotonic() - inicio, 1)
         tripode = contexto.tripode
         _anotar_orden(
             {
                 "texto": texto,
                 "situacion": situacion,
                 "respuesta": respuesta,
+                "segundos": segundos,
                 "ruedas": tripode.resumen_ruedas() if tripode else None,
             }
         )
@@ -1019,6 +1212,16 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
     return [
         Route("/", partial(_servir_panel, contexto=contexto), methods=["GET"]),
         *_construir_rutas_opcionales(contexto),
+        Route(
+            "/api/admin/entrar",
+            partial(_ruta_admin_entrar, contexto=contexto),
+            methods=["POST"],
+        ),
+        Route(
+            "/api/admin/salir",
+            partial(_ruta_admin_salir, contexto=contexto),
+            methods=["POST"],
+        ),
         _ruta_accion("/api/activar", contexto, motor.activar_seguimiento),
         _ruta_accion("/api/pausar", contexto, contexto.pausar),
         _ruta_accion("/api/reconectar", contexto, motor.reconectar),
@@ -1036,12 +1239,20 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             for ruta, preparar in (
                 ("/api/base/ir", _accion_ir),
                 ("/api/base/plan", _accion_plan),
-                ("/api/brazo/soltar", _accion_soltar),
             )
         ),
+        Route(
+            "/api/brazo/soltar",
+            _solo_admin(
+                partial(_ruta_salida, contexto=contexto, preparar=_accion_soltar),
+                contexto,
+            ),
+            methods=["POST"],
+        ),
         _ruta_accion("/api/base/parar", contexto, contexto.parar_viaje),
+        _ruta_accion("/api/base/plegar", contexto, contexto.parar_y_plegar),
         *(
-            _ruta_accion(
+            _ruta_accion_admin(
                 f"/api/brazo/modelo/{nombre}",
                 contexto,
                 partial(_ordenar_brazo, contexto, nombre),
@@ -1049,7 +1260,7 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             for nombre in MODELOS_AGARRE
         ),
         *(
-            _ruta_accion(
+            _ruta_accion_admin(
                 f"/api/brazo/{orden}",
                 contexto,
                 partial(_ordenar_brazo, contexto, orden),
@@ -1057,21 +1268,23 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             for orden in ("ensenar", "guardar", "descartar")
         ),
         Route(
-            "/api/empezar", partial(_ruta_empezar, contexto=contexto), methods=["POST"]
+            "/api/empezar",
+            _solo_admin(partial(_ruta_empezar, contexto=contexto), contexto),
+            methods=["POST"],
         ),
         Route(
             "/api/yolo/grabar",
-            partial(_ruta_yolo, contexto=contexto, grabar=True),
+            _solo_admin(partial(_ruta_yolo, contexto=contexto, grabar=True), contexto),
             methods=["POST"],
         ),
         Route(
             "/api/yolo/parar",
-            partial(_ruta_yolo, contexto=contexto, grabar=False),
+            _solo_admin(partial(_ruta_yolo, contexto=contexto, grabar=False), contexto),
             methods=["POST"],
         ),
-        _ruta_accion("/api/terminar", contexto, motor.terminar_episodio),
-        _ruta_accion("/api/guardar", contexto, motor.guardar_episodio),
-        _ruta_accion("/api/descartar", contexto, motor.descartar_episodio),
+        _ruta_accion_admin("/api/terminar", contexto, motor.terminar_episodio),
+        _ruta_accion_admin("/api/guardar", contexto, motor.guardar_episodio),
+        _ruta_accion_admin("/api/descartar", contexto, motor.descartar_episodio),
         WebSocketRoute("/ws/control", partial(_websocket_control, contexto=contexto)),
         WebSocketRoute(
             "/ws/camara/{camara}", partial(_websocket_camara, contexto=contexto)

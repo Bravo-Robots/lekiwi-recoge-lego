@@ -10,6 +10,7 @@ import malla_vista
 from malla import Postura
 from piezas_malla import ordenar_por_distancia
 from plan_ordenes import LADOS_PANTALLA
+from seleccion_piezas import con_tapadas
 from viaje import EDAD_MAXIMA_S, VUELTA_GRADOS
 
 # --- Constantes ---
@@ -91,6 +92,13 @@ def _datos_malla(lectura, inicio):
     }
 
 
+def _piezas_conocidas(tripode, memoria):
+    piezas = tripode.piezas()
+    if piezas is None:
+        return None
+    return con_tapadas(piezas, memoria.get("tapadas", ()))
+
+
 # --- API pública ---
 
 
@@ -102,11 +110,12 @@ def describir_situacion(tripode, navegacion):
         "ultimo_plan": memoria["ultimo_plan"],
         "ultimo_mensaje": estado["mensaje"],
         "puede_agarrar": bool(estado.get("puede_agarrar", False)),
+        "lleva_pieza": bool(memoria.get("lleva_pieza", False)),
     }
     # Un fallo de la cámara no debe impedir las órdenes que no la necesitan.
     with suppress(Exception):
         if lectura := _lectura_vigente(tripode):
             situacion |= _datos_malla(lectura, memoria["inicio"])
-            piezas = tripode.piezas()
+            piezas = _piezas_conocidas(tripode, memoria)
             situacion["piezas"] = _describir_piezas(piezas, lectura.robot)
     return situacion

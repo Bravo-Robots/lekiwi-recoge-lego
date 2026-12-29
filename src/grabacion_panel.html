@@ -666,7 +666,7 @@
       text-transform: uppercase;
     }
 
-    .estado-ordenes { flex: 1 1 18em; }
+    .estado-ordenes { flex: 1 1 100%; }
     #ordenes-estado-base { font-size: 13px; color: var(--texto-tenue); }
     #boton-ir { min-width: 3.5em; padding: 6px 10px; }
     #boton-deposito { padding: 6px 10px; }
@@ -675,26 +675,31 @@
     #error-viaje { color: #fca5a5; font-size: 13px; }
     #progreso-recogida { font-variant-numeric: tabular-nums; }
     #mensaje-brazo { font-size: 13px; }
-    .bloque-soltar {
-      flex: 1 1 100%;
+    .desplegable { font-size: 13px; }
+    .desplegable[open] { flex: 1 1 100%; order: 1; }
+    .desplegable summary {
+      width: fit-content;
+      padding: 5px 12px;
+      border: 2px solid var(--borde);
+      border-radius: 8px;
+      background: var(--panel-suave);
+      cursor: pointer;
+    }
+    .desplegable summary [role="status"] { margin-left: 6px; color: var(--texto-tenue); }
+    .contenido-desplegable {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 6px 12px;
-      min-height: 41px;
-      padding-top: 6px;
-      border-top: 1px solid var(--borde);
-      font-size: 13px;
+      padding: 8px 0 4px;
     }
-    .bloque-soltar .boton-accion { padding: 6px 12px; font-size: 14px; }
+    .desplegable .boton-accion { padding: 6px 12px; font-size: 14px; }
     #bloque-agarre [aria-pressed="true"] { opacity: 1; cursor: default; }
-    .bloque-soltar.en-marcha {
-      padding: 6px 12px;
-      border: 2px solid var(--ambar);
-      border-radius: 8px;
+    .desplegable.en-marcha summary {
+      border-color: var(--ambar);
       background: var(--ambar-fondo);
     }
-    .bloque-soltar.en-marcha #estado-gesto { font-size: 16px; }
+    .desplegable.en-marcha #estado-gesto { font-size: 16px; color: inherit; }
     #pasos-gesto {
       display: flex;
       flex-wrap: wrap;
@@ -830,7 +835,8 @@
     .vista-configuracion button:focus-visible,
     .vista-configuracion select:focus-visible,
     .vista-configuracion input:focus-visible,
-    .bloque-soltar button:focus-visible,
+    .desplegable button:focus-visible,
+    .desplegable summary:focus-visible,
     .bloque-voz button:focus-visible,
     .bloque-voz input:focus-visible {
       outline: 3px solid #38bdf8;
@@ -844,14 +850,24 @@
       color: var(--texto-tenue);
     }
 
+    .bloque-admin-campos {
+      display: flex;
+      flex-direction: column;
+      gap: clamp(6px, 0.7vh, 10px);
+    }
+
+    .casilla-admin {
+      width: 18px;
+      height: 18px;
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+
     .bloque-voz {
-      position: relative;
-      flex: 1 1 100%;
+      flex: 1 1 30em;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding-top: 6px;
-      border-top: 1px solid var(--borde);
     }
 
     .voz-fila-principal {
@@ -872,13 +888,6 @@
       flex: 1 1 260px;
       min-width: 180px;
       text-transform: none;
-    }
-
-    .voz-aviso-corto {
-      font-size: 12px;
-      color: var(--texto-tenue);
-      white-space: nowrap;
-      flex-shrink: 0;
     }
 
     .voz-ayuda-corta {
@@ -939,9 +948,9 @@
 <body>
   <div class="disposicion">
     <nav class="barra-pestanas" aria-label="Modos del panel">
-      <button id="pestana-agarre" class="boton-pestana activa" type="button">Agarre</button>
-      <button id="pestana-yolo" class="boton-pestana" type="button">YOLO</button>
-      <button id="pestana-ordenes" class="boton-pestana" type="button">Órdenes</button>
+      <button id="pestana-agarre" class="boton-pestana" type="button" hidden>Agarre</button>
+      <button id="pestana-yolo" class="boton-pestana" type="button" hidden>YOLO</button>
+      <button id="pestana-ordenes" class="boton-pestana activa" type="button">Órdenes</button>
       <button id="pestana-configuracion" class="boton-pestana" type="button">Configuración</button>
     </nav>
 
@@ -950,7 +959,7 @@
       <button id="boton-reconectar" class="boton-reintentar" type="button">Reconectar</button>
     </div>
 
-    <div id="vista-agarre" class="vista-agarre">
+    <div id="vista-agarre" class="vista-agarre oculta">
       <header id="barra-fase" class="barra-fase fase-pausado">
       <div class="fase-principal">
         <span id="fase-icono" class="fase-icono" aria-hidden="true">⏸</span>
@@ -1051,21 +1060,12 @@
     </section>
     </div>
 
-    <section id="vista-tripode" class="vista-tripode oculta" aria-label="Trípode">
-      <section id="vista-ordenes" class="tarjeta navegacion oculta" aria-label="Órdenes de la base">
-        <label for="campo-casilla">Ir a casilla</label>
-        <input id="campo-casilla" class="campo-lugar" type="text" placeholder="G11" autocomplete="off" spellcheck="false">
-        <button id="boton-ir" class="boton-accion accion-primaria" type="button" disabled>Ir</button>
-        <button id="boton-deposito" class="boton-accion accion-primaria" type="button" disabled>Depósito</button>
+    <section id="vista-tripode" class="vista-tripode" aria-label="Trípode">
+      <section id="vista-ordenes" class="tarjeta navegacion" aria-label="Órdenes de la base">
+        <div id="contenedor-voz" class="bloque-voz"></div>
         <button id="boton-parar-viaje" class="boton-accion accion-detener" type="button" disabled>
           Parar <span class="tecla-pista">Esc / Espacio</span>
         </button>
-        <div class="control-velocidad" role="group" aria-label="Velocidad de la base">
-          <button id="boton-mas-lento" class="boton-accion accion-pausa" type="button" aria-label="Más despacio" disabled>−</button>
-          <span id="velocidad-maxima" role="status"></span>
-          <button id="boton-mas-rapido" class="boton-accion accion-pausa" type="button" aria-label="Más rápido" disabled>+</button>
-          <span id="velocidad-real"></span>
-        </div>
         <div class="estado-ordenes">
           <div id="ordenes-estado-base"></div>
           <div id="progreso-recogida" role="status"></div>
@@ -1074,27 +1074,42 @@
           <div id="error-viaje" role="alert"></div>
           <div class="aviso-viaje">Despeja el suelo. La base puede ir en L y no esquiva piezas.</div>
         </div>
-        <div id="bloque-agarre" class="bloque-soltar" role="group" aria-labelledby="titulo-agarre" hidden>
-          <span id="titulo-agarre">Política de agarre</span>
-          <button id="modelo-pi05" class="boton-accion" type="button" aria-pressed="false">pi0.5</button>
-          <button id="modelo-vla_jepa" class="boton-accion" type="button" aria-pressed="false">VLA-JEPA</button>
-          <span id="estado-agarre" role="status"></span>
-        </div>
-        <div id="bloque-soltar" class="bloque-soltar" role="group" aria-labelledby="titulo-soltar" hidden>
-          <span id="titulo-soltar">Soltar en la caja</span>
-          <ol id="pasos-gesto">
-            <li>Lleva el robot al depósito. Para enseñar, activa el leader con P.</li>
-            <li>Pulsa Enseñar y haz el gesto: extiende, suelta y pliega otra vez.</li>
-            <li>Pulsa Guardar.</li>
-          </ol>
-          <span id="estado-gesto" role="status"></span>
-          <span id="segundos-gesto" hidden></span>
-          <button id="boton-probar-gesto" class="boton-accion accion-primaria" type="button" hidden>Probar</button>
-          <button id="boton-ensenar-gesto" class="boton-accion accion-primaria" type="button">Enseñar</button>
-          <button id="boton-guardar-gesto" class="boton-accion accion-guardar" type="button" hidden>Guardar</button>
-          <button id="boton-descartar-gesto" class="boton-accion accion-descartar" type="button" hidden>Descartar</button>
-        </div>
-        <div id="contenedor-voz" class="bloque-voz"></div>
+        <details class="desplegable" name="controles-ordenes">
+          <summary>Mover y velocidad</summary>
+          <div class="contenido-desplegable">
+            <label for="campo-casilla">Ir a casilla</label>
+            <input id="campo-casilla" class="campo-lugar" type="text" placeholder="G11" autocomplete="off" spellcheck="false">
+            <button id="boton-ir" class="boton-accion accion-primaria" type="button" disabled>Ir</button>
+            <button id="boton-deposito" class="boton-accion accion-primaria" type="button" disabled>Depósito</button>
+            <div class="control-velocidad" role="group" aria-label="Velocidad de la base">
+              <button id="boton-mas-lento" class="boton-accion accion-pausa" type="button" aria-label="Más despacio" disabled>−</button>
+              <span id="velocidad-maxima" role="status"></span>
+              <button id="boton-mas-rapido" class="boton-accion accion-pausa" type="button" aria-label="Más rápido" disabled>+</button>
+              <span id="velocidad-real"></span>
+            </div>
+          </div>
+        </details>
+        <details id="bloque-agarre" class="desplegable" name="controles-ordenes" hidden>
+          <summary><span id="titulo-agarre">Agarre</span> <span id="estado-agarre" role="status"></span></summary>
+          <div class="contenido-desplegable">
+            <button id="modelo-pi05" class="boton-accion" type="button" aria-pressed="false">pi0.5</button>
+            <button id="modelo-vla_jepa" class="boton-accion" type="button" aria-pressed="false">VLA-JEPA</button>
+          </div>
+        </details>
+        <details id="bloque-soltar" class="desplegable" name="controles-ordenes" hidden>
+          <summary>Soltar en la caja <span id="estado-gesto" role="status"></span> <span id="segundos-gesto" hidden></span></summary>
+          <div class="contenido-desplegable">
+            <ol id="pasos-gesto">
+              <li>Lleva el robot al depósito. Para enseñar, activa el leader con P.</li>
+              <li>Pulsa Enseñar y haz el gesto: extiende, suelta y pliega otra vez.</li>
+              <li>Pulsa Guardar.</li>
+            </ol>
+            <button id="boton-probar-gesto" class="boton-accion accion-primaria" type="button" hidden>Probar</button>
+            <button id="boton-ensenar-gesto" class="boton-accion accion-primaria" type="button">Enseñar</button>
+            <button id="boton-guardar-gesto" class="boton-accion accion-guardar" type="button" hidden>Guardar</button>
+            <button id="boton-descartar-gesto" class="boton-accion accion-descartar" type="button" hidden>Descartar</button>
+          </div>
+        </details>
       </section>
       <div id="yolo-aviso" class="aviso-yolo" role="status"></div>
 
@@ -1151,7 +1166,7 @@
       </section>
     </section>
 
-    <section id="vista-configuracion" class="vista-configuracion oculta" aria-label="Configuración de IA"></section>
+    <section id="vista-configuracion" class="vista-configuracion oculta" aria-label="Configuración"></section>
   </div>
 
   <div id="capa-desconexion" class="capa-desconexion" role="alertdialog" aria-modal="true">
@@ -1210,7 +1225,7 @@
     const UMBRAL_POSTURA_MEDIA_GRADOS = 15;
 
     const INTERVALO_MOVIMIENTO_MS = 100;
-    const INTERVALO_LATIDO_MS = 1000;
+    const INTERVALO_LATIDO_MS = 500;
     const VENTANA_CONFIRMAR_DESCARTE_MS = 2000;
     const ESPERA_RECONEXION_MS = 1500;
     const CODIGO_WS_OTRA_PESTANA = 4009;
@@ -1256,6 +1271,8 @@
       soltando: "soltándola en la caja",
     };
     const RUTA_PARAR_VIAJE = "/api/base/parar";
+    // La anterior deja el brazo donde esté; esta, además, lo lleva a reposo.
+    const RUTA_PARAR_Y_PLEGAR = "/api/base/plegar";
     const PLAZO_PARADA_MS = 1000;
     const AVISO_FALLO_PARADA = "No se pudo confirmar la parada del robot. Se cierra la conexión de control para cortar lo que esté en marcha.";
     const NOMBRE_CAMARA_TRIPODE = "tripode";
@@ -1283,6 +1300,10 @@
       recolocada: { texto: "Malla recolocada (se movió el trípode)", clase: "aviso-yolo-ok" },
       recalibrando: { texto: "Recalibrando la malla…", clase: "aviso-yolo-info" },
     };
+    const AVISO_ARUCO_ROBOT_TORCIDO =
+      "El ArUco del robot está torcido y el rumbo puede fallar.";
+    const AVISO_ARUCO_ROBOT_MOVIDO =
+      "El ArUco del robot se ha movido: hay que volver a medirlo.";
 
     // --- Estado ---
 
@@ -1323,9 +1344,12 @@
       contextoAudio: null,
       conexionControl: null,
       conexionesCamaras: {},
-      pestanaActiva: PESTANA_AGARRE,
+      pestanaActiva: PESTANA_ORDENES,
+      modoAdmin: { activo: false, pin_creado: false },
       estadoYolo: null,
       navegacion: null,
+      pantallaEncendida: null,
+      pidiendoPantalla: false,
       brazo: null,
       salidaPendiente: null,
       versionBase: null,
@@ -1660,6 +1684,7 @@
     }
 
     function alternarPausa() {
+      llamarModuloOpcional(aplicacion.panelVoz, "anularOrden");
       const fase = aplicacion.estado ? aplicacion.estado.fase : "";
       if (gestoEnCurso()) {
         pararViaje();
@@ -1739,6 +1764,8 @@
     }
 
     function activarTeclaBase(codigo) {
+      // Quien toma el mando no espera que el robot arranque con una orden que aún se consultaba.
+      llamarModuloOpcional(aplicacion.panelVoz, "anularOrden");
       if (!aplicacion.estado || aplicacion.estado.fase !== "listo" || algunaCamaraCongelada()) {
         return;
       }
@@ -2221,6 +2248,12 @@
     }
 
     function describirEstadoMalla(estadoYolo) {
+      if (estadoYolo.malla_vigente && estadoYolo.aruco_robot_movido) {
+        return { texto: AVISO_ARUCO_ROBOT_MOVIDO, clase: "aviso-yolo-alerta" };
+      }
+      if (estadoYolo.malla_vigente && estadoYolo.aruco_robot_deformado) {
+        return { texto: AVISO_ARUCO_ROBOT_TORCIDO, clase: "aviso-yolo-alerta" };
+      }
       const malla = estadoYolo.malla;
       if (!malla) {
         return estadoYolo.malla_vigente
@@ -2398,6 +2431,25 @@
       return gestoEnCurso() || Boolean(aplicacion.navegacion?.activo);
     }
 
+    // Si se bloquea la pantalla, la página se duerme, deja de latir y se cancela el viaje.
+    async function sincronizarPantalla() {
+      const pantalla = globalThis.navigator?.wakeLock;
+      if (!pantalla || aplicacion.pidiendoPantalla || document.hidden) return;
+      const actual = aplicacion.pantallaEncendida;
+      if (viajeEnCurso() === Boolean(actual && !actual.released)) return;
+      aplicacion.pidiendoPantalla = true;
+      try {
+        aplicacion.pantallaEncendida = viajeEnCurso() ? await pantalla.request("screen") : await actual.release();
+      } catch (error) {
+        console.warn("No se pudo mantener la pantalla encendida.", error);
+        // Cuenta como pedida: sin esto se reintentaría con cada estado que llega.
+        aplicacion.pantallaEncendida = { released: false, async release() {} };
+      } finally {
+        aplicacion.pidiendoPantalla = false;
+      }
+      sincronizarPantalla();
+    }
+
     function motivoBloqueoIr() {
       if (!aplicacion.conectado) return "Sin conexión con la base.";
       const fase = aplicacion.estado?.fase;
@@ -2416,7 +2468,6 @@
 
     function actualizarDisponibilidadIr() {
       const bloqueo = motivoBloqueoIr();
-      const motivo = bloqueo || (elementos.campoCasilla.value.trim() ? "" : "Escribe una casilla o pulsa Depósito.");
       const lista = aplicacion.conectado && aplicacion.estado?.fase === "listo"
         && aplicacion.estado.espera_wifi == null;
       // Durante un viaje P lo pausa: aún no devuelve el leader.
@@ -2425,8 +2476,8 @@
       const enPausa = aplicacion.estado?.fase === "pausado" && !bloqueo;
       const base = lista && !brazoMoviendo() ? "Base lista · " + mando + " · WASD / ZX"
         : enPausa ? "Puedes dar una orden con el brazo plegado" : "";
-      elementos.ordenesEstadoBase.textContent = [base, motivo].filter(Boolean).join(" · ");
-      elementos.botonIr.disabled = Boolean(motivo);
+      elementos.ordenesEstadoBase.textContent = [base, bloqueo].filter(Boolean).join(" · ");
+      elementos.botonIr.disabled = Boolean(bloqueo) || !elementos.campoCasilla.value.trim();
       elementos.botonDeposito.disabled = Boolean(bloqueo);
     }
 
@@ -2449,6 +2500,7 @@
     function actualizarViaje() {
       actualizarBotonesBaseVisuales();
       pintarBrazo();
+      sincronizarPantalla();
       const viaje = aplicacion.navegacion;
       elementos.progresoRecogida.textContent = describirRecogida(viaje?.recogida);
       elementos.botonPararViaje.disabled = !aplicacion.conectado;
@@ -2514,7 +2566,7 @@
       }
     }
 
-    async function pararViaje() {
+    async function pararViaje(ruta = RUTA_PARAR_VIAJE) {
       aplicacion.inicioClic = null;
       if (!aplicacion.conectado) {
         llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
@@ -2523,7 +2575,7 @@
       if (aplicacion.salidaPendiente) aplicacion.salidaPendiente.cancelada = true;
       const sesion = aplicacion.idSesionControl;
       const socket = aplicacion.conexionControl;
-      const promesaParada = enviarOrdenYolo(RUTA_PARAR_VIAJE, {}, sesion).catch(() => null);
+      const promesaParada = enviarOrdenYolo(ruta, {}, sesion).catch(() => null);
       llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
       const respuesta = await Promise.race([promesaParada, vencerPlazoParada()]);
       if (sesion !== aplicacion.idSesionControl || socket !== aplicacion.conexionControl) return;
@@ -2536,9 +2588,9 @@
       actualizarViaje();
     }
 
-    function pararTodo() {
+    function pararTodo(ruta = RUTA_PARAR_VIAJE) {
       detenerMovimientoBase(true);
-      pararViaje();
+      pararViaje(ruta);
     }
 
     function casillaEscrita() {
@@ -2614,7 +2666,7 @@
 
     async function enviarOrdenYolo(ruta, cuerpo, sesionLocal) {
       const esBrazo = ruta.startsWith(PREFIJO_BRAZO);
-      const esBase = [RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE].includes(ruta);
+      const esBase = [RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE, RUTA_PARAR_Y_PLEGAR].includes(ruta);
       const mostrarError = esBase || esBrazo ? mostrarErrorViaje : mostrarErrorYolo;
       const respuesta = await fetch(ruta, {
         method: "POST",
@@ -2722,7 +2774,38 @@
       conectarCamara(NOMBRE_CAMARA_TRIPODE, elementos.lienzoTripode);
     }
 
+    function esAdmin() {
+      return Boolean(aplicacion.modoAdmin && aplicacion.modoAdmin.activo);
+    }
+
+    function esPestanaAdmin(pestana) {
+      return pestana === PESTANA_AGARRE || pestana === PESTANA_YOLO;
+    }
+
+    function aplicarModoAdmin(admin) {
+      const estadoAdmin = {
+        activo: Boolean(admin && admin.activo),
+        pin_creado: Boolean(admin && admin.pin_creado),
+      };
+      aplicacion.modoAdmin = estadoAdmin;
+      elementos.pestanaAgarre.hidden = !estadoAdmin.activo;
+      elementos.pestanaYolo.hidden = !estadoAdmin.activo;
+      if (!estadoAdmin.activo && esPestanaAdmin(aplicacion.pestanaActiva)) {
+        cambiarPestana(PESTANA_ORDENES);
+      }
+      pintarBrazo();
+      if (
+        aplicacion.panelConfiguracion &&
+        typeof aplicacion.panelConfiguracion.actualizarAdmin === "function"
+      ) {
+        aplicacion.panelConfiguracion.actualizarAdmin(estadoAdmin);
+      }
+    }
+
     function cambiarPestana(pestana) {
+      if (!esAdmin() && esPestanaAdmin(pestana)) {
+        return;
+      }
       const anterior = aplicacion.pestanaActiva;
       if (anterior === PESTANA_ORDENES && pestana !== PESTANA_ORDENES) {
         pararViaje();
@@ -2937,6 +3020,9 @@
           llamarModuloOpcional(aplicacion.panelConfiguracion, "recargar");
           llamarModuloOpcional(aplicacion.panelVoz, "recargarEstado");
         }
+        if (paquete.admin) {
+          aplicarModoAdmin(paquete.admin);
+        }
         if (paquete.estado) {
           aplicacion.versionBase = paquete.version_base;
           aplicacion.brazo = paquete.brazo || null;
@@ -3016,19 +3102,30 @@
       }
     }
 
+    function manejarTeclaConfiguracion(evento) {
+      if (evento.code !== "Escape") return;
+      if (!evento.repeat && viajeEnCurso()) {
+        evento.preventDefault();
+        pararTodo(RUTA_PARAR_VIAJE);
+      }
+      if (enCampoTexto()) document.activeElement.blur();
+    }
+
     function procesarParadaOCampo(evento) {
       if (aplicacion.pestanaActiva === PESTANA_CONFIGURACION) {
-        if (evento.code === "Escape" && enCampoTexto()) document.activeElement.blur();
+        manejarTeclaConfiguracion(evento);
         return true;
       }
       if (aplicacion.pestanaActiva === PESTANA_ORDENES) {
-        const esEscape = evento.code === "Escape";
-        const esEspacio = evento.code === "Space";
         const esPausa = evento.code === "KeyP" && gestoEnCurso();
+        // Al escribir la siguiente orden, «p» y el espacio son letras: solo para Escape.
         const escribiendoOrden = document.activeElement?.id === "voz-orden-escrita";
-        if (esEscape || esPausa || (esEspacio && (viajeEnCurso() || !escribiendoOrden))) {
+        const teclaDeParar = !escribiendoOrden && (esPausa || evento.code === "Space");
+        if (evento.code === "Escape" || teclaDeParar) {
           evento.preventDefault();
-          if (!evento.repeat) pararTodo();
+          if (!evento.repeat) pararTodo(teclaDeParar ? RUTA_PARAR_Y_PLEGAR : RUTA_PARAR_VIAJE);
+          // Con el cursor en la caja, la P que recupera el leader se escribiría.
+          if (enCampoTexto()) document.activeElement.blur();
           return true;
         }
       }
@@ -3329,7 +3426,7 @@
       elementos.botonMasLento.addEventListener("click", () => cambiarVelocidad(marchaVecina(-1)));
       elementos.botonMasRapido.addEventListener("click", () => cambiarVelocidad(marchaVecina(1)));
       elementos.botonDeposito.addEventListener("click", () => irACasilla(DEPOSITO));
-      elementos.botonPararViaje.addEventListener("click", pararTodo);
+      elementos.botonPararViaje.addEventListener("click", () => pararTodo(RUTA_PARAR_Y_PLEGAR));
       for (const [nombre, boton] of pestanas) {
         if (!boton) continue;
         boton.addEventListener("click", (evento) => {
@@ -3436,7 +3533,8 @@
         if (typeof window.montarConfiguracion === "function" && elementos.vistaConfiguracion) {
           aplicacion.panelConfiguracion = window.montarConfiguracion(
             elementos.vistaConfiguracion,
-            enviarPanelAuxiliar
+            enviarPanelAuxiliar,
+            aplicarModoAdmin
           );
         }
       } catch (_error) {
@@ -3448,7 +3546,7 @@
             enviar: enviarPanelAuxiliar,
             motivoBloqueo: motivoBloqueoIr,
             plan: (pasos) => ejecutarPlan(pasos),
-            parar: () => pararTodo(),
+            parar: () => pararTodo(RUTA_PARAR_Y_PLEGAR),
             estaVisible: () => aplicacion.pestanaActiva === PESTANA_ORDENES && !document.hidden,
           });
         }
@@ -3457,7 +3555,11 @@
       }
       try {
         if (typeof window.montarBrazo === "function") {
-          aplicacion.panelBrazo = window.montarBrazo({ ordenar: ordenarBrazo, probar: probarGesto });
+          aplicacion.panelBrazo = window.montarBrazo({
+            ordenar: ordenarBrazo,
+            probar: probarGesto,
+            esAdmin,
+          });
         }
       } catch (_error) {
         aplicacion.panelBrazo = null;
@@ -3473,6 +3575,8 @@
       aplicarEstadoYolo(null);
       inicializarEventos();
       iniciarModulosOpcionales();
+      aplicarModoAdmin(aplicacion.modoAdmin);
+      cambiarPestana(PESTANA_ORDENES);
       conectarControl();
       conectarCamara("front", elementos.lienzoFrontal);
       conectarCamara("wrist", elementos.lienzoMuneca);

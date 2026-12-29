@@ -838,3 +838,297 @@ def test_resumen_de_numeros_y_cardinales(
     pasos: list[dict[str, Any]], resumen: str
 ) -> None:
     assert resumen_plan(pasos) == resumen
+
+
+# --- Pruebas de exclusiones en recoger ---
+
+
+@pytest.mark.parametrize(
+    ("pasos", "esperado"),
+    [
+        (
+            [{"accion": "recoger", "cuantas": "todas", "excepto": ["blanco"]}],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "excepto": ["blanco"],
+                }
+            ],
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "color": "azul",
+                    "excepto": ["2x6"],
+                }
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "color": "azul",
+                    "excepto": ["2x6"],
+                }
+            ],
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "excepto": ["blanco", 5, "blanco", "2x2", 5],
+                }
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "cual": "cercana",
+                    "excepto": ["blanco", 5, "2x2"],
+                }
+            ],
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": False,
+                    "color": "blanco",
+                    "excepto": [5],
+                }
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": 1,
+                    "depositar": False,
+                    "cual": "cercana",
+                    "color": "blanco",
+                    "excepto": [5],
+                }
+            ],
+        ),
+        (
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "lado": "arriba",
+                    "excepto": ["verde"],
+                }
+            ],
+            [
+                {
+                    "accion": "recoger",
+                    "cuantas": "todas",
+                    "depositar": True,
+                    "lado": "arriba",
+                    "excepto": ["verde"],
+                }
+            ],
+        ),
+    ],
+)
+def test_valida_pasos_con_excepto(
+    pasos: list[dict[str, Any]], esperado: list[dict[str, Any]]
+) -> None:
+    assert validar_plan(pasos) == esperado
+
+
+@pytest.mark.parametrize(
+    ("paso", "texto_error"),
+    [
+        ({"accion": "acercarse", "excepto": ["blanco"]}, "excepto"),
+        ({"accion": "mirar", "excepto": ["blanco"]}, "excepto"),
+        ({"accion": "ir", "casilla": "H7", "excepto": ["blanco"]}, "excepto"),
+        ({"accion": "depositar", "excepto": ["blanco"]}, "excepto"),
+        ({"accion": "recoger", "numero": 5, "excepto": ["blanco"]}, "excepto"),
+        ({"accion": "recoger", "cuantas": "todas", "excepto": []}, "lista no vacía"),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": "blanco"},
+            "lista no vacía",
+        ),
+        ({"accion": "recoger", "cuantas": "todas", "excepto": 5}, "lista no vacía"),
+        ({"accion": "recoger", "cuantas": "todas", "excepto": None}, "lista no vacía"),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": ["rojo"]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": ["2x8"]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": [0]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": [-2]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": [True]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": [5.0]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": ["5"]},
+            "Elemento no válido",
+        ),
+        (
+            {"accion": "recoger", "cuantas": "todas", "excepto": [["blanco"]]},
+            "Elemento no válido",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "color": "blanco",
+                "excepto": ["blanco"],
+            },
+            "Contradicción",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "tamano": "2x4",
+                "excepto": ["2x4"],
+            },
+            "Contradicción",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "color": "blanco",
+                "excepto": ["2x4"],
+            },
+            "Contradicción",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "tamano": "2x2",
+                "excepto": ["azul", "amarillo", "morado"],
+            },
+            "Contradicción",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "excepto": ["2x2", "2x4", "2x6"],
+            },
+            "Contradicción",
+        ),
+    ],
+)
+def test_rechaza_excepto_invalido_o_contradictorio(
+    paso: dict[str, Any], texto_error: str
+) -> None:
+    with pytest.raises(ValueError, match=texto_error):
+        validar_plan([paso])
+
+
+@pytest.mark.parametrize(
+    ("paso", "resumen"),
+    [
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": ["blanco"],
+            },
+            "Recoger todas las piezas menos las blancas y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "color": "azul",
+                "excepto": ["2x6"],
+            },
+            "Recoger todas las piezas azules menos las 2x6 y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": ["blanco", 5],
+            },
+            "Recoger todas las piezas menos las blancas y la 5 y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": ["blanco", "2x6", 5],
+            },
+            "Recoger todas las piezas menos las blancas, las 2x6 y la 5 y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "cual": "lejana",
+                "excepto": ["blanco"],
+            },
+            "Recoger todas las piezas menos las blancas empezando por la más lejana y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": "todas",
+                "depositar": True,
+                "lado": "arriba",
+                "excepto": ["verde"],
+            },
+            "Recoger todas las piezas de arriba menos las verdes y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": 2,
+                "depositar": True,
+                "cual": "cercana",
+                "excepto": ["blanco"],
+            },
+            "Recoger las 2 piezas más cercanas menos las blancas y dejarlas en la caja, una a una",
+        ),
+        (
+            {
+                "accion": "recoger",
+                "cuantas": 1,
+                "depositar": False,
+                "cual": "cercana",
+                "excepto": ["blanco"],
+            },
+            "Recoger la pieza más cercana menos las blancas",
+        ),
+    ],
+)
+def test_resumen_con_excepto(paso: dict[str, Any], resumen: str) -> None:
+    assert resumen_plan([paso]) == resumen

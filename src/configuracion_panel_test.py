@@ -61,6 +61,8 @@ function crearNodo(etiqueta) {
     type: "",
     placeholder: "",
     disabled: false,
+    checked: false,
+    hidden: false,
     className: "",
     htmlFor: "",
     files: [],
@@ -452,5 +454,147 @@ def test_carrera_getusermedia_camara_qr() -> None:
         pendientes.shift()(crearFlujo());
         await Promise.resolve();
         assert.strictEqual(pistasDetenidas, 3);
+        """
+    )
+
+
+def test_bloque_modo_admin_crear_entrar_salir_y_accesibilidad() -> None:
+    _ejecutar_guion_node(
+        """
+        const llamadas = [];
+        const cambiosAdmin = [];
+        const contenedor = document.createElement("div");
+        const controlador = montarConfiguracion(
+          contenedor,
+          async (ruta, cuerpo) => {
+            llamadas.push({ ruta, cuerpo });
+            if (ruta === "/api/configuracion/ia/listar") {
+              return { activa: null, conexiones: [] };
+            }
+            if (ruta === "/api/admin/entrar") {
+              return { admin: { activo: true, pin_creado: true } };
+            }
+            if (ruta === "/api/admin/salir") {
+              return { admin: { activo: false, pin_creado: true } };
+            }
+            return {};
+          },
+          (admin) => cambiosAdmin.push(admin)
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assert.strictEqual(innerHtmlUsado, false);
+        const bloqueAdmin = elementosPorId["bloque-modo-admin"];
+        assert.ok(bloqueAdmin);
+        const textosAdmin = recorrerNodos(bloqueAdmin)
+          .map((nodo) => nodo.textContent)
+          .join(" ");
+        assert.ok(textosAdmin.includes("no pretende ser seguridad fuerte"));
+        assert.ok(textosAdmin.includes("~/.config/lekiwi/admin.json"));
+
+        assert.strictEqual(elementosPorId["admin-pin"].type, "password");
+        assert.strictEqual(elementosPorId["admin-pin-confirmar"].type, "password");
+        assert.strictEqual(elementosPorId["admin-recordar"].type, "checkbox");
+        assert.strictEqual(elementosPorId["admin-boton-entrar"].textContent, "Crear PIN y entrar");
+
+        elementosPorId["admin-pin"].value = "12";
+        elementosPorId["admin-pin-confirmar"].value = "12";
+        await elementosPorId["admin-boton-entrar"].click();
+        assert.strictEqual(llamadas.length, 1);
+        assert.ok(elementosPorId["admin-error"].textContent.includes("4 y 8"));
+
+        elementosPorId["admin-pin"].value = "1234";
+        elementosPorId["admin-pin-confirmar"].value = "5678";
+        await elementosPorId["admin-boton-entrar"].click();
+        assert.strictEqual(llamadas.length, 1);
+        assert.ok(elementosPorId["admin-error"].textContent.includes("no coinciden"));
+
+        elementosPorId["admin-pin"].value = "1234";
+        elementosPorId["admin-pin-confirmar"].value = "1234";
+        elementosPorId["admin-recordar"].checked = true;
+        await elementosPorId["admin-pin-confirmar"].escuchas.keydown({
+          key: "Enter",
+          preventDefault() {},
+        });
+        await Promise.resolve();
+
+        assert.strictEqual(llamadas[1].ruta, "/api/admin/entrar");
+        assert.deepStrictEqual(llamadas[1].cuerpo, {
+          pin: "1234",
+          recordar: true,
+          confirmacion: "1234",
+        });
+        assert.strictEqual(elementosPorId["admin-pin"].value, "");
+        assert.strictEqual(elementosPorId["admin-pin-confirmar"].value, "");
+        assert.deepStrictEqual(cambiosAdmin, [{ activo: true, pin_creado: true }]);
+
+        await elementosPorId["admin-boton-salir"].click();
+        assert.strictEqual(llamadas[2].ruta, "/api/admin/salir");
+        assert.deepStrictEqual(cambiosAdmin[1], { activo: false, pin_creado: true });
+        assert.strictEqual(elementosPorId["admin-boton-entrar"].textContent, "Entrar en modo admin");
+
+        elementosPorId["admin-pin"].value = "99";
+        controlador.actualizarAdmin({ activo: false, pin_creado: true });
+        assert.strictEqual(elementosPorId["admin-pin"].value, "99");
+
+        elementosPorId["admin-pin"].value = "1234";
+        elementosPorId["admin-recordar"].checked = false;
+        await elementosPorId["admin-boton-entrar"].click();
+        assert.deepStrictEqual(llamadas[3].cuerpo, { pin: "1234", recordar: false });
+        """
+    )
+
+
+def test_bloque_modo_admin_muestra_motivo_si_no_puede_salir() -> None:
+    _ejecutar_guion_node(
+        """
+        const contenedor = document.createElement("div");
+        const controlador = montarConfiguracion(contenedor, async (ruta) => {
+          if (ruta === "/api/configuracion/ia/listar") {
+            return { activa: null, conexiones: [] };
+          }
+          if (ruta === "/api/admin/salir") {
+            return { error: "No se puede salir del modo admin mientras se graba una demo." };
+          }
+          return {};
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        controlador.actualizarAdmin({ activo: true, pin_creado: true });
+        await elementosPorId["admin-boton-salir"].click();
+        assert.strictEqual(
+          elementosPorId["admin-error"].textContent,
+          "No se puede salir del modo admin mientras se graba una demo."
+        );
+        """
+    )
+
+
+def test_bloque_modo_admin_muestra_aviso_si_salir_no_guardo_en_disco() -> None:
+    _ejecutar_guion_node(
+        """
+        const avisoEsperado = "Has salido del modo admin, pero en el próximo arranque puede volver a entrar solo.";
+        const contenedor = document.createElement("div");
+        const controlador = montarConfiguracion(contenedor, async (ruta) => {
+          if (ruta === "/api/configuracion/ia/listar") {
+            return { activa: null, conexiones: [] };
+          }
+          if (ruta === "/api/admin/salir") {
+            return {
+              admin: { activo: false, pin_creado: true },
+              aviso: avisoEsperado,
+            };
+          }
+          return {};
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        controlador.actualizarAdmin({ activo: true, pin_creado: true });
+        await elementosPorId["admin-boton-salir"].click();
+        assert.strictEqual(elementosPorId["admin-estado"].textContent, avisoEsperado);
+        assert.strictEqual(elementosPorId["admin-error"].textContent, "");
         """
     )

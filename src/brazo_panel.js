@@ -9,7 +9,7 @@ const RUTAS_GESTO = {
 };
 const MODELOS_AGARRE = ["pi05", "vla_jepa"];
 const NODOS_GESTO = [
-  "bloque-agarre", "estado-agarre", ...MODELOS_AGARRE.map((nombre) => "modelo-" + nombre),
+  "bloque-agarre", "titulo-agarre", "estado-agarre", ...MODELOS_AGARRE.map((nombre) => "modelo-" + nombre),
   "bloque-soltar", "pasos-gesto", "estado-gesto", "segundos-gesto",
   "boton-probar-gesto", ...Object.keys(RUTAS_GESTO), "mensaje-brazo", "error-viaje",
 ];
@@ -17,7 +17,7 @@ const MILISEGUNDOS_POR_SEGUNDO = 1000;
 // Lo que puede tardar el segundo clic de un doble clic.
 const ESPERA_BOTONES_NUEVOS_MS = 500;
 const ESTADOS_GESTO = {
-  moviendo: "El brazo se mueve solo. Pulsa Parar o Escape para detenerlo.",
+  moviendo: "El brazo se mueve solo. Parar lo lleva a reposo; Escape lo deja donde esté.",
   ensenando: "Enseñando",
   aprendido: "Gesto aprendido",
   nuevo: "",
@@ -52,6 +52,7 @@ function pintarAgarre(nodos, agarre, bloqueado) {
     boton.classList.toggle("accion-primaria", activo);
     boton.classList.toggle("accion-pausa", !activo);
     boton.disabled = bloqueado || activo;
+    if (activo) escribirSiCambia(nodos["titulo-agarre"], "Agarre: " + boton.textContent);
   }
   escribirSiCambia(nodos["estado-agarre"], agarre.motivo || "Lista");
 }
@@ -91,8 +92,13 @@ function montarBrazo(acciones) {
   }
   return {
     pintar(brazo, bloqueado, viajando) {
-      pintarAgarre(nodos, brazo?.agarre, bloqueado);
-      nodos["bloque-soltar"].hidden = !brazo;
+      const adminActivo = typeof acciones.esAdmin === "function" ? Boolean(acciones.esAdmin()) : true;
+      pintarAgarre(nodos, adminActivo ? brazo?.agarre : null, bloqueado);
+      nodos["bloque-soltar"].hidden = !adminActivo || !brazo;
+      if (!adminActivo) {
+        nodos["bloque-agarre"].open = false;
+        nodos["bloque-soltar"].open = false;
+      }
       // Un gesto rechazado llega dos veces: como error de la orden y como mensaje del brazo.
       const repetido = brazo?.mensaje === nodos["error-viaje"].textContent;
       const sobra = repetido || (viajando && !brazo?.moviendo);

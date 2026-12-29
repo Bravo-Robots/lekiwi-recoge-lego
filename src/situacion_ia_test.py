@@ -48,6 +48,7 @@ def test_la_ia_recibe_todo_lo_necesario_para_moverse():
         "ultimo_plan": PLAN,
         "ultimo_mensaje": "Destino alcanzado.",
         "puede_agarrar": False,
+        "lleva_pieza": False,
         "malla": {
             "primera": "A1",
             "ultima": "M13",
@@ -139,3 +140,9 @@ def test_incluye_si_el_brazo_puede_agarrar(extra, esperado):
     _, tripode, navegacion = _situacion()
     navegacion.estado.return_value |= extra
     assert describir_situacion(tripode, navegacion)["puede_agarrar"] is esperado
+
+
+def test_incluye_si_lleva_una_pieza():
+    _, tripode, navegacion = _situacion()
+    navegacion.memoria.return_value |= {"lleva_pieza": True}
+    assert describir_situacion(tripode, navegacion)["lleva_pieza"] is True

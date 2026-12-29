@@ -13,6 +13,7 @@ import malla_vista
 from piezas_malla import PiezaNoVista, elegir_pieza
 from plan_ordenes import LADOS_PANTALLA, LADOS_ROBOT, PUNTOS_CARDINALES
 from recogida import IR_A_CAJA, MIRAR_A_CAJA, Recogida
+from seleccion_piezas import MemoriaSuelo, con_tapadas, en_suelo
 from viaje import (
     DEPOSITO,
     DESFASE_CAJA_GRADOS,
@@ -20,6 +21,7 @@ from viaje import (
     PARADA,
     VELOCIDAD_BASE_CM_S,
     VUELTA_GRADOS,
+    AntePieza,
     Colocacion,
     Completado,
     Espera,
@@ -60,6 +62,10 @@ class _Mundo:
 
     brazo: Any
     piezas: Callable
+    tapadas: tuple
+    olvidar: Callable
+    anotar: Callable
+    reloj: Callable
 
     def viajar(self, objetivo, lectura, ahora):
         if objetivo == IR_A_CAJA:
@@ -67,6 +73,9 @@ class _Mundo:
         elif objetivo == MIRAR_A_CAJA:
             rumbo = lectura.caja.angulo + DESFASE_CAJA_GRADOS
             objetivo = GiroHasta(lectura.robot, rumbo, "Girar hacia la caja")
+        elif isinstance(objetivo, AntePieza):
+            otras = con_tapadas(self.piezas() or (), self.tapadas)
+            objetivo = replace(objetivo, otras=otras)
         return Viaje(lectura, objetivo, ahora)
 
 
@@ -123,6 +132,8 @@ class Navegacion:
         self._ultimo_plan = None
         self._pausa_wifi = 0.0
         self._ultimo_ciclo = None
+        self._suelo = MemoriaSuelo()
+        self.anotar_intento = lambda vista, datos: None
 
     def _finalizar(self, mensaje):
         viaje, self._viaje = self._viaje, None
@@ -157,6 +168,17 @@ class Navegacion:
             return self._brazo is not None and self._brazo.disponible() is None
         return False
 
+    def _lleva_pieza(self):
+        with suppress(Exception):
+            return self._brazo is not None and self._brazo.estado().lleva_pieza
+        return False
+
+    def _mueve_pieza(self):
+        with suppress(Exception):
+            estado = self._brazo and self._brazo.estado()
+            return bool(estado) and (estado.lleva_pieza or estado.fase == "moviendo")
+        return False
+
     def _parar_brazo(self, recogida):
         try:
             recogida.cancelar()
@@ -184,6 +206,19 @@ class Navegacion:
         if not self._pausa_wifi:
             return lectura
         return replace(lectura, instante=lectura.instante - self._pausa_wifi)
+
+    def _tapadas(self, lectura):
+        """Al ponerse delante de una pieza, el robot se la tapa al trípode."""
+        piezas = None
+        # Girar o parar no necesitan las piezas: que un fallo ahí no los corte.
+        with suppress(Exception):
+            piezas = self._tripode.piezas()
+        if piezas is None or lectura is None or lectura.robot is None:
+            return ()
+        visibles = en_suelo(piezas, lectura.caja)
+        self._suelo.congelada = self._mueve_pieza()
+        recordadas = self._suelo.completar(visibles, lectura, self._ahora())
+        return tuple(pieza for pieza in recordadas if pieza not in visibles)
 
     def _mover_hacia(self, viaje, lectura):
         viaje.marcha = self._velocidad / VELOCIDAD_BASE_CM_S
@@ -221,6 +256,7 @@ class Navegacion:
                     self._motor.mover_base(*PARADA)
                     return True
                 lectura = self._lectura_tras_corte(lectura, recuperada)
+                self._tapadas(lectura)
                 self._mover_hacia(viaje, lectura)
                 return True
         except Completado as fin:
@@ -271,9 +307,14 @@ class Navegacion:
         elif "respecto" in paso:
             origen = _centro_destino(lectura, paso["respecto"])
         try:
-            return elegir_pieza(piezas, paso, origen)
+            todas = con_tapadas(piezas, self._tapadas(lectura))
+            return elegir_pieza(todas, paso, origen)
         except PiezaNoVista as error:
             raise ViajeRechazado(str(error)) from error
+
+    def _ante(self, pieza, lectura):
+        piezas = self._tripode.piezas() or ()
+        return AntePieza(pieza, con_tapadas(piezas, self._tapadas(lectura)))
 
     def _pieza_en(self, paso, lectura):
         """La pieza que se pisaría al ir a esa casilla sin pedir cómo llegar."""
@@ -281,7 +322,7 @@ class Navegacion:
         con_rumbo = paso.get("giro") or paso.get("rumbo") is not None
         if self._exacta or con_rumbo or destino == DEPOSITO:
             return None
-        piezas = self._tripode.piezas() or ()
+        piezas = con_tapadas(self._tripode.piezas() or (), self._tapadas(lectura))
         dentro = [pieza for pieza in piezas if pieza.casilla == destino]
         centro = _centro(lectura.calculada, destino)
         return min(
@@ -298,9 +339,10 @@ class Navegacion:
         robot = lectura.robot
         match paso["accion"]:
             case "ir":
-                return self._pieza_en(paso, lectura) or Llegada(
-                    paso["casilla"], paso.get("giro") or 0, paso.get("rumbo")
-                )
+                if pieza := self._pieza_en(paso, lectura):
+                    return self._ante(pieza, lectura)
+                giro = paso.get("giro") or 0
+                return Llegada(paso["casilla"], giro, paso.get("rumbo"))
             case "girar":
                 return GiroRelativo(paso["grados"])
             case "orientar":
@@ -312,7 +354,7 @@ class Navegacion:
                 nombre, punto = self._punto_mirado(paso, lectura)
                 return GiroHasta(robot, rumbo_hacia(robot, punto), f"Mirar a {nombre}")
             case "acercarse":
-                return self._pieza(paso, lectura)
+                return self._ante(self._pieza(paso, lectura), lectura)
             case "mover":
                 rumbo = _rumbo_dicho(paso["hacia"], lectura)
                 punto = desplazado(punto_de(robot), rumbo, paso["cm"])
@@ -341,7 +383,14 @@ class Navegacion:
     def _crear_recogida(self, paso, lectura, ahora):
         if self._brazo is None:
             raise ViajeRechazado("Sin el brazo no puedo recoger ni depositar.")
-        mundo = _Mundo(self._brazo, self._tripode.piezas)
+        mundo = _Mundo(
+            self._brazo,
+            self._tripode.piezas,
+            self._tapadas(lectura),
+            self._suelo.olvidar,
+            self.anotar_intento,
+            self._reloj,
+        )
         return Recogida(paso, lectura, ahora, mundo)
 
     def _aplicar_ajuste(self, paso, lectura):
@@ -454,9 +503,17 @@ class Navegacion:
             self._fijar_velocidad(centimetros_s)
 
     def memoria(self):
-        """Lo que hace falta para entender «repítelo» o «vuelve al inicio»."""
+        """Lo que hace falta para entender «repítelo», «vuelve al inicio» o «cógela»."""
         with self._cerrojo:
-            return {"ultimo_plan": self._ultimo_plan, "inicio": self._inicio}
+            lectura = None
+            with suppress(Exception):
+                lectura = self._tripode.lectura_navegacion()
+            return {
+                "ultimo_plan": self._ultimo_plan,
+                "inicio": self._inicio,
+                "lleva_pieza": self._lleva_pieza(),
+                "tapadas": self._tapadas(lectura),
+            }
 
     def estado(self):
         with self._cerrojo:

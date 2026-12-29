@@ -333,6 +333,15 @@ def test_corpus_cubre_recoger_y_depositar_sin_rechazos_viejos() -> None:
         and any(paso["accion"] == "recoger" for paso in caso["pasos"])
         for caso in corpus
     )
-    assert por_frase["recoge todas menos las verdes"]["accion"] == "ninguna"
+    assert por_frase["recoge todas menos las verdes"]["pasos"] == [
+        {
+            "accion": "recoger",
+            "cuantas": "todas",
+            "depositar": True,
+            "cual": "cercana",
+            "excepto": ["verde"],
+        }
+    ]
+    assert any("excepto" in paso for paso in pasos_recoger)
     assert por_frase["¿sabes recoger?"]["contexto"]["puede_agarrar"] is False
     assert por_frase["¿ya sabes agarrar piezas?"]["contexto"]["puede_agarrar"] is True

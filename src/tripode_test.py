@@ -12,11 +12,18 @@ import cv2
 import numpy as np
 import pytest
 
+import hoja_robot
 import malla
 import malla_vista
 import tripode
 from detector_piezas import Deteccion
-from malla_test import _cuadro, _malla_real, _ver
+from malla_test import (
+    _cuadro,
+    _esquinas_caso_real,
+    _malla_caso_real,
+    _malla_real,
+    _ver,
+)
 from odometria import Odometria
 from tripode import ConflictoVideo, Tripode, TripodeNoDisponible
 
@@ -42,6 +49,9 @@ FIN_OCULTACION = 50
 TURNOS_ENTRADA = 70
 FRECUENCIA_ENTRADA = 10
 RUIDO_ENTRADA_CM = 0.4
+DESPLAZAMIENTO_SALTO_PX = 40.0
+PASO_RELOJ_PRUEBA_S = 0.1
+RUEDAS_PARADAS = {"x.vel": 0.0, "y.vel": 0.0, "theta.vel": 0.0}
 PIEZA = Deteccion("2x4 verde", 0.9, (100, 100, 140, 120))
 
 
@@ -306,7 +316,7 @@ def test_postura_al_capturar_sin_mirar_el_video(camara, monkeypatch):
     dispositivo._capturar(camara, gestor)
     robot, instante = dispositivo.postura_robot()
     assert instante == 1.0
-    assert robot.y == pytest.approx(65.5)
+    assert robot.y == pytest.approx(67.1)
     assert dispositivo.lectura_navegacion().caja.x == pytest.approx(45)
     del vistos[malla.ID_ROBOT]
     dispositivo._capturar(camara, gestor)
@@ -506,6 +516,9 @@ def _preparar_entorno_malla(tmp_path, monkeypatch, guardar_inicial=True):
     if guardar_inicial:
         malla.guardar(inicial, ruta_malla)
     monkeypatch.setattr(malla_vista, "RUTA_MALLA", ruta_malla)
+    monkeypatch.setattr(
+        malla_vista, "RUTA_HOJA_ROBOT", tmp_path / hoja_robot.NOMBRE_ARCHIVO
+    )
     monkeypatch.setattr(malla_vista, "FOTOGRAMAS_CALIBRACION", CALIBRACION_PRUEBA)
     monkeypatch.setattr(malla_vista, "PERIODO_VISTA_S", PERIODO_PRUEBA_S)
     monkeypatch.setattr(tripode, "FOTOGRAMAS_CONFIRMACION_MALLA", CONFIRMACION_PRUEBA)
@@ -1171,3 +1184,227 @@ def test_simulacion_entrada_igual_con_parpadeo_o_robot(camara, monkeypatch, tapa
     print(f"Robot tapando={tapada}, {cambios} asignaciones indebidas")
     assert cambios == 0
     assert {vista.pieza.numero for vista in rotuladas} == {1, 2}
+
+
+def _entorno_deformacion(camara, monkeypatch):
+    calculada = _malla_caso_real()
+    escena = malla_vista.construir_escena(calculada)
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    ruedas = Odometria()
+    dispositivo = Tripode(fuente=camara.abrir, odometria=ruedas)
+    dispositivo._detector = Mock()
+    dispositivo._detector.actualizar.return_value = ()
+    estado_vistos = {"actual": _ver(calculada)}
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: estado_vistos["actual"])
+    return dispositivo, gestor, estado_vistos
+
+
+def _vistos_robot_plano(calculada, rumbo):
+    vistos = _ver(calculada)
+    forma = (malla.LADO_ROBOT_CM, malla_vista.ALTURA_ROBOT_CM)
+    vistos[malla.ID_ROBOT] = calculada.a_pixel(_cuadro((113, 69), rumbo, forma))
+    return vistos
+
+
+def test_hoja_plana_en_varios_rumbos_no_avisa(camara, monkeypatch):
+    dispositivo, gestor, estado_vistos = _entorno_deformacion(camara, monkeypatch)
+    calculada = gestor.escena.calculada
+    for rumbo in (0, 30, 45, 90, -135):
+        estado_vistos["actual"] = _vistos_robot_plano(calculada, rumbo)
+        for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT + 1):
+            dispositivo._capturar(camara, gestor)
+            assert dispositivo.estado()["malla_vigente"] is True
+            assert dispositivo.estado()["aruco_robot_deformado"] is False
+
+
+def test_aruco_deformado_sostenido_avisa_y_desaparece(camara, monkeypatch):
+    dispositivo, gestor, estado_vistos = _entorno_deformacion(camara, monkeypatch)
+    calculada = gestor.escena.calculada
+    plano = _vistos_robot_plano(calculada, 0)
+    deformado = {**_ver(calculada), malla.ID_ROBOT: _esquinas_caso_real()}
+    estado_vistos["actual"] = deformado
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+    estado_vistos["actual"] = plano
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+    estado_vistos["actual"] = deformado
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT - 1):
+        dispositivo._capturar(camara, gestor)
+        assert dispositivo.estado()["aruco_robot_deformado"] is False
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is True
+    assert dispositivo.estado()["malla_vigente"] is True
+    assert dispositivo.lectura_navegacion().robot is not None
+    estado_vistos["actual"] = plano
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT):
+        dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+
+
+def test_robot_sin_ver_no_avisa_y_limpia_aviso(camara, monkeypatch):
+    dispositivo, gestor, estado_vistos = _entorno_deformacion(camara, monkeypatch)
+    calculada = gestor.escena.calculada
+    sin_robot = _ver(calculada)
+    deformado = {**sin_robot, malla.ID_ROBOT: _esquinas_caso_real()}
+    estado_vistos["actual"] = sin_robot
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT + 1):
+        dispositivo._capturar(camara, gestor)
+        assert dispositivo.estado()["aruco_robot_deformado"] is False
+    estado_vistos["actual"] = deformado
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT):
+        dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is True
+    estado_vistos["actual"] = sin_robot
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT):
+        dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+
+
+def _capturar_con_ruedas_paradas(camara, monkeypatch):
+    dispositivo, gestor, estado_vistos = _entorno_deformacion(camara, monkeypatch)
+    reloj = Mock(return_value=0.0)
+    monkeypatch.setattr(tripode, "monotonic", reloj)
+
+    def capturar(vistos):
+        estado_vistos["actual"] = vistos
+        reloj.return_value += PASO_RELOJ_PRUEBA_S
+        dispositivo._odometria.anotar(RUEDAS_PARADAS, reloj.return_value)
+        dispositivo._capturar(camara, gestor)
+        return dispositivo.lectura_navegacion()
+
+    return dispositivo, gestor.escena.calculada, capturar
+
+
+def test_lecturas_rechazadas_por_odometria_no_activan_aviso(camara, monkeypatch):
+    dispositivo, calculada, capturar = _capturar_con_ruedas_paradas(camara, monkeypatch)
+    base = _ver(calculada)
+    plano = _vistos_robot_plano(calculada, 0)
+    for _ in range(3):
+        capturar(plano)
+    deformado = _esquinas_caso_real()
+    for turno in range(tripode.LECTURAS_DEFORMACION_ROBOT):
+        salto = DESPLAZAMIENTO_SALTO_PX * (1 if turno % 2 else -1)
+        lectura = capturar({**base, malla.ID_ROBOT: deformado + (salto, 0.0)})
+        assert lectura.seguimiento.estimado is True
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+
+
+def test_lecturas_estimadas_no_cortan_ni_limpian_la_racha(camara, monkeypatch):
+    dispositivo, calculada, capturar = _capturar_con_ruedas_paradas(camara, monkeypatch)
+    base = _ver(calculada)
+    deformado = _esquinas_caso_real()
+    real = {**base, malla.ID_ROBOT: deformado}
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT - 1):
+        capturar(real)
+    girado = np.roll(deformado, 1, axis=0)
+    salto = {**base, malla.ID_ROBOT: girado + (DESPLAZAMIENTO_SALTO_PX, 0.0)}
+    assert capturar(salto).seguimiento.estimado is True
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+    capturar(real)
+    assert dispositivo.estado()["aruco_robot_deformado"] is True
+    for turno in range(tripode.LECTURAS_DEFORMACION_ROBOT):
+        desvio = DESPLAZAMIENTO_SALTO_PX * (1 if turno % 2 else -1)
+        lectura = capturar({**base, malla.ID_ROBOT: girado + (desvio, 0.0)})
+        assert lectura.seguimiento.estimado is True
+    assert dispositivo.estado()["aruco_robot_deformado"] is True
+
+
+def _entorno_hoja_guardada(camara, monkeypatch, forma):
+    calculada = _malla_caso_real()
+    escena = malla_vista.construir_escena(calculada, forma_robot=forma)
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    dispositivo = Tripode(fuente=camara.abrir, odometria=Odometria())
+    dispositivo._detector = Mock()
+    dispositivo._detector.actualizar.return_value = ()
+    estado_vistos = {"actual": _ver(calculada)}
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: estado_vistos["actual"])
+    return dispositivo, gestor, estado_vistos
+
+
+def _esquinas_hoja(calculada, alturas):
+    estado = np.array([65.0, 65.0, np.radians(20.0)])
+    return calculada.a_pixel(hoja_robot._puntos_mundo(estado, np.asarray(alturas)))
+
+
+def test_hoja_guardada_encaje_malo_sostenido_avisa_y_desaparece(camara, monkeypatch):
+    forma = hoja_robot.FormaHoja((12.6, 12.1, 10.4, 10.8))
+    dispositivo, gestor, estado_vistos = _entorno_hoja_guardada(
+        camara, monkeypatch, forma
+    )
+    calculada = gestor.escena.calculada
+    base = _ver(calculada)
+    bueno = _esquinas_hoja(calculada, forma.alturas)
+    movido = _esquinas_hoja(calculada, (9.0, 9.0, 9.0, 9.0))
+    estado_vistos["actual"] = {**base, malla.ID_ROBOT: bueno}
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT + 1):
+        dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+    assert dispositivo.estado()["aruco_robot_movido"] is False
+    assert dispositivo.lectura_navegacion().robot.angulo == pytest.approx(20.0, abs=0.2)
+    estado_vistos["actual"] = {**base, malla.ID_ROBOT: movido}
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT - 1):
+        dispositivo._capturar(camara, gestor)
+        assert dispositivo.estado()["aruco_robot_movido"] is False
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_movido"] is True
+    assert dispositivo.estado()["aruco_robot_deformado"] is False
+    estado_vistos["actual"] = {**base, malla.ID_ROBOT: bueno}
+    for _ in range(tripode.LECTURAS_DEFORMACION_ROBOT):
+        dispositivo._capturar(camara, gestor)
+    assert dispositivo.estado()["aruco_robot_movido"] is False
+
+
+def test_hoja_guardada_lectura_absurda_se_descarta_sin_excepcion(camara, monkeypatch):
+    forma = hoja_robot.FormaHoja((12.6, 12.1, 10.4, 10.8))
+    dispositivo, gestor, estado_vistos = _entorno_hoja_guardada(
+        camara, monkeypatch, forma
+    )
+    base = _ver(gestor.escena.calculada)
+    estado_vistos["actual"] = {**base, malla.ID_ROBOT: np.full((4, 2), np.nan)}
+    dispositivo._capturar(camara, gestor)
+    assert dispositivo.lectura_navegacion().robot is None
+    assert dispositivo.estado()["aruco_robot_movido"] is False
+
+
+def test_piezas_fuera_en_lectura_solo_si_hay_deteccion_nueva(camara, monkeypatch):
+    dispositivo, gestor = _captura_numerada(camara, monkeypatch)
+    dentro = _deteccion_en(gestor.escena.calculada, (15, 15))
+    fuera = _deteccion_en(gestor.escena.calculada, (-15, 45))
+    detecciones = [fuera, dentro]
+    dispositivo._detector.actualizar.return_value = detecciones
+    dispositivo._capturar(camara, gestor)
+    lectura = dispositivo.lectura_navegacion()
+    assert len(lectura.piezas_fuera) == 1
+    assert lectura.piezas_fuera[0].casilla == malla_vista.FUERA
+    assert lectura.piezas_fuera[0].etiqueta == "2x4 verde"
+    assert lectura.piezas_fuera[0].numero is None
+    assert lectura.piezas_fuera[0].punto == pytest.approx((-15, 45), abs=1.5)
+    assert [pieza.casilla for pieza in lectura.piezas_nuevas] == ["B2"]
+    assert [pieza.casilla for pieza in dispositivo.piezas()] == ["B2"]
+    dispositivo._capturar(camara, gestor)
+    repetida = dispositivo.lectura_navegacion()
+    assert repetida.piezas_nuevas is None
+    assert repetida.piezas_fuera is None
+    dispositivo._detector.actualizar.return_value = [dentro]
+    dispositivo._capturar(camara, gestor)
+    solo_dentro = dispositivo.lectura_navegacion()
+    assert solo_dentro.piezas_fuera == ()
+    assert [pieza.casilla for pieza in solo_dentro.piezas_nuevas] == ["B2"]
+    dispositivo._detector.actualizar.return_value = tripode.AVISO_DETECTOR
+    dispositivo._capturar(camara, gestor)
+    sin_datos = dispositivo.lectura_navegacion()
+    assert sin_datos.piezas_nuevas is None
+    assert sin_datos.piezas_fuera is None
+
+
+def test_solo_pieza_fuera_no_entra_en_nuevas_ni_en_piezas(camara, monkeypatch):
+    dispositivo, gestor = _captura_numerada(camara, monkeypatch)
+    fuera = _deteccion_en(gestor.escena.calculada, (-15, 45))
+    dispositivo._detector.actualizar.return_value = [fuera]
+    dispositivo._capturar(camara, gestor)
+    lectura = dispositivo.lectura_navegacion()
+    assert len(lectura.piezas_fuera) == 1
+    assert lectura.piezas_fuera[0].casilla == malla_vista.FUERA
+    assert lectura.piezas_nuevas == ()
+    assert dispositivo.piezas() == ()

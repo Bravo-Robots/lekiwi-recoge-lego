@@ -21,6 +21,16 @@ DESPLAZAMIENTO_ARUCO_CM = 20
 ERROR_CENTRO_MAXIMO_PX = 1.0
 PIXELES_POR_CM = 12
 ORIGEN_CM = 60
+FACTOR_ESCALA_REAL = 1920 / 1120
+ORIGEN_RECORTE_REAL = (1085 - 433, 805 - 434)
+ESCALA_RECORTE_REAL = 10.0
+ESQUINAS_RECORTE_REAL = ((168, 178), (498, 178), (438, 328), (78, 325))
+ALTURA_ROBOT_REAL_CM = 9.0
+DEFORMACION_REAL_ESPERADA = 21.57
+TOLERANCIA_PLANO_GRADOS = 0.05
+TOLERANCIA_REAL_GRADOS = 0.1
+RUMBOS_PRUEBA = (0, 30, 45, 90, -135)
+POSICIONES_PRUEBA = ((15, 15), (65, 65), (115, 115))
 
 
 # --- Internas ---
@@ -62,6 +72,42 @@ def _ver(real, ruido=0.0):
 
 def _tripode_movido():
     return _malla_real((95, -140, 155))
+
+
+def _malla_caso_real():
+    return malla.Malla(
+        focal=1412.2616416374,
+        distorsion=-0.34949771102741817,
+        giro=[1.9669153342360728, -0.02572467064197398, 0.05480341888743463],
+        traslacion=[-70.72672628156741, 60.27411874046014, 197.86869642050027],
+        centros={
+            3: [0.0, 0.0],
+            2: [129.93135870167785, 0.0],
+            1: [133.5446961171292, 128.27244190695126],
+            0: [-0.8051462450444765, 128.6076779686451],
+        },
+        error_pixeles=0.9520568522949502,
+        angulos={
+            3: 0.6070974802007918,
+            2: -0.9361150278241026,
+            1: 0.2218632386107074,
+            0: 0.0716544653627019,
+        },
+    )
+
+
+def _esquinas_caso_real():
+    origen_x, origen_y = ORIGEN_RECORTE_REAL
+    return np.array(
+        [
+            (
+                (origen_x + x / ESCALA_RECORTE_REAL) * FACTOR_ESCALA_REAL,
+                (origen_y + y / ESCALA_RECORTE_REAL) * FACTOR_ESCALA_REAL,
+            )
+            for x, y in ESQUINAS_RECORTE_REAL
+        ],
+        float,
+    )
 
 
 def _pintar(real, identificador, cuadro):
@@ -322,6 +368,36 @@ class MallaTest(unittest.TestCase):
             np.testing.assert_allclose(
                 malla.cargar(ruta).camara(), _malla_real().camara()
             )
+
+    def test_deformacion_hoja_plana_en_varios_rumbos(self):
+        calculada = _malla_caso_real()
+        forma = (malla.LADO_ROBOT_CM, ALTURA_ROBOT_REAL_CM)
+        for centro in POSICIONES_PRUEBA:
+            for angulo in RUMBOS_PRUEBA:
+                esquinas = calculada.a_pixel(_cuadro(centro, angulo, forma))
+                self.assertLess(
+                    malla.deformacion(calculada, esquinas, ALTURA_ROBOT_REAL_CM),
+                    TOLERANCIA_PLANO_GRADOS,
+                )
+
+    def test_deformacion_caso_real_y_orden_esquinas(self):
+        calculada = _malla_caso_real()
+        esquinas = _esquinas_caso_real()
+        for variante in (
+            esquinas,
+            np.roll(esquinas, 1, axis=0),
+            np.roll(esquinas, 2, axis=0),
+            esquinas[::-1],
+        ):
+            self.assertAlmostEqual(
+                malla.deformacion(calculada, variante, ALTURA_ROBOT_REAL_CM),
+                DEFORMACION_REAL_ESPERADA,
+                delta=TOLERANCIA_REAL_GRADOS,
+            )
+        self.assertEqual(
+            malla.deformacion(calculada, np.zeros((4, 2)), ALTURA_ROBOT_REAL_CM),
+            malla.ANGULO_RECTO_GRADOS,
+        )
 
 
 # --- Punto de entrada ---

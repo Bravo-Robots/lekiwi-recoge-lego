@@ -64,7 +64,7 @@ class Gesto:
 
     @cached_property
     def segundos(self) -> float:
-        return sum(map(len, self._tramos(_a_postura(NATURAL)))) / FPS
+        return sum(map(len, self._tramos(a_postura(NATURAL)))) / FPS
 
     def trayectoria(self, partida: dict, ver: Callable[[], dict]) -> Iterator[dict]:
         """Una postura por ciclo desde `partida`, la última orden que recibió el brazo.
@@ -91,7 +91,7 @@ class Gesto:
         cierre[:] = np.maximum(NATURAL[-1], np.minimum.accumulate(cierre))
         ida = np.vstack([origen, plegado, puntos[: self.abierta + 1]])
         vuelta = np.vstack([puntos[self.abierta :], NATURAL])
-        return [list(map(_a_postura, _despacio(tramo))) for tramo in (ida, vuelta)]
+        return [list(map(a_postura, despacio(tramo))) for tramo in (ida, vuelta)]
 
 
 class Ensenanza:
@@ -119,7 +119,7 @@ class Ensenanza:
 # --- Internas ---
 
 
-def _a_postura(fila):
+def a_postura(fila):
     return dict(zip(ARTICULACIONES, map(float, fila)))
 
 
@@ -147,7 +147,7 @@ def _esperar_abierta(orden, ver):
     raise FalloBrazo("La pinza no se ha abierto del todo. Mira si la pieza la frena.")
 
 
-def _despacio(camino):
+def despacio(camino):
     """El mismo camino sin esperas ni pasar de VELOCIDAD_BRAZO en ninguna articulación."""
     cambios = np.abs(np.diff(camino, axis=0)).max(1)
     tiempos = np.append(0, np.cumsum(cambios / VELOCIDAD_BRAZO))

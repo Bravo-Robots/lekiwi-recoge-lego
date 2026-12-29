@@ -257,7 +257,7 @@ class Simulador:
 def _control_manual(lectura):
     motor = Mock()
     motor.estado.return_value = {"fase": "listo"}
-    tripode = Mock()
+    tripode = Mock(piezas=Mock(return_value=()))
     tripode.lectura_navegacion.return_value = lectura
     control = Navegacion(
         motor,
@@ -1874,6 +1874,130 @@ def test_a_ciegas_no_corre_ni_se_acerca_a_la_caja():
     assert distancia > modulo_viaje.SEPARACION_RAPIDA_CM - 5
 
 
+def _tapado_ante_la_caja(distancia, lateral=0.0):
+    x = CAJA.x - distancia * EJE_CAJA[0] - lateral * EJE_CAJA[1]
+    y = CAJA.y - distancia * EJE_CAJA[1] + lateral * EJE_CAJA[0]
+    # Encima de la caja el trípode ya no la ve: la recuerda de cuando el robot llegaba.
+    simulador = _con_ruedas(ESPERA, caja=CAJA)
+    simulador.robot, simulador.ruedas = Postura(x, y, RUMBO_CAJA), Odometria()
+    simulador.avanzar(1)
+    simulador._tapado = lambda: True
+    while not simulador.lectura.seguimiento.estimado:
+        simulador.avanzar(0.1)
+    return simulador
+
+
+@pytest.mark.parametrize("distancia", [2, 8, 22, 27])
+@pytest.mark.parametrize("destino", ["H7", "H3", "I10", "K3"])
+def test_a_ciegas_sale_de_la_caja_sin_acercarse(distancia, destino):
+    simulador = _tapado_ante_la_caja(distancia)
+    simulador.control.ir(destino)
+    cerca = math.inf
+    while simulador.control.estado()["activo"]:
+        simulador.avanzar(0.1)
+        cerca = min(cerca, _distancia_real(simulador, CENTRO_CAJA))
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+    assert cerca > distancia - modulo_viaje.RADIO_LLEGADA_CM - 1
+
+
+def _comprobar_sin_giros_junto_a_la_caja(simulador):
+    """A ciegas: ni gira a menos de 30 cm de la caja ni se le acerca más que al empezar."""
+    antes = _distancia_real(simulador, CENTRO_CAJA)
+    while simulador.control.estado()["activo"]:
+        simulador.avanzar(navegacion.PERIODO_CONTROL_S)
+        separacion = _distancia_real(simulador, CENTRO_CAJA)
+        if not simulador.lectura.seguimiento.estimado:
+            continue
+        assert separacion > min(antes, modulo_viaje.SEPARACION_MINIMA_CM) - 1
+        if separacion < modulo_viaje.SEPARACION_RAPIDA_CM - 1:
+            assert simulador.orden[2] == 0
+
+
+@pytest.mark.parametrize("distancia", [2, 12, 22])
+@pytest.mark.parametrize(
+    "paso",
+    [
+        {"accion": "ir", "casilla": "H7", "giro": 90},
+        {"accion": "acercarse", "tamano": "2x4", "color": "verde"},
+    ],
+)
+def test_a_ciegas_no_gira_hasta_estar_lejos_de_la_caja(distancia, paso):
+    simulador = _tapado_ante_la_caja(distancia)
+    centro = malla_vista.centro_casilla(MALLA, "H3")
+    simulador.vistas = (PiezaSituada("2x4 verde", "H3", *centro, 1),)
+    simulador.control.ejecutar([paso])
+    _comprobar_sin_giros_junto_a_la_caja(simulador)
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+
+
+@pytest.mark.parametrize("distancia", [2, 12, 22])
+@pytest.mark.parametrize("casilla", ["L12", "K3", "G11"])
+def test_tapado_de_cara_a_la_caja_llega_a_una_pieza_cercana(distancia, casilla):
+    simulador = _tapado_ante_la_caja(distancia)
+    # Al girarse, el brazo deja de tapar el ArUco.
+    simulador._tapado = lambda: (
+        abs(modulo_viaje._error_angular(simulador.robot, RUMBO_CAJA)) < 40
+    )
+    centro = malla_vista.centro_casilla(MALLA, casilla)
+    simulador.vistas = (PiezaSituada("2x4 verde", casilla, *centro, 1),)
+    simulador.control.ejecutar([{"accion": "acercarse", "color": "verde"}])
+    _comprobar_sin_giros_junto_a_la_caja(simulador)
+    assert simulador.control.estado()["mensaje"] == "Destino alcanzado."
+
+
+@pytest.mark.parametrize(
+    "caja, robot, tramos",
+    [
+        pytest.param((30, 69), (28, 69), ["SALIDA", "MARCHA", "GIRO"], id="borde"),
+        pytest.param((30, 69), (9, 69), ["SALIDA", "MARCHA", "GIRO"], id="a-21-cm"),
+        pytest.param((30, 69), (1, 69), ["MARCHA", "GIRO"], id="ya-fuera"),
+        pytest.param((45, 5), (43, 5), ["SALIDA", "MARCHA", "GIRO"], id="aruco"),
+        pytest.param(
+            (60, 69), (58, 69), ["SALIDA", "GIRO", "MARCHA", "GIRO"], id="cabe"
+        ),
+    ],
+)
+def test_a_ciegas_si_no_cabe_la_salida_larga_usa_la_corta(caja, robot, tramos):
+    lectura = LecturaNavegacion(
+        0.0,
+        MALLA,
+        Postura(*robot, 0),
+        Postura(*caja, 90),
+        seguimiento=modulo_viaje.Seguimiento(estimado=True),
+    )
+    ruta = modulo_viaje._Ruta(lectura).hasta_punto(lectura.robot, (robot[0], 105), 90)
+    sin_codo = [tramo for tramo in ruta if tramo.nombre != modulo_viaje.CODO]
+    assert [tramo.nombre for tramo in sin_codo] == [
+        getattr(modulo_viaje, nombre) for nombre in tramos
+    ]
+
+
+@pytest.mark.parametrize(
+    "inicio, fin",
+    [
+        pytest.param((97, 69.8), (105, 85), id="se-arrima"),
+        pytest.param((108, 88), (115, 95), id="hacia-el-plano-de-la-caja"),
+        pytest.param((146, 80), (146, 58), id="por-detras"),
+    ],
+)
+def test_a_ciegas_eso_no_es_apartarse_de_la_caja(inicio, fin):
+    lectura = LecturaNavegacion(0.0, MALLA, Postura(*inicio, RUMBO_CAJA), CAJA)
+    assert not modulo_viaje._Ruta(lectura).libra_la_caja(inicio, fin, 0)
+
+
+@pytest.mark.parametrize(
+    "ordenar",
+    [
+        lambda control: control.ir("Depósito"),
+        lambda control: control.girar(GIRO_DERECHA),
+    ],
+)
+def test_a_ciegas_junto_a_la_caja_ni_entra_ni_gira(ordenar):
+    simulador = _tapado_ante_la_caja(22)
+    with pytest.raises(ViajeRechazado, match="ver el ArUco"):
+        ordenar(simulador.control)
+
+
 @pytest.mark.parametrize("velocidad", [5, 10, 15])
 def test_velocidad_acota_el_viaje_y_llega_igual(velocidad):
     simulador = Simulador(INICIO)
@@ -2197,7 +2321,8 @@ def test_desde_la_caja_hay_viaje_a_las_piezas_de_delante(casilla):
     centro = malla_vista.centro_casilla(MALLA, casilla)
     lectura = LecturaNavegacion(0.0, MALLA, replace(CAJA, angulo=RUMBO_CAJA), CAJA)
     pieza = PiezaSituada("2x4 morado", casilla, *centro)
-    assert modulo_viaje.Viaje(lectura, pieza, 0.0).tramo.nombre == modulo_viaje.SALIDA
+    viaje = modulo_viaje.Viaje(lectura, modulo_viaje.AntePieza(pieza), 0.0)
+    assert viaje.tramo.nombre == modulo_viaje.SALIDA
 
 
 def _hasta_la_pieza(simulador, punto):
@@ -2235,6 +2360,45 @@ def test_acercarse_no_pisa_la_pieza_ni_sale_de_la_malla(inicio, pieza, caja, vel
     else:
         assert cerca > malla_vista.DIAMETRO_BASE_CM / 2 + 2
         _comprobar_ante(simulador, pieza)
+
+
+@pytest.mark.parametrize(
+    "estorbos, desvio",
+    [
+        pytest.param([], 0, id="libre"),
+        pytest.param([(65, 47)], 30, id="una-delante"),
+        pytest.param([(65, 47), (73, 52)], -30, id="tambien-a-un-lado"),
+        pytest.param([(65, 80), (90, 65)], 0, id="detras-y-al-lado"),
+        pytest.param([(66, 64)], 0, id="la-misma-vista-dos-veces"),
+    ],
+)
+def test_llega_a_la_pieza_por_donde_no_hay_otras(estorbos, desvio):
+    pieza = PiezaSituada("2x4 morado", "G7", 65, 65)
+    otras = tuple(PiezaSituada("2x2 azul", "G6", *punto) for punto in estorbos)
+    lectura = LecturaNavegacion(0.0, MALLA, Postura(65, 10, 90), None)
+    viaje = modulo_viaje.Viaje(lectura, modulo_viaje.AntePieza(pieza, otras), 0.0)
+    rumbo = (viaje.tramos or [viaje.tramo])[-1].rumbo
+    assert rumbo == pytest.approx(90 + desvio)
+
+
+@pytest.mark.parametrize("estorbos, desvio", [([], 70), ([(82, 58)], -110)])
+def test_va_a_la_punta_que_le_piden_o_a_la_otra(estorbos, desvio):
+    pieza = PiezaSituada("2x4 blanco", "G7", 65, 65)
+    otras = tuple(PiezaSituada("2x2 azul", "G6", *punto) for punto in estorbos)
+    lectura = LecturaNavegacion(0.0, MALLA, Postura(65, 35, 90), None)
+    objetivo = modulo_viaje.AntePieza(pieza, otras, (70, -110, 0))
+    viaje = modulo_viaje.Viaje(lectura, objetivo, 0.0)
+    rumbo = (viaje.tramos or [viaje.tramo])[-1].rumbo
+    assert math.remainder(rumbo - 90 - desvio, 360) == pytest.approx(0)
+
+
+def test_acercarse_cuenta_con_las_demas_piezas():
+    simulador = _con_piezas(
+        Postura(65, 10, 90), ("2x4 morado", 65, 65), ("2x2 azul", 65, 47), caja=CAJA
+    )
+    simulador.control.ejecutar([{"accion": "acercarse", "color": "morado"}])
+    desvio = simulador.control._viaje.tramos[-1].rumbo - 90
+    assert abs(desvio) == pytest.approx(30, abs=1)
 
 
 def test_mirar_a_una_pieza_no_se_mueve_del_sitio():
@@ -2525,6 +2689,37 @@ def test_la_espera_wifi_no_cuenta_como_atasco_ni_borra_el_atasco_anterior():
     assert "progreso" in simulador.terminar()
     limite = modulo_viaje.PLAZO_PROGRESO_S + 1
     assert simulador.reloj() == pytest.approx(limite, abs=0.1)
+
+
+def test_solo_afina_la_colocacion_solicitada_con_robot_visible():
+    lectura = LecturaNavegacion(0, MALLA, INICIO, CAJA)
+    punto = (INICIO.x + 2, INICIO.y)
+    normal = modulo_viaje.Colocacion("Posición", punto)
+    precisa = replace(normal, radio_cm=modulo_viaje.RADIO_DEPOSITO_CM)
+    siguiente = replace(lectura, instante=PASO_LECTURA_S)
+    viaje = modulo_viaje.Viaje(lectura, normal, 0)
+    assert viaje.actualizar(siguiente, PASO_LECTURA_S) == PARADA
+    viaje = modulo_viaje.Viaje(lectura, precisa, 0)
+    assert viaje.actualizar(siguiente, PASO_LECTURA_S)[0] > 0
+    estimada = replace(siguiente, seguimiento=Seguimiento(estimado=True))
+    viaje = modulo_viaje.Viaje(lectura, precisa, 0)
+    assert viaje.actualizar(estimada, PASO_LECTURA_S) == PARADA
+
+
+def test_si_las_ruedas_no_afinan_la_parada_de_lectura_acepta_el_radio_normal():
+    lectura = LecturaNavegacion(0, MALLA, INICIO, CAJA)
+    objetivo = modulo_viaje.Colocacion(
+        "Leer la caja",
+        (INICIO.x + 2, INICIO.y),
+        radio_cm=modulo_viaje.RADIO_DEPOSITO_CM,
+    )
+    viaje = modulo_viaje.Viaje(lectura, objetivo, 0)
+    pasos = round(modulo_viaje.PLAZO_AFINAR_S / PASO_LECTURA_S)
+    with pytest.raises(modulo_viaje.Completado):
+        for paso in range(1, pasos + modulo_viaje.LECTURAS_LLEGADA):
+            ahora = paso * PASO_LECTURA_S
+            orden = viaje.actualizar(replace(lectura, instante=ahora), ahora)
+            assert (orden == PARADA) == (paso >= pasos)
 
 
 def _ante_la_caja(distancia=2.5):

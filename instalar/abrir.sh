@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Abre LeKiwi: arranca pi0.5 si hace falta, busca el robot y lanza la app.
+
+# --- Constantes ---
+AJUSTES="${LEKIWI_AJUSTES:-$HOME/.config/lekiwi/equipo.env}"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLAVES_CONOCIDAS="$HOME/.ssh/known_hosts"
+TIPO_CLAVE="ssh-ed25519"
+PING_UNO=(-c1 -W1)
+ULTIMO_HOST=254
+PUERTO_AGARRE=7447
+SESION_AGARRE="servir_agarre_pi05"
+
+# --- Estado ---
+AGARRE_PROPIO=""
+
+# --- Internas ---
+direccion_por_mac() {
+  local candidata
+  for candidata in $(ip -4 neigh show | awk -v mac="$1" 'tolower($5) == mac { print $1 }'); do
+    ping "${PING_UNO[@]}" "$candidata" >/dev/null 2>&1 && { echo "$candidata"; return 0; }
+  done
+  return 1
+}
+
+# shortcut: solo redes domésticas de 254 equipos; en una más grande, escribir la dirección a mano.
+barrer_red() {
+  local propia host
+  propia="$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')"
+  [ -n "$propia" ] || propia="$(hostname -I | awk '{ print $1 }')"
+  [ -n "$propia" ] || return 1
+  for host in $(seq 1 "$ULTIMO_HOST"); do
+    ping "${PING_UNO[@]}" "${propia%.*}.$host" >/dev/null 2>&1 &
+  done
+  wait
+}
+
+buscar_robot() {
+  ping "${PING_UNO[@]}" "$ROBOT_IP" >/dev/null 2>&1
+  direccion_por_mac "$ROBOT_MAC" && return 0
+  echo "Buscando el robot en la red..." >&2
+  barrer_red
+  direccion_por_mac "$ROBOT_MAC"
+}
+
+clave_guardada() {
+  ssh-keygen -F "$1" -f "$CLAVES_CONOCIDAS" 2>/dev/null |
+    awk -v tipo="$TIPO_CLAVE" '$2 == tipo { print $3; exit }'
+}
+
+# El router puede darle otra dirección: solo se acepta si tiene la misma clave que el día de la instalación.
+reconocer_robot() {
+  local ip="$1" linea
+  [ -n "${ROBOT_CLAVE:-}" ] || { echo "No tengo la clave del robot. Repite la instalación."; return 1; }
+  [ "$(clave_guardada "$ip")" = "$ROBOT_CLAVE" ] && return 0
+  linea="$(ssh-keyscan -H -t "${TIPO_CLAVE#ssh-}" "$ip" 2>/dev/null | awk -v tipo="$TIPO_CLAVE" '$2 == tipo { print; exit }')"
+  [ "$(awk '{ print $3 }' <<<"$linea")" = "$ROBOT_CLAVE" ] || { echo "En $ip responde otro equipo, no tu robot."; return 1; }
+  # Esa dirección era antes de otro equipo; ssh-keygen deja copia en known_hosts.old.
+  ssh-keygen -R "$ip" -f "$CLAVES_CONOCIDAS" >/dev/null 2>&1
+  printf '\n%s\n' "$linea" >>"$CLAVES_CONOCIDAS"
+}
+
+arrancar_agarre() {
+  echo "Cargando el agarre (puede tardar unos minutos)..."
+  tmux has-session -t "=$SESION_AGARRE" 2>/dev/null || AGARRE_PROPIO=1
+  # Solo escucha en este ordenador: nadie más de la red puede usarlo.
+  DIRECCION_SERVIR=127.0.0.1 bash "$REPO/gx10/servir_agarre.sh" pi05 >/dev/null &&
+    timeout 2 bash -c "</dev/tcp/127.0.0.1/$PUERTO_AGARRE" 2>/dev/null && return 0
+  echo "El agarre no ha arrancado. Si otra persona tiene LeKiwi abierto en este ordenador, que lo cierre."
+  return 1
+}
+
+# Encendido ocuparía la gráfica y no dejaría abrirlo a otro usuario. Si ya estaba en marcha, no es nuestro.
+parar_agarre() { [ -z "$AGARRE_PROPIO" ] || tmux kill-session -t "=$SESION_AGARRE" 2>/dev/null; }
+
+abrir() {
+  local ip
+  # shellcheck disable=SC1090
+  source "$AJUSTES" 2>/dev/null || { echo "Falta la instalación en este usuario."; return 1; }
+  [ -e "$LEKIWI_CAMARA" ] || { echo "No veo la cámara del trípode. Conéctala por USB y vuelve a abrir LeKiwi."; return 1; }
+  export LEKIWI_CAMARA LEKIWI_ENTORNO
+  ip="$(buscar_robot)" || { echo "No encuentro el robot. ¿Está encendido y en esta misma wifi?"; return 1; }
+  reconocer_robot "$ip" || return 1
+  arrancar_agarre || return 1
+  # Un manejador propio (no ignorar): el hijo recibe Ctrl+C y esta terminal sigue abierta después.
+  trap ':' INT
+  cd "$REPO" && bash src/arrancar_teleop.sh "$ip" grabar
+}
+
+# --- Entrada ---
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  trap 'parar_agarre; exit 1' INT HUP TERM
+  abrir
+  parar_agarre
+  exec bash
+fi

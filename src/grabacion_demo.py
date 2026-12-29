@@ -467,6 +467,14 @@ class BrazoFalso:
             self._mensaje = "Movimiento parado."
             self._motor.acabar_gesto(completo=False)
 
+    parar = cancelar
+
+    def volviendo(self) -> bool:
+        return False
+
+    def plegar(self) -> bool:
+        return False
+
     def estado(self) -> SimpleNamespace:
         self._acabar_a_tiempo()
         return SimpleNamespace(fase=self._fase, motivo=self._mensaje, lleva_pieza=False)
