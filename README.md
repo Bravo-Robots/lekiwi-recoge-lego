@@ -48,6 +48,8 @@ Busca **LeKiwi** en tus aplicaciones. Deja espacio libre alrededor del robot y s
 
 **Escape para el robot** en cualquier momento. Al cerrar, el brazo se queda sin fuerza: sujétalo.
 
+Si hay una versión nueva, te lo pregunta al abrir: ENTER y se actualiza sola. Conserva tu IA, tu calibración y tus demostraciones.
+
 ### 5. La IA
 
 En la pestaña **Configuración**, añade un nombre, la dirección, la clave y el modelo de cualquier IA compatible con la API de OpenAI. Pulsa **Probar** y después **Guardar**. Puede ser una local y gratuita, como [Ollama](https://ollama.com) (`http://127.0.0.1:11434/v1`).

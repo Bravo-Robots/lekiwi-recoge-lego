@@ -18,6 +18,12 @@ readonly PYTORCH=("torch==2.14.1" "torchvision==0.29.1" "torchcodec==0.17.0")
 readonly PAQUETES=("lerobot[pi,remote,lekiwi,dataset]==0.7.0" "vosk==0.3.45" "starlette==1.10.0"
   "uvicorn==0.56.0" "websockets==17.4" "python-multipart==0.0.34")
 readonly PRUEBA_ENTORNO="import torch, transformers, sentencepiece, zenoh, msgpack, zmq, serial, vosk, starlette, uvicorn, websockets, cv2, lerobot; assert torch.cuda.is_available(), 'sin CUDA'"
+# Que se pueda importar no basta: una versión nueva de la app puede pedir otra de un paquete.
+readonly PRUEBA_VERSIONES="import re, sys
+from importlib.metadata import version
+for pedido in sys.argv[1:]:
+    nombre, numero = re.split(r'(?:\[.*\])?==', pedido)
+    assert version(nombre).split('+')[0] == numero, pedido"
 readonly ESPACIO_MINIMO_GB=35
 readonly MAC_RASPBERRY="^(2c:cf:67|d8:3a:dd|dc:a6:32|e4:5f:01|28:cd:c1|b8:27:eb|88:a2:9e)"
 readonly USUARIO_ROBOT="lekiwi"
@@ -62,16 +68,38 @@ comprobar_equipo() {
   bien "$grafica, $libre GB libres"
 }
 
-copiar_programa() {
+descargar_programa() {
   paso "2/7 Programa"
   [ ! -e "$DESTINO" ] || [ -e "$MARCA" ] || fallar "Ya existe $DESTINO y no lo puse yo. No lo toco."
   [ ! -e "$DETECTOR" ] || [ -e "$MARCA" ] || fallar "Ya existe $DETECTOR y no lo puse yo. No lo toco."
+  mkdir "$TEMPORAL/programa"
   wget -q "$PROGRAMA" -O "$TEMPORAL/lekiwi.tgz" || fallar "No he podido descargar el programa."
-  mkdir -p "$DESTINO" "$(dirname "$DETECTOR")"
-  touch "$MARCA"
-  # La calibración es de cada sitio: ni se hereda la nuestra ni se pisa la suya al repetir.
-  tar -xzf "$TEMPORAL/lekiwi.tgz" -C "$DESTINO" --no-same-owner --strip-components=1 --exclude='*/calibracion'
-  cp "$DESTINO/datos/piezas.torchscript" "$DETECTOR"
+  tar -xzf "$TEMPORAL/lekiwi.tgz" -C "$TEMPORAL/programa" --no-same-owner --strip-components=1
+  [ -s "$TEMPORAL/programa/VERSION" ] || fallar "La descarga no está completa. Repite la misma línea."
+}
+
+# El núcleo cambia una carpeta por la otra en un solo paso: ni un corte de luz deja la app a medias.
+intercambiar() {
+  python3 -c 'import ctypes, os, sys
+AQUI, INTERCAMBIAR = -100, 2
+uno, otro = map(os.fsencode, sys.argv[1:])
+sys.exit(ctypes.CDLL(None).renameat2(AQUI, uno, AQUI, otro, INTERCAMBIAR) != 0)' "$1" "$2"
+}
+
+# La calibración es de cada sitio: ni se hereda la nuestra ni se pisa la suya.
+colocar_programa() {
+  local nuevo="$1" copia="$TEMPORAL/copia"
+  mkdir -p "$copia" "$(dirname "$DETECTOR")"
+  [ ! -e "$DESTINO" ] || cp -a "$DESTINO/." "$copia"
+  tar -C "$nuevo" --exclude=./calibracion -cf - . | tar -xf - -C "$copia" --no-overwrite-dir
+  touch "$copia/$(basename "$MARCA")"
+  cp "$copia/datos/piezas.torchscript" "$DETECTOR.nuevo"
+  if [ -e "$DESTINO" ]; then
+    intercambiar "$copia" "$DESTINO" || fallar "No he podido colocar el programa. Sigue el que tenías."
+  else
+    mv -T "$copia" "$DESTINO"
+  fi
+  mv "$DETECTOR.nuevo" "$DETECTOR"
   bien "Copiado en $DESTINO"
 }
 
@@ -127,15 +155,22 @@ conectar_robot() {
   bien "Robot conectado"
 }
 
+entorno_listo() {
+  "$ENTORNO/bin/python" -c "$PRUEBA_VERSIONES" "${PYTORCH[@]}" "${PAQUETES[@]}" >/dev/null 2>&1 &&
+    "$ENTORNO/bin/python" -c "$PRUEBA_ENTORNO" "$@"
+}
+
+# shortcut: los paquetes se cambian en el entorno en uso; prepararlo aparte (varios GB) si una versión los cambia a menudo.
 crear_entorno() {
+  local detector="$1"
   paso "5/7 Programas de IA (varios GB, tarda). Desde aquí ya no hace falta que estés."
-  if ! "$ENTORNO/bin/python" -c "$PRUEBA_ENTORNO" >/dev/null 2>&1; then
+  if ! entorno_listo >/dev/null 2>&1; then
     "$ENTORNO/bin/python" -m pip --version >/dev/null 2>&1 || python3 -m venv "$ENTORNO"
     "$ENTORNO/bin/python" -m pip install "${PYTORCH[@]}" --index-url "$INDICE_PYTORCH"
     "$ENTORNO/bin/python" -m pip install "${PAQUETES[@]}"
-    "$ENTORNO/bin/python" -c "$PRUEBA_ENTORNO" || fallar "Los programas no han quedado bien. Repite la misma línea."
+    entorno_listo || fallar "Los programas no han quedado bien. Repite la misma línea."
   fi
-  "$ENTORNO/bin/python" -W ignore -c "import sys, torch, torchvision; torch.jit.load(sys.argv[1], map_location='cuda')" "$DETECTOR" ||
+  "$ENTORNO/bin/python" -W ignore -c "import sys, torch, torchvision; torch.jit.load(sys.argv[1], map_location='cuda')" "$detector" ||
     fallar "El detector de piezas no carga en esta gráfica."
   bien "Programas listos"
 }
@@ -183,23 +218,57 @@ Type=Application
 FIN
 }
 
-instalar() {
-  comprobar_equipo
+crear_temporal() {
   # En la carpeta personal y no en /tmp: así la voz se coloca con un cambio de nombre.
   TEMPORAL="$(mktemp -d "$HOME/.lekiwi-instalar.XXXXXX")"
   trap 'rm -rf "$TEMPORAL"' EXIT
-  copiar_programa
+}
+
+# Sin versión apuntada, al abrir se vuelve a ofrecer la actualización: por eso es lo último.
+apuntar_version() { cp "$DESTINO/VERSION" "$MARCA"; }
+
+# Lo comparte con abrir.sh: con la app abierta se cambiarían sus archivos con el robot en marcha.
+exigir_app_cerrada() {
+  mkdir -p -m 700 "$CARPETA_AJUSTES"
+  exec 9>"$CARPETA_AJUSTES/abierto.lock"
+  flock -n 9 || fallar "LeKiwi está abierto. Ciérralo y repite la misma línea."
+}
+
+# La lanza abrir.sh, que ya tiene el cerrojo. El programa va al final: si falla lo que necesita, se sigue con el de antes.
+actualizar() {
+  local nuevo="$1"
+  comprobar_equipo
+  crear_temporal
+  crear_entorno "$nuevo/datos/piezas.torchscript"
+  descargar_modelo
+  descargar_voz
+  paso "Programa"
+  colocar_programa "$nuevo"
+  apuntar_version
+}
+
+instalar() {
+  comprobar_equipo
+  exigir_app_cerrada
+  crear_temporal
+  descargar_programa
+  colocar_programa "$TEMPORAL/programa"
   elegir_camara
   conectar_robot
-  crear_entorno
+  crear_entorno "$DETECTOR"
   descargar_modelo
   descargar_voz
   guardar_ajustes
+  apuntar_version
   paso "Listo. Busca «LeKiwi» en tus aplicaciones."
 }
 
 # --- Entrada ---
 # En la última línea: una descarga cortada no ejecuta medio guion.
 if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
-  instalar
+  case "${1:-instalar}" in
+    instalar) instalar ;;
+    actualizar) actualizar "${2:?Falta la carpeta de la versión nueva}" ;;
+    *) fallar "No conozco la opción «$1»." ;;
+  esac
 fi

@@ -128,3 +128,8 @@
 - **Instalador en una línea** (`instalar/app.sh`): entorno, detector, modelo de agarre, voz, cámara, conexión con el robot e icono. `instalar/abrir.sh` busca el robot aunque cambie de dirección y solo lo acepta si tiene la misma clave que el día de la instalación.
 - El modelo pi0.5 y el detector de piezas pasan a ser públicos, con sus licencias.
 - Pendiente: probar esta versión con el robot e instalarla en un ordenador vacío, preparar la microSD de un robot nuevo, y que la propia app enseñe a calibrar la hoja del marcador.
+
+## 30-dic-2026 · Primera instalación en otro ordenador
+
+- **Instalado desde cero en un GX10** siguiendo la portada, sin fallos. Pendiente: probarlo con el robot.
+- **Actualización al abrir** (`instalar/actualizar.sh`): compara `VERSION` con la instalada, pregunta y cambia una carpeta por la otra en un solo paso, para que un corte no deje la app a medias. Para que llegue una versión hay que subir el número de `VERSION`.

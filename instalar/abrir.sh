@@ -64,7 +64,7 @@ arrancar_agarre() {
   echo "Cargando el agarre (puede tardar unos minutos)..."
   tmux has-session -t "=$SESION_AGARRE" 2>/dev/null || AGARRE_PROPIO=1
   # Solo escucha en este ordenador: nadie más de la red puede usarlo.
-  DIRECCION_SERVIR=127.0.0.1 bash "$REPO/gx10/servir_agarre.sh" pi05 >/dev/null &&
+  DIRECCION_SERVIR=127.0.0.1 bash "$REPO/gx10/servir_agarre.sh" pi05 >/dev/null 9>&- &&
     timeout 2 bash -c "</dev/tcp/127.0.0.1/$PUERTO_AGARRE" 2>/dev/null && return 0
   echo "El agarre no ha arrancado. Si otra persona tiene LeKiwi abierto en este ordenador, que lo cierre."
   return 1
@@ -84,13 +84,24 @@ abrir() {
   arrancar_agarre || return 1
   # Un manejador propio (no ignorar): el hijo recibe Ctrl+C y esta terminal sigue abierta después.
   trap ':' INT
-  cd "$REPO" && bash src/arrancar_teleop.sh "$ip" grabar
+  cd "$REPO" && bash src/arrancar_teleop.sh "$ip" grabar 9>&-
 }
 
 # --- Entrada ---
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  # Una ventana a la vez, y sin cambiar de versión con otra en marcha. El 9 no se hereda:
+  # el navegador o tmux lo dejarían cerrado para siempre.
+  if [ -z "${LEKIWI_ACTUALIZADO:-}" ]; then
+    mkdir -p -m 700 "$(dirname "$AJUSTES")"
+    exec 9>"$(dirname "$AJUSTES")/abierto.lock"
+  fi
+  flock -n 9 || { echo "LeKiwi ya está abierto en otra ventana."; exec bash 9>&-; }
+  if [ -z "${LEKIWI_ACTUALIZADO:-}" ] && bash "$REPO/instalar/actualizar.sh"; then
+    LEKIWI_ACTUALIZADO=1 exec bash "$REPO/instalar/abrir.sh"
+  fi
+  unset LEKIWI_ACTUALIZADO
   trap 'parar_agarre; exit 1' INT HUP TERM
   abrir
   parar_agarre
-  exec bash
+  exec bash 9>&-
 fi

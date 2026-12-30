@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -14,6 +15,7 @@ CARPETA = Path(__file__).resolve().parent
 MAC = "2c:cf:67:00:00:01"
 CLAVE = "AAAAC3NzaC1lZDI1NTE5AAAAIbuena"
 OTRO_EQUIPO = "AAAAC3NzaC1lZDI1NTE5AAAAIajena"
+VERSION = "2027.1.1\n"
 ORDENES = {
     "nvidia-smi": 'echo "GPU de prueba"',
     "tmux": 'echo "$*" >>"$HOME/tmux.txt"; case "$*" in has-session*) exit "${SIN_SESION:-1}";; esac',
@@ -23,7 +25,7 @@ ORDENES = {
     "ssh": 'mkdir -p "$HOME/.ssh"; echo "192.0.2.9 ssh-ed25519 $CLAVE_VISTA" >>"$HOME/.ssh/known_hosts"; case "$*" in *test*) exit "${SIN_PROGRAMA:-0}";; esac',
     "ssh-keyscan": 'echo "192.0.2.9 ssh-ed25519 $CLAVE_VISTA"',
     "ip": f'case "$*" in *neigh*) printf "192.0.2.9 dev x lladdr {MAC} REACHABLE\\n192.0.2.8 dev x lladdr {MAC} STALE\\n192.0.2.7 dev x lladdr 00:11:22:33:44:55 STALE\\n";; esac',
-    "wget": 'case "$*" in *lekiwi.tgz*) cp "$PAQUETES_DE_PRUEBA/lekiwi.tgz" "${@: -1}";; *voz.zip*) cp "$PAQUETES_DE_PRUEBA/voz.zip" "${@: -1}";; *) exit 1;; esac',
+    "wget": 'case "$*" in *lekiwi.tgz*) cp "$PAQUETES_DE_PRUEBA/lekiwi.tgz" "${@: -1}";; *voz.zip*) cp "$PAQUETES_DE_PRUEBA/voz.zip" "${@: -1}";; */VERSION*) echo "${PUBLICADA:-}";; *) exit 1;; esac',
 }
 
 
@@ -50,13 +52,14 @@ def casa(tmp_path):
     for ruta in (
         "datos/soltar.json",
         "datos/piezas.torchscript",
-        "instalar/abrir.sh",
         "calibracion/malla.json",
     ):
         (datos / ruta).parent.mkdir(parents=True, exist_ok=True)
-        (datos / ruta).write_bytes(
-            (CARPETA / "abrir.sh").read_bytes() if "abrir" in ruta else b"{}"
-        )
+        (datos / ruta).write_bytes(b"{}")
+    (datos / "instalar").mkdir()
+    for guion in ("abrir.sh", "actualizar.sh", "app.sh"):
+        (datos / "instalar" / guion).write_bytes((CARPETA / guion).read_bytes())
+    (datos / "VERSION").write_text(VERSION)
     with tarfile.open(tmp_path / "lekiwi.tgz", "w:gz") as paquete:
         paquete.add(datos, arcname="lekiwi-recoge-lego-main")
     return tmp_path
@@ -186,6 +189,115 @@ def test_ni_hereda_nuestra_calibracion_ni_pisa_la_suya(casa):
     malla.write_text("suya")
     assert _bash(casa, INSTALAR).returncode == 0
     assert malla.read_text() == "suya"
+
+
+@pytest.fixture
+def ya_instalado(casa):
+    assert _bash(casa, INSTALAR).returncode == 0
+    programa = casa / "casa nueva/lekiwi-recoge-lego"
+    (programa / "datos/soltar.json").write_text("de antes")
+    (programa / "calibracion").mkdir()
+    (programa / "calibracion/malla.json").write_text("suya")
+    (programa / "mis notas.txt").write_text("suyas")
+    (programa / ".instalado").write_text("1")
+    return programa
+
+
+def _contenido(carpeta):
+    return {
+        ruta.relative_to(carpeta): ruta.read_bytes()
+        for ruta in carpeta.rglob("*")
+        if ruta.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    "fallo",
+    [
+        "crear_entorno() { fallar x; }",
+        "descargar_modelo() { fallar x; }",
+        "tar() { command tar --version; return 130; }",
+        'cp() { command cp "$@"; kill -KILL $$; }',
+        "intercambiar() { return 1; }",
+    ],
+)
+def test_si_falla_la_actualizacion_queda_la_app_de_antes(casa, ya_instalado, fallo):
+    detector = casa / "casa nueva/lekiwi-datasets/yolo_piezas/pesos/piezas.torchscript"
+    detector.write_text("de antes")
+    antes = _contenido(ya_instalado)
+    hecho = _bash(casa, f'{fallo}; actualizar "{casa / "paquete"}"')
+    assert hecho.returncode != 0
+    assert _contenido(ya_instalado) == antes
+    assert detector.read_text() == "de antes"
+
+
+def test_actualiza_sin_buscar_el_robot_y_conserva_lo_del_usuario(casa, ya_instalado):
+    ya_instalado.chmod(0o700)
+    hecho = _bash(casa, f'actualizar "{casa / "paquete"}"')
+    assert hecho.returncode == 0, hecho.stdout + hecho.stderr
+    assert ya_instalado.stat().st_mode & 0o777 == 0o700
+    assert "Robot" not in hecho.stdout
+    assert (ya_instalado / "datos/soltar.json").read_text() == "{}"
+    assert (ya_instalado / ".instalado").read_text() == VERSION
+    assert (ya_instalado / "calibracion/malla.json").read_text() == "suya"
+    assert (ya_instalado / "mis notas.txt").read_text() == "suyas"
+    assert not list((casa / "casa nueva").glob(".lekiwi-instalar*"))
+    assert (casa / "paquete/calibracion/malla.json").exists()
+
+
+def _abrir(casa, ya_instalado, antes=":"):
+    orden = f'{antes}; printf "\\n" | bash "{ya_instalado}/instalar/abrir.sh"'
+    return _bash(casa, orden, PUBLICADA=VERSION.strip(), LEKIWI_AJUSTES="")
+
+
+def test_al_abrir_se_actualiza_una_vez_y_sigue_con_la_nueva(casa, ya_instalado):
+    (casa / "casa nueva/.config/lekiwi/equipo.env").unlink()
+    hecho = _abrir(casa, ya_instalado)
+    assert hecho.stdout.count("Hay una versión nueva") == 1, hecho.stdout + hecho.stderr
+    assert (ya_instalado / ".instalado").read_text() == VERSION
+    assert hecho.stdout.rstrip().endswith("Falta la instalación en este usuario.")
+
+
+def test_una_segunda_ventana_ni_abre_ni_actualiza(casa, ya_instalado):
+    cerrojo = casa / "casa nueva/.config/lekiwi/abierto.lock"
+    hecho = _abrir(casa, ya_instalado, f'exec 8>"{cerrojo}"; flock 8')
+    assert "ya está abierto" in hecho.stdout
+    assert (ya_instalado / ".instalado").read_text() == "1"
+
+
+def test_una_instalacion_a_medias_no_se_apunta_como_nueva(casa, ya_instalado):
+    assert _bash(casa, f"crear_entorno() {{ fallar x; }}; {INSTALAR}").returncode != 0
+    assert (ya_instalado / ".instalado").read_text() == "1"
+
+
+def test_un_paquete_sin_version_no_se_coloca(casa, ya_instalado):
+    antes = _contenido(ya_instalado)
+    sin_version = 'tar() { command tar "$@" && rm -f "$HOME"/.lekiwi-instalar.*/programa/VERSION; }'
+    hecho = _bash(casa, f"{sin_version}; {INSTALAR}")
+    assert hecho.returncode != 0 and "no está completa" in hecho.stderr
+    assert _contenido(ya_instalado) == antes
+
+
+def test_con_lekiwi_abierto_no_se_instala_encima(casa, ya_instalado):
+    antes = _contenido(ya_instalado)
+    cerrojo = casa / "casa nueva/.config/lekiwi/abierto.lock"
+    hecho = _bash(casa, f'exec 8>"{cerrojo}"; flock 8; {INSTALAR}')
+    assert hecho.returncode != 0 and "está abierto" in hecho.stderr
+    assert _contenido(ya_instalado) == antes
+
+
+@pytest.mark.parametrize(
+    "pedido, vale",
+    [
+        (f"pytest=={pytest.__version__}", True),
+        (f"pytest[dev]=={pytest.__version__}", True),
+        ("pytest==0.0.1", False),
+        ("paquete-que-no-existe==1.0", False),
+    ],
+)
+def test_un_paquete_de_otra_version_no_cuenta_como_listo(casa, pedido, vale):
+    orden = f'"{sys.executable}" -c "$PRUEBA_VERSIONES" "{pedido}"'
+    assert (_bash(casa, orden).returncode == 0) is vale
 
 
 def test_una_descarga_cortada_no_hace_nada(casa):
