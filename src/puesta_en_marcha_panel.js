@@ -150,10 +150,16 @@ function motivoHoja(hoja, errorLocal) {
   return "";
 }
 
+function hojaLista({ puestaEnMarcha, yolo }) {
+  return Boolean(puestaEnMarcha.hoja_aprendida)
+    && !puestaEnMarcha.hoja?.activo
+    && !yolo?.aruco_robot_movido;
+}
+
 function pintarHoja(nodosHoja, datos, estado) {
   const hoja = datos.puestaEnMarcha.hoja || {};
   const activa = Boolean(hoja.activo);
-  const hojaOk = Boolean(datos.puestaEnMarcha.hoja_aprendida) && !activa;
+  const hojaOk = hojaLista(datos);
   escribirSiCambia(nodosHoja.estado, (hojaOk ? "✓ " : "○ ") + TEXTO_HOJA);
   nodosHoja.item.classList.toggle("puesta-ok", hojaOk);
   nodosHoja.instruccion.hidden = hojaOk;
@@ -203,7 +209,7 @@ function montarPuestaEnMarcha(contenedor, acciones) {
     const iaOk = Boolean(datos.puestaEnMarcha.ia);
     const hoja = datos.puestaEnMarcha.hoja || {};
     const activa = Boolean(hoja.activo);
-    const hojaOk = Boolean(datos.puestaEnMarcha.hoja_aprendida) && !activa;
+    const hojaOk = hojaLista(datos);
     if (activa) estado.errorLocal = "";
     contenedor.hidden = sueloOk && iaOk && hojaOk;
     if (!contenedor.hidden) {

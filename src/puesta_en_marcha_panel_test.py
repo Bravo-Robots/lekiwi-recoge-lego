@@ -177,6 +177,33 @@ def test_se_oculta_cuando_todo_esta_listo_y_muestra_lo_que_falta() -> None:
     )
 
 
+def test_vuelve_a_ofrecer_aprender_si_se_mueve_el_marcador_del_robot() -> None:
+    _ejecutar_node(
+        """
+        const contenedor = document.createElement("section");
+        const panel = montarPuestaEnMarcha(contenedor, {
+          irAConfiguracion: () => {},
+          aprender: async () => ({ aceptada: true }),
+          parar: () => {},
+        });
+        const pintar = (movido) => panel.actualizar({
+          yolo: { disponible: true, malla_vigente: true, aruco_robot_movido: movido },
+          puestaEnMarcha: { ia: true, hoja_aprendida: true, hoja: { activo: false, fase: "inactivo" } },
+          bloqueado: false,
+          conectado: true,
+        });
+
+        pintar(true);
+        assert.strictEqual(contenedor.hidden, false);
+        assert.strictEqual(elementosPorId["puesta-boton-aprender"].hidden, false);
+        assert.ok(elementosPorId["puesta-estado-hoja"].textContent.startsWith("○"));
+
+        pintar(false);
+        assert.strictEqual(contenedor.hidden, true);
+        """
+    )
+
+
 def test_aprender_muestra_progreso_foco_en_parar_y_motivo_con_textcontent() -> None:
     _ejecutar_node(
         """

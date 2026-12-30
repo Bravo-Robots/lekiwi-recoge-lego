@@ -67,9 +67,24 @@ Es la que entiende tus órdenes. **Sin ella, el robot no recoge piezas:** solo v
 
 La gratuita es [Ollama](https://ollama.com) con el modelo `qwen3.5:9b`. Ocupa unos 7 GB de la memoria de la gráfica, además de los del agarre. En nuestro examen de 235 órdenes entendió 188 tal como se esperaba, en un segundo cada una. Su fallo más típico es acercarse a la pieza sin cogerla: repítelo con otras palabras.
 
-### 6. La primera vez
+### 6. La primera vez: los tres ✓
 
-En **Órdenes**, el recuadro **Puesta en marcha** dice qué falta y desaparece cuando está todo. Con el brazo plegado (si no lo está, pulsa **Llevar a reposo**), un metro libre alrededor y los cables sueltos, pulsa **Aprender**: el robot da una vuelta despacio y la deshace, para que la cámara aprenda cómo es su marcador.
+En **Órdenes**, el recuadro **Puesta en marcha** enseña tres marcas. Con ✓ en las tres, el recuadro desaparece y el robot está listo.
+
+| Marca | Cómo se consigue |
+|---|---|
+| **Los cuatro marcadores del suelo a la vista** | Sale sola cuando la cámara del trípode ve el 0, el 1, el 2 y el 3. Si dice «Se ven 3 de 4», destapa el que falte o mueve el trípode. |
+| **Una IA puesta** | Con el paso 5. |
+| **Marcador del robot aprendido** | Con el botón **Aprender**, como se explica aquí debajo. Solo hay que hacerlo una vez. Si más adelante la app avisa de que «El ArUco del robot se ha movido», vuelve a aparecer **Aprender**. |
+
+Para que la cámara aprenda cómo es el marcador 10 de tu robot:
+
+1. Quita las piezas del suelo, deja un metro libre alrededor y los cables sueltos.
+2. Si aparece el botón **Llevar a reposo**, púlsalo: con el brazo sin plegar, el robot no se mueve.
+3. Escribe «Ve a G7», que es el centro del suelo, y espera a que se quede quieto. Si no llega, ponlo tú en el centro.
+4. Pulsa **Aprender**. El robot da una vuelta despacio y la deshace. Si era la última marca que faltaba, el recuadro desaparece.
+
+**Escape** lo para sin guardar nada. Si algo falla, el motivo aparece debajo del botón: corrígelo y vuelve a pulsar **Aprender**.
 
 ## Órdenes
 
