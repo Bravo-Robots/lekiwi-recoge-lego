@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, redirect_stderr, suppress
 from dataclasses import asdict
 from pathlib import Path
@@ -71,8 +72,12 @@ SALTO_ROBOT = 10
 
 
 class Maestro:
+    is_connected = True
     posicion = 0.0
     falla = False
+
+    def disconnect(self):
+        self.is_connected = False
 
     def get_action(self):
         if self.falla:
@@ -222,23 +227,30 @@ def _fase(motor_actual, fase):
 
 
 @contextmanager
-def _sesion(carpeta, crear_host=Host):
+def _sesion(carpeta, crear_host=Host, *, admin=True):
     with ExitStack() as pila:
         host = crear_host()
         host.iniciar(pila)
         pila.enter_context(
             patch.object(motor, "ruta_estable", side_effect=lambda ruta: ruta)
         )
-        pila.enter_context(
+        conectar = pila.enter_context(
             patch.object(motor, "conectar_maestro", return_value=host.maestro)
         )
         grabador = motor.MotorGrabacion(motor.ConfigGrabacion(DIRECCION, carpeta))
+        if admin:
+            grabador.usar_leader(True)
         pila.callback(grabador.cerrar)
         grabador.iniciar()
         _esperar(lambda: grabador.fotograma("front") or grabador.estado()["mensaje"])
         _fase(grabador, "pausado")
-        _esperar(lambda: not grabador._impedimento_para_seguir())
+        if admin:
+            _esperar(lambda: not grabador._impedimento_para_seguir())
+        else:
+            _esperar(lambda: grabador._estables >= motor.IMAGENES_QUIETAS)
         yield grabador, host
+        if not admin:
+            conectar.assert_not_called()
 
 
 @contextmanager
@@ -368,6 +380,22 @@ class PruebasMotor(unittest.TestCase):
             self.assertEqual(estado["conteo"]["2x4"]["naranja"], 1)
             self.assertEqual(estado["ultimo_episodio"]["color"], "naranja")
             self.assertIsNone(estado["ficha_activa"])
+
+    def test_al_cerrar_termina_antes_el_cambio_de_demos(self):
+        empezado = threading.Event()
+
+        def _cambiar():
+            empezado.set()
+            time.sleep(DURACION_CORTA)
+
+        with (
+            ThreadPoolExecutor(max_workers=1) as otro,
+            _sesion(self.carpeta) as (grabador, _),
+        ):
+            cambio = otro.submit(grabador.cambiar_demos, _cambiar)
+            self.assertTrue(empezado.wait(DURACION_CORTA))
+            grabador.cerrar()
+            cambio.result(PLAZO)
 
     def test_control(self):
         grabador, host = self.enterContext(_sesion(self.carpeta))
@@ -955,6 +983,7 @@ class PruebasLecturasAleatorias(unittest.TestCase):
 
     def _preparar_motor(self, estado):
         grabador = motor.MotorGrabacion(motor.ConfigGrabacion(DIRECCION))
+        grabador.usar_leader(True)
         grabador._cliente = Mock()
         grabador._hilo = Mock()
         grabador._articulaciones = tuple(motor.RANGO_BRAZO)
@@ -1883,7 +1912,10 @@ class PruebasOrdenEnPausa(unittest.TestCase):
         self.grabador._articulaciones = tuple(motor.RANGO_BRAZO)
         self.grabador._hilo = Mock()
         self.grabador._maestro = None
+        self.grabador.usar_leader(True)
+        self.grabador._leader_habilitado = True
         self.enviar = self.grabador._cliente.send_action
+        self.enterContext(patch.object(motor, "ruta_estable", return_value="simulado"))
         self.enterContext(patch.object(motor, "_imagenes", return_value={}))
         for _ in range(motor.IMAGENES_QUIETAS):
             self._paso()
@@ -1902,6 +1934,419 @@ class PruebasOrdenEnPausa(unittest.TestCase):
         self._paso()
         self._paso()
         self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+
+    def _desplegar_sin_admin(self):
+        self.grabador.usar_leader(False)
+        self.postura[HOMBRO] = -70
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self.assertTrue(self.grabador.estado()["necesita_reposo"])
+        self.assertFalse(self.grabador.estado()["reconexion"]["disponible"])
+        self.assertNotIn(motor.LEADER, self.grabador._cortes)
+        self.enviar.assert_not_called()
+
+    def test_reposo_usa_lectura_final_y_conserva_presion(self):
+        self.postura[motor.PINZA] = PIEZA
+        self.grabador._orden = self.postura | {motor.PINZA: 1.5}
+        self._desplegar_sin_admin()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Llevar a reposo"):
+            self.grabador.activar_seguimiento()
+        planificar = Mock(return_value=[])
+        self.grabador.llevar_a_reposo(planificar)
+        self.postura[HOMBRO] += motor.VAIVEN_MAXIMO / 2
+        self._paso()
+        esperada = self.postura | {motor.PINZA: 1.5}
+        self.enviar.assert_called_once_with(esperada | motor.BASE_QUIETA)
+        self.assertEqual(planificar.call_args.args[0], esperada)
+
+    def test_reposo_exige_quietud_al_pulsar(self):
+        self._desplegar_sin_admin()
+        self.postura[HOMBRO] += motor.CAMBIO_MAXIMO
+        self._paso()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "quieto"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.enviar.assert_not_called()
+
+    def test_reposo_exige_quietud_al_enviar(self):
+        self._desplegar_sin_admin()
+        self.grabador.llevar_a_reposo(Mock(return_value=[]))
+        self.postura[HOMBRO] += motor.CAMBIO_MAXIMO
+        self._paso()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.enviar.assert_not_called()
+
+    def test_reposo_rechaza_corte_reconexion_y_datos_caducados(self):
+        self._desplegar_sin_admin()
+        self.grabador._cortes[motor.IMAGEN] = self.ahora
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "cortado"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.grabador.reconectar()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Reconexión"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.grabador._reconexion = None
+        self.grabador._cortes.clear()
+        self.reloj.monotonic.return_value += motor.SIN_IMAGEN_MAXIMO + motor.PERIODO
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "recientes"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.enviar.assert_not_called()
+
+    def test_reposo_parar_antes_y_despues_del_primer_envio(self):
+        self._desplegar_sin_admin()
+
+        def piloto(orden, ver):
+            return _tramo(orden, HOMBRO, motor.PLEGADO[HOMBRO])
+
+        self.grabador.llevar_a_reposo(piloto)
+        self.grabador.parar_movimiento()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self._paso()
+        self.enviar.assert_not_called()
+        self.grabador.llevar_a_reposo(piloto)
+        self._paso()
+        self._paso()
+        self.grabador.parar_movimiento()
+        self._paso()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.enviar.reset_mock()
+        self._paso()
+        self.enviar.assert_not_called()
+
+    def test_reposo_espera_imagen_reciente_para_enviar(self):
+        self._desplegar_sin_admin()
+        self.grabador.llevar_a_reposo(Mock(return_value=[]))
+        self._paso(motor.SIN_IMAGEN_MAXIMO + motor.PERIODO, nueva=False)
+        self.enviar.assert_not_called()
+        self._paso()
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+
+    def test_reposo_si_el_giro_permite_viajar_pero_impide_soltar(self):
+        self.grabador.usar_leader(False)
+        self.postura["arm_shoulder_pan.pos"] = -motor.GIRO_PLEGADO
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self.assertTrue(motor.esta_plegado(self.postura))
+        self.assertTrue(self.grabador.estado()["necesita_reposo"])
+        self.grabador.llevar_a_reposo(Mock(return_value=[]))
+        self._paso()
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+
+    def test_reposo_rechaza_brazo_plegado(self):
+        self.grabador.usar_leader(False)
+        self._paso()
+        self.assertFalse(self.grabador.estado()["necesita_reposo"])
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "No hace falta"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.enviar.assert_not_called()
+
+    def test_reposo_si_la_muneca_sostenida_impide_soltar(self):
+        giro = "arm_wrist_roll.pos"
+        self.postura[giro] = motor.GIRO_PLEGADO
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self.grabador.iniciar_viaje()
+        self._paso()
+        self.grabador.terminar_viaje()
+        self.grabador._orden = self.postura | {giro: motor.GIRO_PLEGADO + PASO}
+        self.assertTrue(self.grabador.estado()["necesita_reposo"])
+        self.enviar.reset_mock()
+        self.grabador.llevar_a_reposo(Mock(return_value=[]))
+        self._paso()
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+
+    def test_reposo_rechaza_lectura_incompleta(self):
+        self._desplegar_sin_admin()
+        del self.postura[HOMBRO]
+        self._paso()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "recientes"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.enviar.assert_not_called()
+
+    def test_reposo_rechaza_lectura_invalida_antes_del_envio(self):
+        self._desplegar_sin_admin()
+        self.grabador.llevar_a_reposo(Mock(return_value=[]))
+        self.postura[HOMBRO] = None
+        self._paso()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.assertIn("recientes", self.grabador.lectura_brazo().motivo)
+        self.enviar.assert_not_called()
+
+    def test_reposo_espera_a_conocer_la_presion(self):
+        self._desplegar_sin_admin()
+        self.grabador._orden = self.postura | {motor.PINZA: 1.5}
+        self.postura[motor.PINZA] = PIEZA
+        for _ in range(motor.IMAGENES_QUIETAS - 1):
+            self._paso()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "quieto"):
+            self.grabador.llevar_a_reposo(Mock())
+        self.enviar.assert_not_called()
+
+    def test_reposo_no_se_reanuda_al_recuperar_la_imagen(self):
+        self._desplegar_sin_admin()
+        self.grabador.llevar_a_reposo(lambda orden, ver: _tramo(orden, HOMBRO, -90))
+        self._paso()
+        self._paso()
+        self._paso(motor.CADUCIDAD_DATOS + motor.PERIODO, nueva=False)
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.enviar.reset_mock()
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self.enviar.assert_not_called()
+        self.assertTrue(self.grabador.estado()["necesita_reposo"])
+
+    def test_reposo_no_reintenta_si_falla_el_primer_envio(self):
+        self._desplegar_sin_admin()
+        self.enviar.side_effect = zmq.Again
+        self.grabador.llevar_a_reposo(Mock(return_value=[]))
+        self._paso()
+        self.enviar.side_effect = None
+        self._paso()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+        self.assertEqual(self.grabador.lectura_brazo().fase, "fallo")
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+
+    def test_reposo_rechaza_salto_del_piloto(self):
+        self._desplegar_sin_admin()
+        salto = self.postura | motor.PLEGADO
+        self.grabador.llevar_a_reposo(lambda orden, ver: [salto])
+        self._paso()
+        self._paso()
+        self.assertIn("salto brusco", self.grabador.estado()["mensaje"])
+        self.assertNotIn("leader", self.grabador.estado()["mensaje"])
+        self.assertNotEqual(_brazo(self.enviar.call_args.args[0]), salto)
+
+    def _activar_maestro(self):
+        maestro = MaestroLibre()
+        maestro.postura = dict(zip(ARTICULACIONES, self.postura.values()))
+        self.grabador._maestro = maestro
+        self._paso()
+        self.grabador.activar_seguimiento()
+        self._paso()
+        self.enviar.reset_mock()
+
+    def _activar_desplegado(self):
+        self.postura[HOMBRO] = -60.0
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self._activar_maestro()
+
+    def test_salida_entre_desactivar_y_pausar(self):
+        self._activar_desplegado()
+        self.grabador.usar_leader(False)
+        with self.assertRaises(motor.OrdenNoPermitida):
+            self.grabador.iniciar_viaje()
+        self.assertFalse(self.grabador._viajando)
+        self._paso()
+        self.assertTrue(self.grabador.estado()["necesita_reposo"])
+
+    def test_base_manual_entre_desactivar_y_pausar(self):
+        self._activar_desplegado()
+        self.grabador.usar_leader(False)
+        with self.assertRaises(motor.OrdenNoPermitida):
+            self.grabador.mover_base(1, 0, 0)
+        self.grabador.mover_base(0, 0, 0)
+
+    def test_desactivar_tras_aceptar_viaje_desplegado_frena_la_base(self):
+        self._activar_desplegado()
+        self.grabador.iniciar_viaje()
+        self.grabador.mover_base(1, 0, 0)
+        self.grabador.usar_leader(False)
+        self._paso()
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+
+    def test_desplegado_entre_orden_y_envio_no_mueve_la_base(self):
+        self.grabador.usar_leader(False)
+        self._paso()
+        self._salir()
+        self.postura[HOMBRO] += motor.TOLERANCIA_EN_VIAJE + PASO
+        self._paso()
+        self.assertEqual(self.enviar.call_args.args[0]["x.vel"], 0)
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Llevar a reposo"):
+            self.grabador.mover_base(1, 0, 0)
+
+    def test_el_brazo_puede_ceder_en_marcha_sin_cancelar_el_viaje(self):
+        self.grabador.usar_leader(False)
+        self._paso()
+        self.postura[HOMBRO] = motor.PLEGADO[HOMBRO] + motor.TOLERANCIA_PLEGADO
+        for _ in range(motor.IMAGENES_QUIETAS):
+            self._paso()
+        self._salir()
+        self.postura[HOMBRO] += motor.CAIDA_BRAZO[HOMBRO]
+        self._paso()
+        self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+        self.grabador.mover_base(1, 0, 0)
+
+    def test_sin_admin_no_sale_hacia_una_consigna_desplegada(self):
+        self.grabador.usar_leader(False)
+        self._paso()
+        self._salir()
+        self.grabador.terminar_viaje()
+        self.grabador._orden = self.postura | {
+            HOMBRO: self.postura[HOMBRO] + motor.TOLERANCIA_EN_VIAJE + PASO
+        }
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Llevar a reposo"):
+            self.grabador.iniciar_viaje()
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "Llevar a reposo"):
+            self.grabador.mover_base(1, 0, 0)
+        self.assertTrue(self.grabador.estado()["necesita_reposo"])
+
+    def test_fallo_de_partida_cambia_la_ayuda_al_salir_de_admin(self):
+        grabador = self.grabador
+        grabador.conducir(lambda orden, ver: [orden], probar=True)
+        self.postura[HOMBRO] = -60.0
+        self._paso()
+        self.assertIn("Pulsa P", grabador.estado()["mensaje"])
+        self.assertIn("leader", grabador.lectura_brazo().motivo)
+        grabador.usar_leader(False)
+        for _ in range(2):
+            mensaje = grabador.estado()["mensaje"]
+            self.assertEqual(mensaje, grabador.lectura_brazo().motivo)
+            self.assertIn("desplegado", mensaje)
+            self.assertIn("Llevar a reposo", mensaje)
+            self.assertNotRegex(mensaje, r"(?i)leader|seguimiento|pulsa(r)? p\b")
+            self._paso()
+        self.enviar.assert_not_called()
+
+    def test_desactivar_en_viaje_suelta_el_mando_sin_frenar(self):
+        grabador = self.grabador
+        self._activar_maestro()
+        grabador.iniciar_viaje()
+        grabador.mover_base(1, 0, 0)
+        grabador.usar_leader(False)
+        with patch.object(motor, "cerrar_maestro") as cerrar:
+            self._paso()
+            self.assertEqual(grabador.estado()["brazo"], motor.SOSTENIDO)
+            self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+            cerrar.assert_not_called()
+            grabador.terminar_viaje()
+            self._paso()
+            cerrar.assert_not_called()
+            self.assertEqual(self.enviar.call_args.args[0]["x.vel"], 0)
+            self._paso()
+            cerrar.assert_called_once()
+
+    def test_desactivar_al_salir_antes_del_primer_envio(self):
+        maestro = MaestroLibre()
+        maestro.postura = dict(zip(ARTICULACIONES, self.postura.values()))
+        self.grabador._maestro = maestro
+        self._paso()
+        self.grabador.activar_seguimiento()
+        self.grabador.iniciar_viaje()
+        self.grabador.mover_base(1, 0, 0)
+        self.grabador.usar_leader(False)
+        self._paso()
+        self.enviar.assert_called_once()
+        orden = self.enviar.call_args.args[0]
+        self.assertEqual(_brazo(orden), self.postura)
+        self.assertGreater(orden["x.vel"], 0)
+
+    def test_desactivar_durante_apertura_no_lee_ni_reabre(self):
+        grabador = self.grabador
+        grabador.usar_leader(False)
+        self._paso()
+        maestro = Mock()
+        maestro.get_action.return_value = Maestro().get_action()
+
+        def abrir(*args, **opciones):
+            grabador.usar_leader(False)
+            return maestro
+
+        with (
+            patch.object(motor, "conectar_maestro", side_effect=abrir) as conectar,
+            patch.object(motor, "cerrar_maestro") as cerrar,
+        ):
+            grabador.usar_leader(True)
+            self._paso()
+            self._paso()
+            conectar.assert_called_once()
+            cerrar.assert_called_once_with(maestro, avisar_leader=False)
+            maestro.get_action.assert_not_called()
+
+    def test_p_sin_admin_alterna_base_y_pausa_sin_usb(self):
+        self.grabador.usar_leader(False)
+        self._paso()
+        self.grabador.activar_seguimiento()
+        self._paso()
+        self.assertEqual(self.grabador.estado()["brazo"], motor.SOSTENIDO)
+        self.grabador.activar_seguimiento()
+        self._paso()
+        self.assertEqual(self.grabador.estado()["fase"], "pausado")
+
+    def test_abrir_espera_viaje_y_movimiento_y_respeta_ultima_peticion(self):
+        self.grabador.usar_leader(False)
+        self._paso()
+        self._salir()
+        with patch.object(motor, "conectar_maestro", return_value=Maestro()) as abrir:
+            self.grabador.usar_leader(True)
+            self._paso()
+            abrir.assert_not_called()
+            self.assertGreater(self.enviar.call_args.args[0]["x.vel"], 0)
+            self.grabador.mover_base(0, 0, 0)
+            self._paso()
+            self._paso()
+            abrir.assert_not_called()
+            self.grabador.terminar_viaje()
+            self.grabador.conducir(lambda orden, ver: [orden])
+            self._paso()
+            abrir.assert_not_called()
+            self.grabador.usar_leader(False)
+            self.grabador.parar_movimiento()
+            self._paso()
+            self._paso()
+            abrir.assert_not_called()
+            self.grabador.usar_leader(True)
+            self.grabador.usar_leader(True)
+            self._paso()
+            self._paso()
+            abrir.assert_called_once_with(
+                self.grabador._config, unittest.mock.ANY, calibrar=False
+            )
+
+    def test_desactivar_pausa_antes_de_cerrar(self):
+        grabador = self.grabador
+        self._activar_maestro()
+        fases = []
+        with patch.object(
+            motor, "cerrar_maestro", lambda _, **opciones: fases.append(grabador._fase)
+        ):
+            grabador.usar_leader(False)
+            self.assertEqual(fases, [])
+            self._paso()
+            self._paso()
+        self.assertEqual(fases, ["pausado"])
+        self.enviar.assert_called_once_with(self.postura | motor.BASE_QUIETA)
+
+    def test_no_admite_movimiento_mientras_cierra_usb(self):
+        grabador = self.grabador
+        self._activar_maestro()
+        grabador.usar_leader(False)
+
+        def cerrar(*args, **opciones):
+            with self.assertRaisesRegex(motor.OrdenNoPermitida, "Reconexión"):
+                grabador.iniciar_viaje()
+
+        with patch.object(motor, "cerrar_maestro", side_effect=cerrar) as cierre:
+            self._paso()
+            cierre.assert_called_once()
+        self.assertFalse(grabador._viajando)
+        self._salir()
+
+    def test_desactivar_sin_usb_quita_el_aviso_y_conserva_el_del_robot(self):
+        grabador = self.grabador
+        self.assertIn(motor.LEADER, grabador.estado()["mensaje"])
+        grabador.usar_leader(False)
+        self.assertFalse(grabador.estado()["reconexion"]["disponible"])
+        self.assertFalse(grabador.estado()["mensaje"])
+        self._paso()
+        self.assertFalse(grabador.estado()["mensaje"])
+        grabador._cortes[motor.IMAGEN] = self.ahora
+        grabador._fallo_reconexion = motor.ROBOT_TARDA
+        with patch.object(motor, "conectar_maestro", side_effect=OSError):
+            grabador.usar_leader(True)
+            self._paso(nueva=False)
+        aviso = grabador.estado()["reconexion"]["mensaje"]
+        self.assertIn(motor.ROBOT_TARDA, aviso)
+        self.assertIn(motor.SUJETAR, aviso)
 
     def test_sin_leader_ni_salto_desde_una_orden_anterior_lejana(self):
         self.assertIn(motor.LEADER, self.grabador._cortes)
@@ -1926,23 +2371,91 @@ class PruebasOrdenEnPausa(unittest.TestCase):
     def test_arranca_con_el_leader_desenchufado(self):
         config = motor.ConfigGrabacion(DIRECCION)
         grabador = motor.MotorGrabacion(config)
+        grabador.usar_leader(True)
         cliente = self.grabador._cliente
         cliente.action_features = motor.RANGO_BRAZO
         with (
             patch.object(motor, "ruta_estable", return_value="simulado"),
             patch.object(motor, "conectar_cliente", return_value=cliente),
             patch.object(motor, "Archivo") as archivo,
-            patch.object(motor, "conectar_maestro", side_effect=OSError("Sin USB")),
+            patch.object(
+                motor, "conectar_maestro", side_effect=OSError("Sin USB")
+            ) as abrir,
             patch.object(threading.Thread, "start"),
         ):
             archivo.return_value.iniciar.return_value = []
             grabador.iniciar()
+            abrir.assert_not_called()
+            grabador._paso()
+            abrir.assert_called_once()
         self.addCleanup(grabador.cerrar)
         self.grabador = grabador
         for _ in range(motor.IMAGENES_QUIETAS):
             self._paso()
         self.enviar.assert_not_called()
         self._salir()
+
+    def _con_demos(self, *fichas):
+        self.grabador._fase = "listo"
+        self.grabador._hilo = object()
+        self.grabador._escritor = self.enterContext(ThreadPoolExecutor(max_workers=1))
+        self.grabador._archivo = Mock()
+        self.grabador._archivo.recuperar.return_value = fichas
+        self.addCleanup(setattr, self.grabador, "_hilo", None)
+
+    def test_cambiar_las_demos_las_suelta_y_las_vuelve_a_contar(self):
+        ficha = {"tamano": "2x4", "color": "azul"}
+        self._con_demos(ficha, ficha)
+        self.grabador._recontar([ficha] * 3)
+
+        def _cambiar():
+            self.grabador._archivo.soltar.assert_called_once()
+            self.grabador._archivo.recuperar.assert_not_called()
+            for orden in (
+                lambda: self.grabador.empezar_episodio(None),
+                lambda: self.grabador.cambiar_demos(Mock()),
+            ):
+                with self.assertRaisesRegex(motor.OrdenNoPermitida, "demos guardadas"):
+                    orden()
+
+        self.grabador.cambiar_demos(_cambiar)
+        estado = self.grabador.estado()
+        self.assertEqual(estado["episodios_guardados"], 2)
+        self.assertEqual(estado["conteo"]["2x4"]["azul"], 2)
+
+    def test_el_cambio_de_demos_espera_a_lo_que_se_esta_guardando(self):
+        self._con_demos()
+        guardado = threading.Event()
+        self.grabador._escritor.submit(guardado.wait, PLAZO)
+        soltar = self.grabador._archivo.soltar
+        with ThreadPoolExecutor(max_workers=1) as otro:
+            cambio = otro.submit(self.grabador.cambiar_demos, Mock())
+            _esperar(lambda: self.grabador._demos_prestadas)
+            soltar.assert_not_called()
+            guardado.set()
+            cambio.result(PLAZO)
+        soltar.assert_called_once()
+
+    def test_un_cambio_de_demos_fallido_deja_grabar(self):
+        self._con_demos()
+        with self.assertRaises(ZeroDivisionError):
+            self.grabador.cambiar_demos(lambda: 1 / 0)
+        self.assertFalse(self.grabador._demos_prestadas)
+
+    def test_sin_poder_releer_las_demos_no_deja_grabar(self):
+        self._con_demos()
+        self.grabador._archivo.recuperar.side_effect = ValueError
+        with self.assertRaises(ValueError):
+            self.grabador.cambiar_demos(Mock())
+        with self.assertRaisesRegex(motor.OrdenNoPermitida, "ábrelo"):
+            self.grabador.empezar_episodio(None)
+
+    def test_no_cambia_las_demos_mientras_se_graba(self):
+        self._con_demos()
+        self.grabador._fase = "grabando"
+        with self.assertRaises(motor.OrdenNoPermitida):
+            self.grabador.cambiar_demos(Mock())
+        self.grabador._archivo.soltar.assert_not_called()
 
     def test_con_pieza_mantiene_la_presion_sin_abrir(self):
         self.postura[motor.PINZA] = PIEZA

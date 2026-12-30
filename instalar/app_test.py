@@ -57,7 +57,7 @@ def casa(tmp_path):
         (datos / ruta).parent.mkdir(parents=True, exist_ok=True)
         (datos / ruta).write_bytes(b"{}")
     (datos / "instalar").mkdir()
-    for guion in ("abrir.sh", "actualizar.sh", "app.sh"):
+    for guion in ("abrir.sh", "actualizar.sh", "app.sh", "mantener.sh"):
         (datos / "instalar" / guion).write_bytes((CARPETA / guion).read_bytes())
     (datos / "VERSION").write_text(VERSION)
     with tarfile.open(tmp_path / "lekiwi.tgz", "w:gz") as paquete:
@@ -168,10 +168,67 @@ def test_la_voz_llega_entera_y_no_deja_restos(casa):
 
 @pytest.mark.parametrize("ya_en_marcha, apagados", [("1", 1), ("0", 0)])
 def test_al_terminar_apaga_solo_el_agarre_que_encendio(casa, ya_en_marcha, apagados):
-    _bash(casa, "arrancar_agarre; parar_agarre", "abrir.sh", SIN_SESION=ya_en_marcha)
+    orden = "servir_modelo() { :; }; arrancar_agarre; parar_agarre"
+    _bash(casa, orden, "abrir.sh", SIN_SESION=ya_en_marcha)
     assert (casa / "casa nueva/tmux.txt").read_text().count(
         "kill-session -t =servir_agarre_pi05"
     ) == apagados
+
+
+@pytest.mark.parametrize(
+    "escrito, existe, servidos",
+    [
+        (None, False, ["last"]),
+        ("7", True, ["7", "last"]),
+        ("7", False, ["last"]),
+        ("../7", True, ["last"]),
+        ("002000", True, ["last"]),
+    ],
+)
+def test_si_el_modelo_del_usuario_no_arranca_se_abre_con_el_nuestro(
+    casa, escrito, existe, servidos
+):
+    hogar = casa / "casa nueva"
+    ajuste = hogar / ".config/lekiwi/modelo_agarre"
+    ajuste.parent.mkdir(parents=True)
+    if escrito:
+        ajuste.write_text(escrito)
+    if existe:
+        copias = hogar / "agarre_lego_gx10/outputs/pi05_agarre/checkpoints"
+        (copias / "7").mkdir()
+        (copias / "002000").mkdir()
+        (copias / "7/modelo_lekiwi.txt").touch()
+    probar = 'servir_modelo() { echo "$1" >>"$HOME/servidos"; [ "$1" = last ]; }'
+    hecho = _bash(casa, f"{probar}; arrancar_agarre", "abrir.sh")
+    assert hecho.returncode == 0
+    assert (hogar / "servidos").read_text().split() == servidos
+
+
+def test_una_sesion_vieja_con_otro_modelo_no_impide_abrir(casa):
+    probar = (
+        'servir_modelo() { [ -e "$HOME/tmux.txt" ] && '
+        'grep -q kill-session "$HOME/tmux.txt"; }'
+    )
+    hecho = _bash(casa, f"{probar}; arrancar_agarre", "abrir.sh", SIN_SESION="0")
+    assert hecho.returncode == 0, hecho.stdout
+
+
+def test_si_el_agarre_viejo_no_se_cierra_no_carga_otro_encima(casa):
+    hogar = casa / "casa nueva"
+    copia = hogar / "agarre_lego_gx10/outputs/pi05_agarre/checkpoints/7"
+    copia.mkdir()
+    (copia / "modelo_lekiwi.txt").touch()
+    ajuste = hogar / ".config/lekiwi/modelo_agarre"
+    ajuste.parent.mkdir(parents=True)
+    ajuste.write_text("7")
+    _ejecutable(casa / "bin/pgrep", "exit 0")
+    probar = (
+        'ESPERA_CIERRE_S=1; servir_modelo() { echo "$1" >>"$HOME/servidos"; false; }'
+    )
+    hecho = _bash(casa, f"{probar}; arrancar_agarre", "abrir.sh", SIN_SESION="0")
+    assert hecho.returncode == 1 and "reinicia el ordenador" in hecho.stdout
+    assert (hogar / "servidos").read_text().split() == ["7"]
+    assert ajuste.read_text() == "7"
 
 
 def test_sin_la_clave_guardada_no_acepta_ningun_robot(casa):
@@ -312,3 +369,69 @@ def test_una_descarga_cortada_no_hace_nada(casa):
     )
     assert hecho.returncode == 0 and not hecho.stdout
     assert not (casa / "casa nueva/lekiwi-recoge-lego").exists()
+
+
+def _instalado(casa):
+    hogar = casa / "casa nueva"
+    assert _bash(casa, INSTALAR).returncode == 0
+    copias = hogar / "agarre_lego_gx10/outputs/pi05_agarre/checkpoints"
+    (copias / "7").mkdir()
+    (copias / "7/modelo_lekiwi.txt").touch()
+    (copias / "002000").mkdir()
+    (hogar / "lekiwi-datasets/agarre_lego").mkdir()
+    return hogar, copias
+
+
+@pytest.mark.parametrize("respuesta, borrado", [("BORRAR", True), ("s", False)])
+def test_desinstalar_deja_las_demos_y_los_entrenamientos(casa, respuesta, borrado):
+    hogar, copias = _instalado(casa)
+    orden = f"preguntar() {{ echo {respuesta}; }}; desinstalar"
+    hecho = _bash(casa, orden, "mantener.sh")
+    assert (hecho.returncode == 0) is borrado, hecho.stdout + hecho.stderr
+    for ruta in (
+        hogar / "lekiwi-recoge-lego",
+        hogar / "lerobot-agarre-pi05",
+        hogar / ".config/lekiwi",
+        hogar / ".local/share/applications/lekiwi.desktop",
+        copias / "last",
+        copias / "7",
+    ):
+        assert ruta.exists() is not borrado, ruta
+    assert (copias / "002000").exists()
+    assert (hogar / "lekiwi-datasets/agarre_lego").exists()
+
+
+def test_no_desinstala_sobre_un_modelo_entrenado_aqui(casa):
+    hogar, copias = _instalado(casa)
+    (copias / "last/pretrained_model/.completo").unlink()
+    orden = "preguntar() { echo BORRAR; }; desinstalar"
+    assert _bash(casa, orden, "mantener.sh").returncode != 0
+    assert (copias / "last").exists() and (hogar / "lekiwi-recoge-lego").exists()
+
+
+def test_no_desinstala_lo_que_no_puso_el_instalador(casa):
+    hogar, copias = _instalado(casa)
+    (hogar / "lekiwi-recoge-lego/.instalado").unlink()
+    orden = "preguntar() { echo BORRAR; }; desinstalar"
+    assert _bash(casa, orden, "mantener.sh").returncode != 0
+    assert (copias / "7").exists() and (hogar / "lekiwi-recoge-lego").exists()
+
+
+def test_olvidar_el_pin_conserva_los_demas_ajustes(casa):
+    ajustes = _instalado(casa)[0] / ".config/lekiwi"
+    (ajustes / "admin.json").write_text("{}")
+    assert _bash(casa, "olvidar_pin", "mantener.sh").returncode == 0
+    assert not (ajustes / "admin.json").exists() and (ajustes / "equipo.env").exists()
+
+
+def test_calibra_el_leader_con_el_nombre_que_usa_la_app(casa):
+    hogar, _ = _instalado(casa)
+    calibrar = hogar / "lerobot-agarre-pi05/bin/lerobot-calibrate"
+    _ejecutable(calibrar, 'echo "$*" >"$HOME/calibrado"')
+    puerto = casa / "leader"
+    hecho = _bash(casa, "calibrar", "mantener.sh", PUERTO_LEADER=str(puerto))
+    assert hecho.returncode != 0 and "Conéctalo" in hecho.stderr
+    puerto.touch()
+    hecho = _bash(casa, "calibrar", "mantener.sh", PUERTO_LEADER=str(puerto))
+    assert hecho.returncode == 0, hecho.stderr
+    assert "--teleop.id=lekiwi_leader" in (hogar / "calibrado").read_text()

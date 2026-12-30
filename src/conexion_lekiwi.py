@@ -97,13 +97,17 @@ def cerrar_cliente(cliente: LeKiwiClient) -> None:
         print(f"Aviso: error al cerrar el cliente LeKiwi ({error}).", file=sys.stderr)
 
 
-def cerrar_maestro(maestro: SO101Leader) -> None:
-    if not maestro.is_connected:
-        return
+def cerrar_maestro(maestro: SO101Leader, *, avisar_leader=True) -> None:
     try:
-        maestro.disconnect()
+        if maestro.is_connected:
+            maestro.disconnect()
     except Exception as error:  # noqa: BLE001
-        print(f"Aviso: error al cerrar el brazo leader ({error}).", file=sys.stderr)
+        aviso = (
+            f"Aviso: error al cerrar el brazo leader ({error})."
+            if avisar_leader
+            else "Aviso: no se pudo cerrar el puerto USB."
+        )
+        print(aviso, file=sys.stderr)
 
 
 def ruta_estable(puerto: str) -> str:

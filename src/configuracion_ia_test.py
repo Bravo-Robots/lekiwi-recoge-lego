@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import stat
 import struct
 import threading
@@ -18,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
+import configuracion_ia
 from configuracion_ia import (
     MAX_BYTES_IMAGEN_QR,
     MAX_BYTES_RESPUESTA_MODELOS,
@@ -54,6 +56,13 @@ def _crear_cliente(ruta_archivo: Path) -> TestClient:
         timeout_segundos=TIMEOUT_PRUEBA_SEGUNDOS,
     )
     return TestClient(Starlette(routes=rutas))
+
+
+@pytest.fixture(autouse=True)
+def despertadas(monkeypatch: pytest.MonkeyPatch) -> queue.Queue[dict[str, str]]:
+    cola: queue.Queue[dict[str, str]] = queue.Queue()
+    monkeypatch.setattr(configuracion_ia, "despertar_ia", cola.put)
+    return cola
 
 
 def _cabeceras_validas() -> dict[str, str]:
@@ -615,6 +624,26 @@ def test_peticiones_sin_token_rechazadas(tmp_path: Path) -> None:
         files={"imagen": ("qr.png", _generar_png_sin_qr(), "image/png")},
     )
     assert respuesta_qr.status_code == 403
+
+
+def test_guardar_y_activar_preparan_la_ia_elegida(tmp_path: Path, despertadas) -> None:
+    cliente = _crear_cliente(tmp_path / "ia.json")
+    for modelo in ("primero", "segundo"):
+        datos = {"nombre": modelo, "direccion": "http://127.0.0.1:9/v1"}
+        respuesta = cliente.post(
+            "/api/configuracion/ia/guardar",
+            headers=_cabeceras_validas(),
+            json=datos | {"modelo": modelo},
+        )
+        # La segunda se guarda sin activarse: la que se prepara sigue siendo la activa.
+        assert despertadas.get(timeout=5)["modelo"] == "primero"
+    segunda = respuesta.json()["conexion"]["id"]
+    cliente.post(
+        "/api/configuracion/ia/activar",
+        headers=_cabeceras_validas(),
+        json={"id": segunda},
+    )
+    assert despertadas.get(timeout=5)["modelo"] == "segundo"
 
 
 def test_conexion_activa_devuelve_datos_internos_o_none(tmp_path: Path) -> None:

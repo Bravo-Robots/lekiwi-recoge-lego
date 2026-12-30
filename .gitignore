@@ -1,4 +1,5 @@
 __pycache__/
 calibracion/hoja_robot.json
+calibracion/hoja_robot.anterior.json
 calibracion/malla.anterior.json
 .instalado

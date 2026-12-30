@@ -1,7 +1,10 @@
+import io
 import sys
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import Mock
 
 import zmq
 from lerobot.robots.lekiwi import LeKiwiClient, LeKiwiClientConfig
@@ -44,6 +47,17 @@ def _crear_cliente_zmq_local(
 
 
 class PruebasConexion(unittest.TestCase):
+    def test_aviso_cierre_maestro_segun_modo(self):
+        maestro = Mock(is_connected=True)
+        maestro.disconnect.side_effect = OSError("leader desconectado")
+        with redirect_stderr(io.StringIO()) as registro:
+            conexion_lekiwi.cerrar_maestro(maestro, avisar_leader=False)
+        self.assertIn("USB", registro.getvalue())
+        self.assertNotIn("leader", registro.getvalue())
+        with redirect_stderr(io.StringIO()) as registro:
+            conexion_lekiwi.cerrar_maestro(maestro)
+        self.assertIn("brazo leader", registro.getvalue())
+
     def test_cierre_zmq_sin_red_no_bloquea_y_limpia_sockets_parciales(self) -> None:
         cliente = _crear_cliente_zmq_local(
             PUERTO_ORDENES_SIN_RED, PUERTO_OBSERVACIONES_SIN_RED

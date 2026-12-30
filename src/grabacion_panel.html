@@ -76,7 +76,7 @@
 
     .vista-agarre {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr) auto auto auto;
       gap: var(--espacio);
       min-height: 0;
     }
@@ -670,7 +670,7 @@
     #ordenes-estado-base { font-size: 13px; color: var(--texto-tenue); }
     #boton-ir { min-width: 3.5em; padding: 6px 10px; }
     #boton-deposito { padding: 6px 10px; }
-    #boton-parar-viaje { min-width: 6.5em; min-height: 40px; font-size: 16px; padding: 6px 12px; }
+    #boton-reposo, #boton-parar-viaje { min-width: 6.5em; min-height: 40px; font-size: 16px; padding: 6px 12px; }
     #estado-viaje { font-variant-numeric: tabular-nums; font-size: 13px; }
     #error-viaje { color: #fca5a5; font-size: 13px; }
     #progreso-recogida { font-variant-numeric: tabular-nums; }
@@ -835,12 +835,157 @@
     .vista-configuracion button:focus-visible,
     .vista-configuracion select:focus-visible,
     .vista-configuracion input:focus-visible,
+    .barra-modelos button:focus-visible,
+    .barra-modelos select:focus-visible,
+    .barra-modelos input:focus-visible,
+    .panel-demos button:focus-visible,
+    .panel-demos select:focus-visible,
+    .panel-demos summary:focus-visible,
+    .puesta-en-marcha button:focus-visible,
     .desplegable button:focus-visible,
     .desplegable summary:focus-visible,
     .bloque-voz button:focus-visible,
     .bloque-voz input:focus-visible {
       outline: 3px solid #38bdf8;
       outline-offset: 2px;
+    }
+
+    .puesta-en-marcha {
+      flex: 1 1 100%;
+      background: var(--panel-suave);
+      border-color: var(--azul);
+      padding: 8px 12px;
+    }
+
+    .puesta-lista {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .puesta-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      font-size: 13px;
+    }
+
+    .puesta-item-hoja {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .puesta-fila-cabecera {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .puesta-estado {
+      font-weight: 800;
+    }
+
+    .puesta-ok .puesta-estado {
+      color: #86efac;
+    }
+
+    .puesta-detalle {
+      color: var(--texto-tenue);
+      font-weight: 600;
+    }
+
+    .puesta-en-marcha .boton-accion,
+    .panel-demos .boton-accion {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
+
+    .demos-contenido {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 8px;
+    }
+
+    .informe-texto {
+      max-height: 360px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      background: #0b1220;
+      border: 2px solid var(--borde);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--texto);
+    }
+
+    .version-pie {
+      grid-column: 1 / -1;
+      font-size: 12px;
+      color: var(--texto-tenue);
+      text-align: right;
+      padding-top: 4px;
+    }
+
+    .barra-modelos {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+    }
+
+    .modelos-grupo {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1 1 360px;
+      min-width: 0;
+    }
+
+    .modelos-fila,
+    .modelos-progreso {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .modelos-fila label {
+      font-size: clamp(13px, 1vw, 15px);
+      font-weight: 700;
+      color: var(--texto-tenue);
+    }
+
+    .modelos-fila .boton-accion {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
+
+    .modelos-progreso .barra-progreso-contenedor {
+      flex: 1 1 180px;
+      min-width: 140px;
+    }
+
+    .ruta-demos {
+      font-size: 13px;
+      color: var(--texto-tenue);
+      word-break: break-all;
+      user-select: text;
+    }
+
+    .modelos-estado {
+      flex: 1 1 100%;
+      font-size: 13px;
+      color: #fde047;
+      font-weight: 700;
+      min-height: 1.2em;
     }
 
     .ia-estado-clave,
@@ -1058,14 +1203,19 @@
         </table>
       </div>
     </section>
+
+    <section id="barra-modelos" class="tarjeta barra-modelos" aria-label="Modelos de agarre y demos" hidden></section>
+    <section id="panel-demos" class="tarjeta panel-demos" aria-label="Demos guardadas" hidden></section>
     </div>
 
     <section id="vista-tripode" class="vista-tripode" aria-label="Trípode">
       <section id="vista-ordenes" class="tarjeta navegacion" aria-label="Órdenes de la base">
+        <section id="bloque-puesta-en-marcha" class="tarjeta puesta-en-marcha" aria-label="Puesta en marcha" hidden></section>
         <div id="contenedor-voz" class="bloque-voz"></div>
         <button id="boton-parar-viaje" class="boton-accion accion-detener" type="button" disabled>
           Parar <span class="tecla-pista">Esc / Espacio</span>
         </button>
+        <button id="boton-reposo" class="boton-accion accion-guardar" type="button" title="Despeja el recorrido del brazo" hidden>Llevar a reposo</button>
         <div class="estado-ordenes">
           <div id="ordenes-estado-base"></div>
           <div id="progreso-recogida" role="status"></div>
@@ -1179,10 +1329,13 @@
     </button>
   </div>
 
-  <script src="/configuracion_panel.js"></script>
-  <script src="/voz_panel.js"></script>
-  <script src="/brazo_panel.js"></script>
-  <script>
+  <script type="module" src="/configuracion_panel.js"></script>
+  <script type="module" src="/voz_panel.js"></script>
+  <script type="module" src="/brazo_panel.js"></script>
+  <script type="module" src="/modelos_panel.js"></script>
+  <script type="module" src="/puesta_en_marcha_panel.js"></script>
+  <script type="module" src="/demos_panel.js"></script>
+  <script type="module">
     "use strict";
 
     // --- Constantes ---
@@ -1256,9 +1409,11 @@
     const RUTA_IR = "/api/base/ir";
     const RUTA_PLAN = "/api/base/plan";
     const RUTA_VELOCIDAD = "/api/base/velocidad";
+    const RUTA_HOJA_APRENDER = "/api/hoja/aprender";
     const MARCHAS_CM_S = [[5, "Lenta"], [10, "Normal"], [15, "Rápida"]];
     const DEPOSITO = "Depósito";
     const PREFIJO_BRAZO = "/api/brazo/";
+    const RUTA_REPOSO = PREFIJO_BRAZO + "reposo";
     const RUTA_SOLTAR = PREFIJO_BRAZO + "soltar";
     const BRAZO_SOSTENIDO = "sostenido";
     const BRAZO_AUTONOMO = "autonomo";
@@ -1357,6 +1512,13 @@
       panelConfiguracion: null,
       panelVoz: null,
       panelBrazo: null,
+      panelModelos: null,
+      panelPuestaEnMarcha: null,
+      panelDemos: null,
+      puestaEnMarcha: null,
+      demosOcupado: false,
+      versionInstalada: "",
+      motivoModelosOcupado: "",
       falloParada: false,
       luzYolo: LUCES_YOLO[0],
       usoYolo: USOS_YOLO[0],
@@ -1409,9 +1571,12 @@
       pestanaOrdenes: document.getElementById("pestana-ordenes"),
       pestanaConfiguracion: document.getElementById("pestana-configuracion"),
       vistaAgarre: document.getElementById("vista-agarre"),
+      barraModelos: document.getElementById("barra-modelos"),
+      panelDemos: document.getElementById("panel-demos"),
       vistaTripode: document.getElementById("vista-tripode"),
       vistaYolo: document.getElementById("vista-yolo"),
       vistaOrdenes: document.getElementById("vista-ordenes"),
+      bloquePuestaEnMarcha: document.getElementById("bloque-puesta-en-marcha"),
       vistaConfiguracion: document.getElementById("vista-configuracion"),
       contenedorVoz: document.getElementById("contenedor-voz"),
       lienzoTripode: document.getElementById("lienzo-tripode"),
@@ -1429,6 +1594,7 @@
       velocidadMaxima: document.getElementById("velocidad-maxima"),
       velocidadReal: document.getElementById("velocidad-real"),
       botonDeposito: document.getElementById("boton-deposito"),
+      botonReposo: document.getElementById("boton-reposo"),
       botonPararViaje: document.getElementById("boton-parar-viaje"),
       progresoRecogida: document.getElementById("progreso-recogida"),
       estadoViaje: document.getElementById("estado-viaje"),
@@ -1651,6 +1817,14 @@
       if (aplicacion.inicioPendiente) {
         return;
       }
+      if (aplicacion.motivoModelosOcupado) {
+        mostrarErrorAccion(aplicacion.motivoModelosOcupado);
+        return;
+      }
+      if (aplicacion.demosOcupado) {
+        mostrarErrorAccion("Se están cambiando las demos guardadas. Espera a que acabe.");
+        return;
+      }
       if (leaderSuelto()) {
         mostrarErrorAccion(AVISO_GRABAR_SIN_LEADER);
         return;
@@ -1686,7 +1860,7 @@
     function alternarPausa() {
       llamarModuloOpcional(aplicacion.panelVoz, "anularOrden");
       const fase = aplicacion.estado ? aplicacion.estado.fase : "";
-      if (gestoEnCurso()) {
+      if (gestoEnCurso() || hojaEnCurso()) {
         pararViaje();
       } else if (fase === "pausado" || (leaderSuelto() && !viajeEnCurso())) {
         ejecutarAccion("/api/activar", null);
@@ -2016,8 +2190,14 @@
       elementos.cronometro.textContent = `${Number(estado.segundos_episodio || 0).toFixed(1)} s`;
     }
 
+    function mensajeSoloAdmin(texto) {
+      return !esAdmin() && /leader|seguimiento|pulsa(?:r)? p\b/i.test(texto);
+    }
+
     function actualizarAvisoReconexion(reconexion) {
-      const mensaje = reconexion?.mensaje || "";
+      const aviso = reconexion?.mensaje || "";
+      const sujecion = aviso.indexOf("Sujeta el brazo");
+      const mensaje = mensajeSoloAdmin(aviso) ? (sujecion < 0 ? "" : aviso.slice(sujecion)) : aviso;
       elementos.avisoReconexion.classList.toggle("visible", Boolean(mensaje));
       // Reescribir el mismo texto haría que el lector de pantalla lo repita.
       if (elementos.textoReconexion.textContent !== mensaje) {
@@ -2027,7 +2207,7 @@
     }
 
     function actualizarAvisoPostura(estado) {
-      const esperaLeader = estado.fase === "pausado" || leaderSuelto();
+      const esperaLeader = esAdmin() && (estado.fase === "pausado" || leaderSuelto());
       elementos.avisoPostura.classList.toggle("visible", esperaLeader);
       if (!esperaLeader) {
         return;
@@ -2050,7 +2230,9 @@
 
     function actualizarBotonesAccion(fase) {
       const grabando = fase === "grabando";
-      elementos.botonPrincipal.disabled = !(fase === "listo" || grabando) || leaderSuelto();
+      elementos.botonPrincipal.disabled = !(fase === "listo" || grabando)
+        || leaderSuelto()
+        || (!grabando && (Boolean(aplicacion.motivoModelosOcupado) || aplicacion.demosOcupado));
       elementos.botonPrincipal.classList.toggle("accion-primaria", !grabando);
       elementos.botonPrincipal.classList.toggle("accion-detener", grabando);
       elementos.textoBotonPrincipal.textContent = grabando ? "Terminar demo" : "Empezar demo";
@@ -2168,6 +2350,10 @@
       actualizarUltimaDemo(estado);
       actualizarAvisoImagen(estado);
       actualizarTablaAvance(estado);
+      aplicacion.panelModelos?.actualizarCarpeta(estado.carpeta_dataset);
+      aplicacion.panelDemos?.actualizarConteo(estado.episodios_guardados);
+      actualizarBloqueoModelos();
+      actualizarBloqueoDemos();
     }
 
     // --- Pestañas y YOLO ---
@@ -2309,7 +2495,8 @@
         boton.textContent = grabando ? "Parar" : "Grabar";
         boton.classList.toggle("accion-primaria", !grabando);
         boton.classList.toggle("accion-detener", grabando);
-        const habilitado = aplicacion.conectado && !aplicacion.accionYoloEnCurso && (grabando || disponible);
+        const habilitado = aplicacion.conectado && !aplicacion.accionYoloEnCurso
+          && (grabando || (disponible && !aplicacion.motivoModelosOcupado));
         boton.disabled = !habilitado;
       }
       const actual = grabando && estadoYolo.actual ? estadoYolo.actual : null;
@@ -2414,6 +2601,7 @@
       if (disponibleAntes !== disponibleAhora) {
         sincronizarCamaraTripode();
       }
+      actualizarPuestaEnMarcha();
     }
 
     // --- Navegación ---
@@ -2423,12 +2611,16 @@
       return Boolean(aplicacion.brazo?.moviendo || autonomo);
     }
 
+    function hojaEnCurso() {
+      return Boolean(aplicacion.puestaEnMarcha?.hoja?.activo);
+    }
+
     function gestoEnCurso() {
       return Boolean(aplicacion.salidaPendiente) || brazoMoviendo();
     }
 
     function viajeEnCurso() {
-      return gestoEnCurso() || Boolean(aplicacion.navegacion?.activo);
+      return gestoEnCurso() || hojaEnCurso() || Boolean(aplicacion.navegacion?.activo);
     }
 
     // Si se bloquea la pantalla, la página se duerme, deja de latir y se cancela el viaje.
@@ -2450,15 +2642,18 @@
       sincronizarPantalla();
     }
 
-    function motivoBloqueoIr() {
+    function motivoBloqueoIr(ignorarModelos = false) {
       if (!aplicacion.conectado) return "Sin conexión con la base.";
       const fase = aplicacion.estado?.fase;
       if (aplicacion.estado?.espera_wifi != null) return aplicacion.estado.mensaje;
       if (aplicacion.estado?.reconexion?.en_curso) return "Reconectando…";
       if (fase !== "listo" && fase !== "pausado") {
-        const detalle = aplicacion.estado?.mensaje || "Espera a que la base esté lista.";
+        const aviso = aplicacion.estado?.mensaje;
+        const detalle = aviso && !mensajeSoloAdmin(aviso) ? aviso : "Espera a que la base esté lista.";
         return "Base bloqueada · " + (FASES_VISUALES[fase] || FASES_VISUALES.error).titulo + " · " + detalle;
       }
+      if (!ignorarModelos && aplicacion.motivoModelosOcupado) return aplicacion.motivoModelosOcupado;
+      if (hojaEnCurso()) return "Aprendiendo el marcador del robot.";
       if (brazoMoviendo()) return "El brazo se está moviendo.";
       if (viajeEnCurso()) return "Viaje en curso.";
       if (aplicacion.brazo?.ensenando) return "Estás enseñando a soltar: guarda o descarta el gesto.";
@@ -2474,7 +2669,9 @@
       const salidaLeader = viajeEnCurso() ? "" : " (P lo recupera)";
       const mando = leaderSuelto() ? "El leader no manda" + salidaLeader : "Seguimiento activo";
       const enPausa = aplicacion.estado?.fase === "pausado" && !bloqueo;
-      const base = lista && !brazoMoviendo() ? "Base lista · " + mando + " · WASD / ZX"
+      const controles = esAdmin() ? mando + " · WASD / ZX" : "WASD / ZX";
+      const base = aplicacion.estado?.necesita_reposo ? "Antes de llevar a reposo, comprueba que el brazo no toque el suelo ni choque al plegarse. Si se engancha, pulsa Parar o Escape."
+        : lista && !brazoMoviendo() ? "Base lista · " + controles
         : enPausa ? "Puedes dar una orden con el brazo plegado" : "";
       elementos.ordenesEstadoBase.textContent = [base, bloqueo].filter(Boolean).join(" · ");
       elementos.botonIr.disabled = Boolean(bloqueo) || !elementos.campoCasilla.value.trim();
@@ -2490,11 +2687,39 @@
       return ["Pieza " + cuenta, nombre, actividad].filter(Boolean).join(" · ");
     }
 
+    function actualizarBloqueoModelos() {
+      const fase = aplicacion.estado?.fase;
+      const bloqueado = !aplicacion.conectado || viajeEnCurso()
+        || ["grabando", "guardando"].includes(fase) || yoloGrabando()
+        || Boolean(aplicacion.brazo?.ensenando);
+      aplicacion.panelModelos?.actualizarBloqueo(bloqueado);
+    }
+
+    function actualizarBloqueoDemos() {
+      const fase = aplicacion.estado?.fase;
+      const bloqueado = !aplicacion.conectado || aplicacion.demosOcupado
+        || FASES_FICHA_BLOQUEADA.has(fase);
+      aplicacion.panelDemos?.actualizarBloqueo(bloqueado);
+    }
+
+    function actualizarPuestaEnMarcha() {
+      if (!aplicacion.panelPuestaEnMarcha) return;
+      const bloqueado = Boolean(motivoBloqueoIr()) || yoloGrabando() || aplicacion.demosOcupado;
+      aplicacion.panelPuestaEnMarcha.actualizar({
+        yolo: aplicacion.estadoYolo,
+        puestaEnMarcha: aplicacion.puestaEnMarcha,
+        bloqueado,
+        conectado: aplicacion.conectado,
+      });
+    }
+
     function pintarBrazo() {
       const viajando = viajeEnCurso();
       const bloqueado = !aplicacion.conectado || viajando || aplicacion.ordenBrazoEnCurso
+        || Boolean(aplicacion.motivoModelosOcupado)
         || !["listo", "pausado"].includes(aplicacion.estado?.fase) || Boolean(aplicacion.estado.reconexion?.en_curso);
       llamarModuloOpcional({ pintar: () => aplicacion.panelBrazo?.pintar(aplicacion.brazo, bloqueado, viajando) }, "pintar");
+      actualizarBloqueoModelos();
     }
 
     function actualizarViaje() {
@@ -2503,17 +2728,22 @@
       sincronizarPantalla();
       const viaje = aplicacion.navegacion;
       elementos.progresoRecogida.textContent = describirRecogida(viaje?.recogida);
+      elementos.botonReposo.hidden = !aplicacion.estado?.necesita_reposo || viajeEnCurso();
+      elementos.botonReposo.disabled = Boolean(motivoBloqueoIr(true));
       elementos.botonPararViaje.disabled = !aplicacion.conectado;
       const distancia = Number.isFinite(viaje?.distancia_cm) ? viaje.distancia_cm.toFixed(1) + " cm" : "";
+      const mensajeViaje = mensajeSoloAdmin(viaje?.mensaje)
+        ? "Orden interrumpida. Revisa el brazo antes de repetirla." : viaje?.mensaje;
       const partes = viaje?.destino === DEPOSITO
-        ? [viaje.destino, viaje.mensaje, distancia]
-        : [viaje?.destino, distancia, viaje?.mensaje];
+        ? [viaje.destino, mensajeViaje, distancia]
+        : [viaje?.destino, distancia, mensajeViaje];
       if (viaje?.pasos > 1) partes.unshift("Paso " + viaje.paso + " de " + viaje.pasos);
       elementos.estadoViaje.textContent = aplicacion.estado?.espera_wifi != null
         ? aplicacion.estado.mensaje : partes.filter(Boolean).join(" · ");
       llamarModuloOpcional({ seguirRobot }, "seguirRobot");
       pintarVelocidad();
       pintarCasillas();
+      actualizarPuestaEnMarcha();
     }
 
     function marchaVecina(sentido) {
@@ -2542,7 +2772,8 @@
     }
 
     function mostrarErrorViaje(texto) {
-      elementos.errorViaje.textContent = texto;
+      elementos.errorViaje.textContent = mensajeSoloAdmin(texto)
+        ? "Revisa la postura del brazo antes de repetir la orden." : texto;
     }
 
     function llamarModuloOpcional(modulo, metodo) {
@@ -2572,6 +2803,7 @@
         llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
         return;
       }
+      if (aplicacion.salidaPendiente?.ruta === RUTA_REPOSO) ruta = RUTA_PARAR_VIAJE;
       if (aplicacion.salidaPendiente) aplicacion.salidaPendiente.cancelada = true;
       const sesion = aplicacion.idSesionControl;
       const socket = aplicacion.conexionControl;
@@ -2606,6 +2838,10 @@
       return iniciarSalida(RUTA_PLAN, { pasos });
     }
 
+    function aprenderHoja() {
+      return iniciarSalida(RUTA_HOJA_APRENDER, {});
+    }
+
     function probarGesto() {
       const motivo = motivoBloqueoIr();
       if (motivo) {
@@ -2631,33 +2867,49 @@
     }
 
     async function iniciarSalida(ruta, cuerpo) {
-      if (aplicacion.pestanaActiva !== PESTANA_ORDENES || document.hidden || motivoBloqueoIr()) return;
+      const motivo = motivoBloqueoIr(ruta === RUTA_REPOSO);
+      if (aplicacion.pestanaActiva !== PESTANA_ORDENES || document.hidden || motivo) {
+        return motivo ? { error: motivo } : null;
+      }
       const activo = document.activeElement;
       if (activo === elementos.campoCasilla || activo?.id === "voz-orden-escrita") {
         activo.blur();
       }
       const sesion = aplicacion.idSesionControl;
-      const salida = { cancelada: false, casilla: cuerpo.casilla };
+      const esBrazo = ruta.startsWith(PREFIJO_BRAZO);
+      const esHoja = ruta === RUTA_HOJA_APRENDER;
+      const salida = { ruta, cancelada: false, casilla: cuerpo.casilla };
       aplicacion.salidaPendiente = salida;
       actualizarViaje();
       try {
         const promesaSalida = enviarOrdenYolo(ruta, { ...cuerpo, version_base: aplicacion.versionBase }, sesion);
         llamarModuloOpcional(aplicacion.panelVoz, "limpiarPropuesta");
         const respuesta = await promesaSalida;
-        if (!respuesta || sesion !== aplicacion.idSesionControl) return;
-        if (ruta === RUTA_SOLTAR) {
+        if (!respuesta || sesion !== aplicacion.idSesionControl) {
+          return elementos.errorViaje.textContent ? { error: elementos.errorViaje.textContent } : null;
+        }
+        if (esBrazo) {
           aplicacion.brazo = { ...aplicacion.brazo, moviendo: true };
+        } else if (esHoja) {
+          aplicacion.puestaEnMarcha = {
+            ...aplicacion.puestaEnMarcha,
+            hoja: { ...aplicacion.puestaEnMarcha?.hoja, activo: true, fase: "girando" },
+          };
         } else {
           aplicacion.navegacion = { ...aplicacion.navegacion, activo: true, destino: cuerpo.casilla || "Orden", mensaje: "Salida aceptada." };
         }
         // El servidor ya anula la salida que llega tras una parada; esto cubre una parada perdida.
         if (salida.cancelada || document.hidden) pararViaje();
+        return respuesta;
       } catch {
         if (sesion === aplicacion.idSesionControl) {
-          const orden = ruta === RUTA_SOLTAR ? "el movimiento del brazo" : "la salida";
-          mostrarErrorViaje("No se pudo confirmar " + orden + ".");
+          const orden = esBrazo ? "el movimiento del brazo" : esHoja ? "el aprendizaje del marcador" : "la salida";
+          const mensaje = "No se pudo confirmar " + orden + ".";
+          mostrarErrorViaje(mensaje);
           pararViaje();
+          return { error: mensaje };
         }
+        return null;
       } finally {
         if (aplicacion.salidaPendiente === salida) aplicacion.salidaPendiente = null;
         actualizarViaje();
@@ -2666,7 +2918,7 @@
 
     async function enviarOrdenYolo(ruta, cuerpo, sesionLocal) {
       const esBrazo = ruta.startsWith(PREFIJO_BRAZO);
-      const esBase = [RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE, RUTA_PARAR_Y_PLEGAR].includes(ruta);
+      const esBase = [RUTA_IR, RUTA_PLAN, RUTA_VELOCIDAD, RUTA_PARAR_VIAJE, RUTA_PARAR_Y_PLEGAR, RUTA_HOJA_APRENDER].includes(ruta);
       const mostrarError = esBase || esBrazo ? mostrarErrorViaje : mostrarErrorYolo;
       const respuesta = await fetch(ruta, {
         method: "POST",
@@ -2787,13 +3039,21 @@
         activo: Boolean(admin && admin.activo),
         pin_creado: Boolean(admin && admin.pin_creado),
       };
+      const saliendo = esAdmin() && !estadoAdmin.activo;
       aplicacion.modoAdmin = estadoAdmin;
+      if (saliendo) {
+        if (mensajeSoloAdmin(elementos.errorViaje.textContent)) mostrarErrorViaje("");
+        actualizarAvisoReconexion(aplicacion.estado?.reconexion);
+        actualizarViaje();
+      }
       elementos.pestanaAgarre.hidden = !estadoAdmin.activo;
       elementos.pestanaYolo.hidden = !estadoAdmin.activo;
       if (!estadoAdmin.activo && esPestanaAdmin(aplicacion.pestanaActiva)) {
         cambiarPestana(PESTANA_ORDENES);
       }
       pintarBrazo();
+      aplicacion.panelModelos?.actualizarAdmin(estadoAdmin.activo);
+      aplicacion.panelDemos?.actualizarAdmin(estadoAdmin.activo);
       if (
         aplicacion.panelConfiguracion &&
         typeof aplicacion.panelConfiguracion.actualizarAdmin === "function"
@@ -2834,6 +3094,10 @@
       }
       if (pestana === PESTANA_ORDENES && aplicacion.conectado) {
         llamarModuloOpcional(aplicacion.panelVoz, "recargarEstado");
+      }
+      if (pestana === PESTANA_AGARRE && aplicacion.conectado && esAdmin()) {
+        llamarModuloOpcional(aplicacion.panelModelos, "recargar");
+        llamarModuloOpcional(aplicacion.panelDemos, "recargar");
       }
     }
 
@@ -3020,8 +3284,27 @@
           llamarModuloOpcional(aplicacion.panelConfiguracion, "recargar");
           llamarModuloOpcional(aplicacion.panelVoz, "recargarEstado");
         }
+        if (paquete.estado) {
+          const antes = aplicacion.motivoModelosOcupado;
+          aplicacion.motivoModelosOcupado = paquete.modelos_ocupado || "";
+          aplicacion.demosOcupado = Boolean(paquete.demos_ocupado);
+          if (antes && !aplicacion.motivoModelosOcupado && esAdmin()) {
+            llamarModuloOpcional(aplicacion.panelModelos, "recargar");
+          }
+        }
+        if (typeof paquete.version === "string") {
+          aplicacion.versionInstalada = paquete.version;
+          aplicacion.panelConfiguracion?.actualizarVersion?.(paquete.version);
+        }
+        if (Object.prototype.hasOwnProperty.call(paquete, "puesta_en_marcha")) {
+          aplicacion.puestaEnMarcha = paquete.puesta_en_marcha || null;
+        }
         if (paquete.admin) {
           aplicarModoAdmin(paquete.admin);
+        }
+        if (paquete.tipo === "sesion" && esAdmin()) {
+          llamarModuloOpcional(aplicacion.panelModelos, "recargar");
+          llamarModuloOpcional(aplicacion.panelDemos, "recargar");
         }
         if (paquete.estado) {
           aplicacion.versionBase = paquete.version_base;
@@ -3048,7 +3331,11 @@
         aplicacion.ordenBrazoEnCurso = false;
         aplicacion.navegacion = null;
         aplicacion.brazo = null;
+        aplicacion.puestaEnMarcha = null;
+        aplicacion.demosOcupado = false;
+        aplicacion.motivoModelosOcupado = "";
         actualizarViaje();
+        actualizarBloqueoDemos();
         aplicacion.clienteId = null;
         aplicacion.accionEnCurso = false;
         aplicacion.accionYoloEnCurso = false;
@@ -3068,6 +3355,7 @@
         }
         llamarModuloOpcional(aplicacion.panelVoz, "detener");
         llamarModuloOpcional(aplicacion.panelConfiguracion, "detenerCamara");
+        llamarModuloOpcional(aplicacion.panelModelos, "detener");
       };
     }
 
@@ -3128,6 +3416,10 @@
           if (enCampoTexto()) document.activeElement.blur();
           return true;
         }
+      }
+      if (aplicacion.pestanaActiva === PESTANA_AGARRE && evento.code === "Escape" && !evento.repeat && viajeEnCurso()) {
+        evento.preventDefault();
+        pararTodo(RUTA_PARAR_VIAJE);
       }
       if (!enCampoTexto()) return false;
       if (evento.code === "Escape") document.activeElement.blur();
@@ -3426,6 +3718,7 @@
       elementos.botonMasLento.addEventListener("click", () => cambiarVelocidad(marchaVecina(-1)));
       elementos.botonMasRapido.addEventListener("click", () => cambiarVelocidad(marchaVecina(1)));
       elementos.botonDeposito.addEventListener("click", () => irACasilla(DEPOSITO));
+      elementos.botonReposo.addEventListener("click", () => iniciarSalida(RUTA_REPOSO, {}));
       elementos.botonPararViaje.addEventListener("click", () => pararTodo(RUTA_PARAR_Y_PLEGAR));
       for (const [nombre, boton] of pestanas) {
         if (!boton) continue;
@@ -3528,6 +3821,24 @@
       return respuesta.json().catch(() => ({}));
     }
 
+    async function pedirModelos(ruta, cuerpo) {
+      if (!aplicacion.conectado || !aplicacion.clienteId) {
+        return { error: "Sin conexión con el servidor." };
+      }
+      const cabeceras = {
+        "X-Token-Sesion": TOKEN_SESION,
+        "X-Cliente-Id": aplicacion.clienteId,
+      };
+      const opciones = { method: cuerpo === undefined ? "GET" : "POST", headers: cabeceras };
+      if (cuerpo !== undefined) {
+        cabeceras["Content-Type"] = "application/json";
+        opciones.body = JSON.stringify({ ...cuerpo, version_base: aplicacion.versionBase });
+      }
+      const respuesta = await fetch(ruta, opciones);
+      const datos = await respuesta.json().catch(() => ({}));
+      return respuesta.ok ? datos : { error: datos.error || "No se pudo completar la operación." };
+    }
+
     function iniciarModulosOpcionales() {
       try {
         if (typeof window.montarConfiguracion === "function" && elementos.vistaConfiguracion) {
@@ -3559,10 +3870,44 @@
             ordenar: ordenarBrazo,
             probar: probarGesto,
             esAdmin,
+            mensajeSoloAdmin,
+            necesitaReposo: () => aplicacion.estado?.necesita_reposo,
           });
         }
       } catch (_error) {
         aplicacion.panelBrazo = null;
+      }
+      try {
+        if (typeof window.montarModelos === "function" && elementos.barraModelos) {
+          aplicacion.panelModelos = window.montarModelos(elementos.barraModelos, {
+            pedir: pedirModelos,
+          });
+        }
+      } catch (_error) {
+        aplicacion.panelModelos = null;
+      }
+      try {
+        if (typeof window.montarPuestaEnMarcha === "function" && elementos.bloquePuestaEnMarcha) {
+          aplicacion.panelPuestaEnMarcha = window.montarPuestaEnMarcha(
+            elementos.bloquePuestaEnMarcha,
+            {
+              irAConfiguracion: () => cambiarPestana(PESTANA_CONFIGURACION),
+              aprender: aprenderHoja,
+              parar: () => pararTodo(RUTA_PARAR_Y_PLEGAR),
+            }
+          );
+        }
+      } catch (_error) {
+        aplicacion.panelPuestaEnMarcha = null;
+      }
+      try {
+        if (typeof window.montarDemos === "function" && elementos.panelDemos) {
+          aplicacion.panelDemos = window.montarDemos(elementos.panelDemos, {
+            pedir: pedirModelos,
+          });
+        }
+      } catch (_error) {
+        aplicacion.panelDemos = null;
       }
     }
 

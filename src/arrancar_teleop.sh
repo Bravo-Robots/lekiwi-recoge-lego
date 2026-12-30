@@ -147,8 +147,12 @@ if ! esperar_host; then
   exit 1
 fi
 
-echo "2) Pon el leader en la MISMA postura que el brazo del robot."
-echo "   $AYUDA"
+if [ -f "$HOME/.config/lekiwi/admin.json" ] && "$PYTHON_PC" -c 'from src.modo_admin import ModoAdmin; raise SystemExit(not ModoAdmin().activo)'; then
+  echo "2) Pon el leader en la MISMA postura que el brazo del robot."
+  echo "   $AYUDA"
+else
+  echo "2) Se abre el panel en el navegador. Ctrl+C aqui para terminar."
+fi
 confirmar "$CONFIRMACION"
 trap : INT
 "$PYTHON_PC" "$PROGRAMA" --ip "$IP" --canal "$CANAL"

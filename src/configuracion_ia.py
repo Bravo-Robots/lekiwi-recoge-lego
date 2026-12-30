@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import struct
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ import requests
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+
+from interprete_ia import despertar_ia
 
 # --- Constantes ---
 
@@ -797,6 +800,7 @@ async def _ruta_guardar(
         resultado = _guardar_conexion(contexto.ruta_archivo, datos)
     except ErrorConfiguracionIA as fallo:
         return JSONResponse({"error": str(fallo)}, status_code=fallo.codigo_http)
+    despertar_ia_activa(contexto.ruta_archivo)
     return JSONResponse(resultado, status_code=HTTP_OK)
 
 
@@ -811,6 +815,7 @@ async def _ruta_activar(
         resultado = _activar_conexion(contexto.ruta_archivo, datos.get("id"))
     except ErrorConfiguracionIA as fallo:
         return JSONResponse({"error": str(fallo)}, status_code=fallo.codigo_http)
+    despertar_ia_activa(contexto.ruta_archivo)
     return JSONResponse(resultado, status_code=HTTP_OK)
 
 
@@ -913,6 +918,16 @@ def conexion_activa(ruta_archivo: Path = RUTA_ARCHIVO_DEFECTO) -> dict[str, str]
         "clave": conexion["clave"],
         "modelo": conexion["modelo"],
     }
+
+
+def despertar_ia_activa(ruta_archivo: Path = RUTA_ARCHIVO_DEFECTO) -> None:
+    """Prepara en segundo plano la IA activa, para que la primera orden no espere."""
+    try:
+        conexion = conexion_activa(ruta_archivo)
+    except ErrorConfiguracionIA:
+        return
+    if conexion is not None:
+        threading.Thread(target=despertar_ia, args=(conexion,), daemon=True).start()
 
 
 def construir_rutas_ia(

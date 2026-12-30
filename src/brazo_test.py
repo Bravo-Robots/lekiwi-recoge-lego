@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -14,6 +14,7 @@ from agarre_test import (
     DESPLEGADO,
     ETIQUETA,
     PLEGADO,
+    _a_medio_coger,
     _ajustes,
     _cliente,
     _postura,
@@ -37,6 +38,8 @@ from grabacion_motor_test import (
     _fase,
     _sesion,
 )
+from grabacion_servidor import ConfiguracionServidor, ContextoServidor
+from recogida import Recogida
 
 # --- Constantes ---
 
@@ -49,6 +52,8 @@ PASO_LEADER = 4.0
 
 
 class MotorFalso:
+    leader_pedido = True
+
     def __init__(self):
         self.lectura = LecturaBrazo()
         self.oyente = None
@@ -264,6 +269,22 @@ def test_sin_gesto_no_suelta(motor_falso, ruta):
         brazo.soltar()
 
 
+def test_sin_admin_no_pide_ensenar_ni_plegar_a_mano(motor_falso, ruta):
+    motor_falso.leader_pedido = False
+    brazo = Brazo(motor_falso, ruta)
+    assert "administrador" in brazo.panel()["mensaje"]
+    with pytest.raises(OrdenNoPermitida, match="administrador"):
+        brazo.soltar()
+    escribir_gesto(crear_gesto(_ensenanza()), ruta)
+    brazo = Brazo(motor_falso, ruta)
+    motor_falso.conducir = lambda planificar, **_: planificar(DESPLEGADO, dict)
+    with pytest.raises(OrdenNoPermitida, match="Llevar a reposo"):
+        brazo.soltar()
+    motor_falso.leader_pedido = True
+    with pytest.raises(OrdenNoPermitida, match="leader"):
+        brazo.soltar()
+
+
 def test_un_archivo_danado_no_rompe_la_app(motor_falso, ruta):
     ruta.write_text("{")
     brazo = Brazo(motor_falso, ruta)
@@ -271,6 +292,8 @@ def test_un_archivo_danado_no_rompe_la_app(motor_falso, ruta):
     assert "dañado" in brazo.panel()["mensaje"]
     with pytest.raises(OrdenNoPermitida):
         brazo.soltar()
+    motor_falso.leader_pedido = False
+    assert "administrador" in brazo.panel()["mensaje"]
 
 
 def test_soltar_empieza_moviendo_y_cancelar_llega_al_motor(motor_falso, aprendido):
@@ -501,6 +524,36 @@ def agarre_simulado(tmp_path):
         yield simulacion
 
 
+@pytest.mark.parametrize("escape", [False, True])
+def test_parar_recogida_activa_pliega_pero_no_reinicia(
+    agarre_simulado, tmp_path, escape
+):
+    simulacion = _a_medio_coger(lambda: agarre_simulado)
+    motor, brazo = simulacion.motor, simulacion.brazo
+    ajustes = ConfiguracionServidor(
+        crear_brazo=lambda _: brazo, ruta_admin=tmp_path / "admin.json"
+    )
+    contexto = ContextoServidor(motor, ajustes)
+    recogida = Mock(spec=Recogida)
+    recogida.cancelar.side_effect = brazo.cancelar
+    contexto.navegacion._viaje = recogida
+    motor._viajando = True
+    if escape:
+        contexto.parar_viaje()
+    else:
+        contexto.parar_y_plegar()
+        assert brazo.volviendo()
+        simulacion.ciclo()
+        contexto.parar_y_plegar()
+    motor._cliente = Mock()
+    simulacion.ciclo()
+    assert motor.estado()["fase"] == "pausado"
+    assert motor.estado()["necesita_reposo"]
+    contexto.parar_y_plegar()
+    assert motor.estado()["fase"] == "pausado"
+    assert not brazo.plegar()
+
+
 @pytest.mark.parametrize("de_vuelta", [False, True])
 def test_un_segundo_de_corte_en_agarre_con_peticion_pendiente(
     agarre_simulado, de_vuelta
@@ -548,3 +601,76 @@ def test_a_la_vuelta_no_acaba_con_la_muneca_girada():
     for orden in conducir(girada, lambda: vista):
         vista[:] = vista[0] + grabacion_motor.PERIODO, orden
     assert grabacion_motor.esta_plegado(vista[1])
+
+
+def _recoger_y_soltar(motor, brazo, cliente):
+    abajo, arriba = _tanda(postura=DESPLEGADO), _tanda()
+    cliente.infer.side_effect = [abajo, arriba, arriba, arriba]
+    motor.iniciar_viaje()
+    _esperar(lambda: motor._partida is None and brazo.disponible() is None)
+    brazo.coger(ETIQUETA)
+    _esperar_gesto(brazo)
+    assert brazo.estado().fase == "hecho" and brazo.estado().lleva_pieza
+    brazo.soltar()
+    _esperar_gesto(brazo)
+    assert brazo.estado().fase == "hecho" and not brazo.estado().lleva_pieza
+    motor.terminar_viaje()
+
+
+def _cortar_y_reconectar(motor, host, brazo):
+    motor.iniciar_viaje()
+    brazo.coger(ETIQUETA)
+    _esperar(
+        lambda: (
+            host.postura[HOMBRO]
+            > DESPLEGADO[HOMBRO] - grabacion_motor.TOLERANCIA_PLEGADO
+        )
+    )
+    host.activo = False
+    _fase(motor, "pausado")
+    motor.terminar_viaje()
+    assert brazo.estado().fase == "fallo"
+    anterior = motor._cliente
+    motor.reconectar()
+    _esperar(lambda: not anterior.is_connected)
+    host.activo = True
+    _esperar(lambda: motor.estado()["necesita_reposo"])
+    enviadas = _espiar_envios(motor)
+    _esperar(lambda: motor._estables >= grabacion_motor.IMAGENES_QUIETAS)
+    assert motor.estado()["fase"] == "pausado" and not enviadas
+    assert motor.estado()["mensaje"] == "Reconectado."
+    return enviadas
+
+
+def _comprobar_vuelta(enviadas, partida):
+    assert enviadas[0] == pytest.approx(partida | grabacion_motor.BASE_QUIETA)
+    assert all(orden[clave] == 0 for orden in enviadas for clave in BASE)
+    paso = np.abs(np.diff(_posturas(enviadas), axis=0)).max()
+    limite = grabacion_motor.VELOCIDAD_BRAZO
+    assert paso <= limite or paso == pytest.approx(limite)
+
+
+def test_recogida_sin_admin_corte_reposo_y_siguiente_orden(tmp_path, monkeypatch):
+    cliente = _cliente()
+    monkeypatch.setattr(agarre.RemoteClient, "connect", lambda _: cliente)
+    _ajustes(tmp_path)
+    ruta = tmp_path / "soltar.json"
+    escribir_gesto(crear_gesto(_ensenanza()), ruta)
+    with _sesion(tmp_path / "datos", HostPlegado, admin=False) as (motor, host):
+        assert not motor.estado()["mensaje"]
+        assert not motor.estado()["reconexion"]["disponible"]
+        assert not host.ordenes
+        brazo = Brazo(motor, ruta)
+        _recoger_y_soltar(motor, brazo, cliente)
+        cliente.infer.side_effect = None
+        enviadas = _cortar_y_reconectar(motor, host, brazo)
+        partida = dict(host.postura)
+        brazo.llevar_a_reposo()
+        _esperar_gesto(brazo)
+        _comprobar_vuelta(enviadas, partida)
+        assert brazo.estado().fase == "hecho"
+        assert grabacion_motor.esta_plegado(host.postura)
+        motor.iniciar_viaje()
+        motor.mover_base(1, 0, 0)
+        _esperar(lambda: enviadas[-1]["x.vel"] > 0)
+        motor.terminar_viaje()

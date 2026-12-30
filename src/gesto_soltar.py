@@ -14,8 +14,10 @@ import numpy as np
 from grabacion_dataset import FPS
 from grabacion_motor import (
     CAIDA_BRAZO,
+    LEJOS_DE_NATURAL,
     NOMBRES_BRAZO,
     PINZA,
+    POSTURA_NATURAL,
     RANGO_BRAZO,
     VELOCIDAD_BRAZO,
     FalloBrazo,
@@ -27,9 +29,7 @@ VERSION = 1
 ARTICULACIONES = tuple(RANGO_BRAZO)
 BRAZO = tuple(clave for clave in ARTICULACIONES if clave != PINZA)
 MINIMOS, MAXIMOS = np.array(tuple(RANGO_BRAZO.values()), dtype=float).T
-# Medianas de las 119 demos con el brazo plegado; la pinza, cerrada y vacía.
-NATURAL = np.array([1.5, -102.5, 95.5, 72.0, 0.0, 1.5])
-LEJOS_DE_NATURAL = 20
+NATURAL = np.array(tuple(POSTURA_NATURAL.values()))
 # Sin compensar el peso, la pinza pasaría hasta 1 cm más baja que al enseñar.
 CAIDA = np.array([CAIDA_BRAZO.get(clave, 0) for clave in ARTICULACIONES])
 HOMBRO, CODO = 1, 2
@@ -66,21 +66,26 @@ class Gesto:
     def segundos(self) -> float:
         return sum(map(len, self._tramos(a_postura(NATURAL)))) / FPS
 
-    def trayectoria(self, partida: dict, ver: Callable[[], dict]) -> Iterator[dict]:
+    def trayectoria(
+        self, partida: dict, ver: Callable[[], dict], *, con_leader=True
+    ) -> Iterator[dict]:
         """Una postura por ciclo desde `partida`, la última orden que recibió el brazo.
 
         Hasta el punto de soltar, la pinza sigue como estaba: aprieta una pieza. El brazo
         no se retira hasta que `ver` enseña la pinza abierta; si no se abre, FalloBrazo.
         """
-        ida, vuelta = self._tramos(partida)
+        ida, vuelta = self._tramos(partida, con_leader)
         return chain(ida, _esperar_abierta(ida[-1], ver), vuelta)
 
-    def _tramos(self, partida):
+    def _tramos(self, partida, con_leader=True):
         origen = np.array([partida[clave] for clave in ARTICULACIONES])
         if _lejos_de_natural(origen):
-            raise ValueError(
-                "El brazo está lejos de la postura natural. Pliégalo con el leader y repite."
+            ayuda = (
+                "Pliégalo con el leader y repite."
+                if con_leader
+                else "Pulsa «Llevar a reposo» y repite."
             )
+            raise ValueError(f"El brazo está lejos de la postura natural. {ayuda}")
         plegado = np.append(NATURAL[:-1], origen[-1])
         puntos = self.puntos - CAIDA
         puntos[: self.suelta + 1, -1] = origen[-1]

@@ -1408,3 +1408,30 @@ def test_solo_pieza_fuera_no_entra_en_nuevas_ni_en_piezas(camara, monkeypatch):
     assert lectura.piezas_fuera[0].casilla == malla_vista.FUERA
     assert lectura.piezas_nuevas == ()
     assert dispositivo.piezas() == ()
+
+
+def test_lectura_navegacion_expone_esquinas_aruco_robot_solo_si_se_ve(
+    camara, monkeypatch
+):
+    dispositivo = Tripode()
+    dispositivo._detector = Mock()
+    dispositivo._detector.actualizar.return_value = None
+    escena = malla_vista.construir_escena(_malla_real(), malla_vista.ALTURA_ROBOT_CM)
+    gestor = tripode._GestorMalla(escena, threading.Event(), threading.Lock())
+    vistos = _vistos_con_robot_y_caja(escena.calculada)
+    esquinas_originales = vistos[malla.ID_ROBOT].copy()
+    monkeypatch.setattr(malla, "detectar", lambda _imagen: vistos)
+
+    dispositivo._capturar(camara, gestor)
+    lectura = dispositivo.lectura_navegacion()
+    assert lectura is not None
+    assert lectura.esquinas_robot is not None
+    assert lectura.esquinas_robot == pytest.approx(esquinas_originales)
+    vistos[malla.ID_ROBOT][0, 0] += 50.0
+    assert lectura.esquinas_robot == pytest.approx(esquinas_originales)
+
+    del vistos[malla.ID_ROBOT]
+    dispositivo._capturar(camara, gestor)
+    sin_robot = dispositivo.lectura_navegacion()
+    assert sin_robot is not None
+    assert sin_robot.esquinas_robot is None

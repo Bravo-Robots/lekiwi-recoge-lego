@@ -10,6 +10,11 @@ PING_UNO=(-c1 -W1)
 ULTIMO_HOST=254
 PUERTO_AGARRE=7447
 SESION_AGARRE="servir_agarre_pi05"
+MODELOS="$HOME/agarre_lego_gx10/outputs/pi05_agarre/checkpoints"
+MODELO_FABRICA="last"
+MARCA_MODELO="modelo_lekiwi.txt"
+PROCESO_AGARRE="lerobot-policy-server.*servidor_pi05"
+ESPERA_CIERRE_S=30
 
 # --- Estado ---
 AGARRE_PROPIO=""
@@ -60,18 +65,54 @@ reconocer_robot() {
   printf '\n%s\n' "$linea" >>"$CLAVES_CONOCIDAS"
 }
 
+modelo_elegido() {
+  local elegido
+  elegido="$(cat "$(dirname "$AJUSTES")/modelo_agarre" 2>/dev/null)"
+  [[ "$elegido" =~ ^[0-9]+$ ]] && [ -f "$MODELOS/$elegido/$MARCA_MODELO" ] || elegido="$MODELO_FABRICA"
+  echo "$elegido"
+}
+
+# Solo escucha en este ordenador: nadie más de la red puede usarlo.
+servir_modelo() {
+  PASO="$1" DIRECCION_SERVIR=127.0.0.1 bash "$REPO/gx10/servir_agarre.sh" pi05 >/dev/null 9>&- &&
+    timeout 2 bash -c "</dev/tcp/127.0.0.1/$PUERTO_AGARRE" 2>/dev/null
+}
+
 arrancar_agarre() {
+  local elegido
+  elegido="$(modelo_elegido)"
   echo "Cargando el agarre (puede tardar unos minutos)..."
   tmux has-session -t "=$SESION_AGARRE" 2>/dev/null || AGARRE_PROPIO=1
-  # Solo escucha en este ordenador: nadie más de la red puede usarlo.
-  DIRECCION_SERVIR=127.0.0.1 bash "$REPO/gx10/servir_agarre.sh" pi05 >/dev/null 9>&- &&
-    timeout 2 bash -c "</dev/tcp/127.0.0.1/$PUERTO_AGARRE" 2>/dev/null && return 0
+  servir_modelo "$elegido" && return 0
+  # Con el cerrojo puesto nadie la usa: es una sesión que quedó de antes, con otro modelo.
+  if [ -z "$AGARRE_PROPIO" ]; then
+    AGARRE_PROPIO=1
+    parar_agarre || return 1
+    servir_modelo "$elegido" && return 0
+  fi
+  # Sin esto, un modelo que no carga dejaría la app sin abrir y sin poder elegir otro.
+  if [ "$elegido" != "$MODELO_FABRICA" ]; then
+    echo "Tu modelo no ha arrancado. Pruebo con el nuestro..."
+    parar_agarre || return 1
+    echo "$MODELO_FABRICA" >"$(dirname "$AJUSTES")/modelo_agarre"
+    servir_modelo "$MODELO_FABRICA" && return 0
+  fi
   echo "El agarre no ha arrancado. Si otra persona tiene LeKiwi abierto en este ordenador, que lo cierre."
   return 1
 }
 
 # Encendido ocuparía la gráfica y no dejaría abrirlo a otro usuario. Si ya estaba en marcha, no es nuestro.
-parar_agarre() { [ -z "$AGARRE_PROPIO" ] || tmux kill-session -t "=$SESION_AGARRE" 2>/dev/null; }
+parar_agarre() {
+  [ -n "$AGARRE_PROPIO" ] || return 0
+  tmux kill-session -t "=$SESION_AGARRE" 2>/dev/null
+  # Hasta que el proceso no termina, no suelta la memoria de la gráfica.
+  for _ in $(seq "$ESPERA_CIERRE_S"); do
+    pgrep -u "$UID" -f "$PROCESO_AGARRE" >/dev/null || return 0
+    sleep 1
+  done
+  echo "El agarre anterior no se cierra. Si LeKiwi no abre, reinicia el ordenador."
+  return 1
+}
 
 abrir() {
   local ip

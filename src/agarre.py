@@ -31,15 +31,14 @@ from conexion_lekiwi import ALTO_CAMARA, ANCHO_CAMARA
 from grabacion_dataset import TAMANOS, TRADUCCION
 from grabacion_motor import (
     BASE_QUIETA,
-    GIRO_PLEGADO,
     PERIODO,
     PINZA,
     PLEGADO,
     RANGO_BRAZO,
-    TOLERANCIA_PLEGADO,
     VELOCIDAD_BRAZO,
     FalloAgarre,
     OrdenNoPermitida,
+    esta_plegado,
 )
 
 # --- Constantes ---
@@ -236,8 +235,7 @@ class _Intento:
         lejos = max(abs(postura[clave] - valor) for clave, valor in PLEGADO.items())
         if lejos >= SALIDA_GRADOS:
             self._salio = True
-        giro = abs(postura["arm_shoulder_pan.pos"])
-        if not self._salio or lejos > TOLERANCIA_PLEGADO or giro > GIRO_PLEGADO:
+        if not self._salio or not esta_plegado(postura):
             self._desde = None
             return False
         if self._desde is None:

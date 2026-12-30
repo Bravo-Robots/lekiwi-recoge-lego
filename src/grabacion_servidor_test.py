@@ -31,7 +31,10 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 import grabacion_servidor
 import malla
 import malla_vista
+from brazo import Brazo
 from grabacion_demo import BrazoFalso, MotorGrabacionFalso, _camara_simulada
+from grabacion_motor import IMAGENES_QUIETAS
+from grabacion_motor_test import HostConBrazo, _esperar, _espiar_envios, _fase, _sesion
 from grabacion_servidor import (
     CABECERA_CLIENTE,
     CABECERA_TOKEN,
@@ -64,6 +67,7 @@ from interprete_ia import ErrorInterprete
 from malla import Postura
 from malla_test import _malla_real
 from navegacion import PARADA
+from recogida import Recogida
 from tripode import LecturaNavegacion, Tripode
 
 # --- Constantes ---
@@ -78,6 +82,7 @@ RUTA_PARAR_VIAJE = "/api/base/parar"
 RUTA_PLEGAR = "/api/base/plegar"
 RUTA_MODELO = "/api/brazo/modelo/"
 RUTA_SOLTAR = "/api/brazo/soltar"
+RUTA_REPOSO = "/api/brazo/reposo"
 RUTAS_BRAZO = {
     orden: f"/api/brazo/{orden}"
     for orden in (
@@ -269,6 +274,11 @@ class BrazoEspia:
     def descartar(self) -> None:
         self._anotar("descartar")
 
+    def llevar_a_reposo(self):
+        self._anotar("reposo")
+        self.motor.fase = "listo"
+        self.moviendo = True
+
     def soltar(self, *, probar=False) -> None:
         self._anotar("soltar")
         self.moviendo = True
@@ -350,7 +360,9 @@ async def _leer_hasta_tipo(conexion: Any, tipo: str) -> dict[str, Any]:
 
 def _extraer_script_panel() -> str:
     html = Path(RUTA_PANEL_HTML).read_text(encoding="utf-8")
-    coincidencia = re.search(r"<script>(.*?)</script>", html, flags=re.DOTALL)
+    coincidencia = re.search(
+        r'<script type="module">(.*?)</script>', html, flags=re.DOTALL
+    )
     if coincidencia is None:
         raise AssertionError(
             "No se encontró el bloque <script> en grabacion_panel.html"
@@ -846,7 +858,7 @@ class BrazoTest(unittest.TestCase):
 
     def test_cada_ruta_exige_token_cabeceras_y_cliente_activo(self):
         with self._panel(soltando=False) as (cliente, _, contexto):
-            for ruta in RUTAS_BRAZO.values():
+            for ruta in (*RUTAS_BRAZO.values(), RUTA_REPOSO):
                 for cabecera, esperado in (
                     ("Host", HTTP_PROHIBIDO),
                     ("Origin", HTTP_PROHIBIDO),
@@ -1081,6 +1093,70 @@ class BrazoTest(unittest.TestCase):
             self._esperar_sesion_libre(contexto)
             contexto.brazo.fallo = None
 
+    def test_reposo_sin_admin_parar_y_peticion_atrasada(self):
+        for ruta in (RUTA_PLEGAR, RUTA_PARAR_VIAJE):
+            with self.subTest(primera_parada=ruta), TemporaryDirectory() as carpeta:
+                self._parar_reposo_real(Path(carpeta), ruta)
+
+    def _parar_reposo_real(self, carpeta, primera_parada):
+        ajustes = ConfiguracionServidor(
+            token=TOKEN_PRUEBA,
+            crear_brazo=lambda motor: Brazo(motor, carpeta / "soltar.json"),
+        )
+        with (
+            _sesion(carpeta / "datos", HostConBrazo, admin=False) as (motor, _),
+            _panel_yolo(self.tripode, ajustes, motor) as (cliente, _),
+        ):
+            contexto = cliente.app.state.contexto
+            version = contexto.version_base
+            enviadas = _espiar_envios(motor)
+            self.assertEqual(_salida(cliente, RUTA_REPOSO).status_code, HTTP_OK)
+            _esperar(lambda: len(enviadas) > 1)
+            self.assertTrue(contexto.brazo.volviendo())
+            self.assertEqual(cliente.post(primera_parada).status_code, HTTP_OK)
+            _fase(motor, "pausado")
+            cantidad = len(enviadas)
+            self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+            self.assertEqual(motor.estado()["fase"], "pausado")
+            self.assertEqual(contexto.brazo.estado().fase, "quieto")
+            tardia = cliente.post(RUTA_REPOSO, json={"version_base": version})
+            self.assertEqual(tardia.status_code, HTTP_CONFLICTO)
+            self.assertEqual(len(enviadas), cantidad)
+            self.assertTrue(motor.estado()["necesita_reposo"])
+            self.assertFalse(contexto.brazo.plegar())
+            _esperar(lambda: motor._estables >= IMAGENES_QUIETAS)
+            self.assertEqual(_salida(cliente, RUTA_REPOSO).status_code, HTTP_OK)
+            _esperar(lambda: len(enviadas) > cantidad)
+
+    def test_reposo_rechaza_viaje_y_latido_vencido(self):
+        with _panel_yolo(self.tripode, self.ajustes) as (cliente, _):
+            contexto = cliente.app.state.contexto
+            with patch.object(
+                contexto.navegacion, "estado", return_value={"activo": True}
+            ):
+                respuesta = _salida(cliente, RUTA_REPOSO)
+                self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+                self.assertIn("viaje", respuesta.json()["error"])
+            contexto.ultimo_latido -= LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S
+            respuesta = _salida(cliente, RUTA_REPOSO)
+            self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+            self.assertIn("latido", respuesta.json()["error"])
+            self.assertEqual(contexto.brazo.llamadas, [])
+
+    def test_reposo_pierde_latido_y_se_para(self):
+        with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
+            contexto = cliente.app.state.contexto
+            inicio = time.monotonic()
+            self.assertEqual(_salida(cliente, RUTA_REPOSO).status_code, HTTP_OK)
+            with self.assertRaises(WebSocketDisconnect) as cierre:
+                _mensaje_control(control, "movimiento")
+            self.assertLess(
+                time.monotonic() - inicio,
+                LATIDO_CORTO_SEGUNDOS + MARGEN_LATIDO_PRUEBA_S,
+            )
+            self.assertEqual(cierre.exception.code, CODIGO_WS_SIN_LATIDO)
+            self._verificar_cortado(contexto)
+
     def test_sin_latido_el_gesto_se_corta_en_el_plazo_corto(self):
         with _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, control):
             contexto = cliente.app.state.contexto
@@ -1118,6 +1194,7 @@ class BrazoTest(unittest.TestCase):
         with _panel_yolo(self.tripode, self.ajustes) as (cliente, control):
             contexto = cliente.app.state.contexto
             contexto.motor.fase = "listo"
+            contexto.navegacion._viaje = Mock(spec=Recogida)
 
             def plegar():
                 contexto.brazo.moviendo = True
@@ -1296,6 +1373,7 @@ class YoloTest(unittest.TestCase):
         with _panel_yolo() as (cliente, control):
             mensaje = control.receive_json()
             self.assertFalse(mensaje.pop("navegacion")["activo"])
+            self.assertFalse(mensaje.pop("puesta_en_marcha")["hoja"]["activo"])
             self.assertEqual(
                 mensaje,
                 {
@@ -1864,7 +1942,7 @@ for (const id of [
   "pestana-agarre", "pestana-yolo", "pestana-ordenes", "pestana-configuracion",
   "vista-agarre", "vista-yolo", "vista-configuracion", "contenedor-voz",
   "vista-ordenes", "vista-tripode", "ordenes-estado-base",
-  "lienzo-tripode", "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "progreso-recogida", "estado-viaje", "error-viaje",
+  "lienzo-tripode", "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "boton-reposo", "progreso-recogida", "estado-viaje", "error-viaje",
 ]) {
   crearElemento(id);
 }
@@ -2425,6 +2503,603 @@ class ModoAdminServidorTest(unittest.TestCase):
             )
             self.assertIn("próximo arranque", salida.json().get("aviso", ""))
             self.assertFalse(cliente.app.state.contexto.admin.activo)
+
+
+class ModelosYDemosTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._carpeta = TemporaryDirectory()
+        self.addCleanup(self._carpeta.cleanup)
+        self.base = Path(self._carpeta.name)
+        calculada = _malla_real()
+        self.tripode = Mock(spec=Tripode)
+        self.tripode.piezas.return_value = ()
+        self.tripode.estado.return_value = {"malla_vigente": True, "grabando": False}
+        self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
+            time.monotonic(), calculada, Postura(60, 60, 0)
+        )
+        self.ruta_agarre = self.base / "agarre.json"
+        self.carpeta_jepa = self.base / "vla_jepa_agarre"
+        self.ajustes = ConfiguracionServidor(
+            puerto=8790,
+            token=TOKEN_PRUEBA,
+            ruta_admin=self.base / "admin.json",
+            crear_brazo=BrazoEspia,
+        )
+
+    def _escribir_agarre(self, direccion: str) -> None:
+        self.ruta_agarre.write_text(
+            json.dumps({"direccion": direccion, "modelo": "pi05"}), encoding="utf-8"
+        )
+
+    def _gestor_falso(self, tarea: str | None = None):
+        class GestorFalso:
+            def __init__(self) -> None:
+                self.tarea = tarea
+                self.llamadas: list[tuple[str, str]] = []
+                self.error: Exception | None = None
+
+            def ocupado(self) -> bool:
+                return self.tarea is not None
+
+            def estado(self) -> dict[str, Any]:
+                return {
+                    "elegido": "last",
+                    "modelos": [{"id": "last", "nombre": "pi0.5 (el nuestro)"}],
+                    "tarea": self.tarea,
+                    "hecho": 3_200_000_000 if self.tarea == "añadiendo" else 0,
+                    "total": 9_400_000_000 if self.tarea == "añadiendo" else 0,
+                    "aviso": "",
+                }
+
+            def anadir(self, origen: str) -> None:
+                if self.error:
+                    raise self.error
+                self.llamadas.append(("anadir", origen))
+
+            def cambiar(self, identificador: str) -> None:
+                if self.error:
+                    raise self.error
+                self.llamadas.append(("cambiar", identificador))
+
+        return GestorFalso()
+
+    def test_modelos_y_demos_solo_responden_en_modo_admin_y_validan_cabeceras(
+        self,
+    ) -> None:
+        self._escribir_agarre("tcp/127.0.0.1:7447")
+        with (
+            patch.object(grabacion_servidor, "RUTA_AGARRE", self.ruta_agarre),
+            patch.object(grabacion_servidor, "CARPETA_VLA_JEPA", self.carpeta_jepa),
+            _panel_yolo(self.tripode, self.ajustes, admin=False) as (cliente, _),
+        ):
+            self.assertEqual(cliente.get("/api/modelos").status_code, HTTP_PROHIBIDO)
+            for ruta, cuerpo in (
+                ("/api/modelos/anadir", {"origen": "usuario/mi-agarre"}),
+                ("/api/modelos/elegir", {"id": "last"}),
+                ("/api/modelos/quitar", {"id": "1"}),
+                ("/api/demos/abrir", {}),
+            ):
+                self.assertEqual(
+                    _salida(cliente, ruta, cuerpo).status_code, HTTP_PROHIBIDO, ruta
+                )
+
+            self.assertEqual(
+                cliente.post(RUTA_ADMIN_ENTRAR, json={"pin": PIN_PRUEBA}).status_code,
+                HTTP_OK,
+            )
+            self.assertEqual(cliente.get("/api/modelos").status_code, HTTP_OK)
+            self.assertEqual(
+                cliente.get(
+                    "/api/modelos", headers={"Origin": "http://mal"}
+                ).status_code,
+                HTTP_PROHIBIDO,
+            )
+            self.assertEqual(
+                cliente.get(
+                    "/api/modelos", headers={CABECERA_TOKEN: "mal"}
+                ).status_code,
+                HTTP_PROHIBIDO,
+            )
+            self.assertEqual(
+                cliente.get(
+                    "/api/modelos", headers={CABECERA_CLIENTE: "otro"}
+                ).status_code,
+                HTTP_CONFLICTO,
+            )
+            self.assertEqual(
+                cliente.post(
+                    "/api/modelos/anadir",
+                    json={"origen": "usuario/mi-agarre", "version_base": 999},
+                ).status_code,
+                HTTP_CONFLICTO,
+            )
+            self.assertEqual(cliente.get("/modelos_panel.js").status_code, HTTP_OK)
+
+    def test_modelos_propios_solo_en_local_y_vla_jepa_segun_equipo_y_carpeta(
+        self,
+    ) -> None:
+        self._escribir_agarre("tcp/10.0.0.5:7447")
+        with (
+            patch.object(grabacion_servidor, "RUTA_AGARRE", self.ruta_agarre),
+            patch.object(grabacion_servidor, "CARPETA_VLA_JEPA", self.carpeta_jepa),
+            _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, _),
+        ):
+            contexto = cliente.app.state.contexto
+            estado = cliente.get("/api/modelos").json()
+            self.assertFalse(estado["disponible"])
+            self.assertEqual(
+                _salida(cliente, "/api/modelos/anadir", {"origen": "a/b"}).status_code,
+                HTTP_CONFLICTO,
+            )
+            panel_con_agarre = {"agarre": {"modelo": "pi05", "motivo": None}}
+            with patch.object(contexto.brazo, "panel", return_value=panel_con_agarre):
+                self.assertTrue(contexto.panel_brazo()["agarre"]["vla_jepa"])
+            self.assertEqual(
+                cliente.post(RUTA_MODELO + "vla_jepa").status_code, HTTP_OK
+            )
+
+        self._escribir_agarre("tcp/127.0.0.1:7447")
+        with (
+            patch.object(grabacion_servidor, "RUTA_AGARRE", self.ruta_agarre),
+            patch.object(grabacion_servidor, "CARPETA_VLA_JEPA", self.carpeta_jepa),
+            _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, _),
+        ):
+            contexto = cliente.app.state.contexto
+            self.assertTrue(cliente.get("/api/modelos").json()["disponible"])
+            panel_con_agarre = {"agarre": {"modelo": "pi05", "motivo": None}}
+            with patch.object(contexto.brazo, "panel", return_value=panel_con_agarre):
+                self.assertFalse(contexto.panel_brazo()["agarre"]["vla_jepa"])
+            self.assertEqual(
+                cliente.post(RUTA_MODELO + "vla_jepa").status_code, HTTP_CONFLICTO
+            )
+            self.carpeta_jepa.mkdir()
+            with patch.object(contexto.brazo, "panel", return_value=panel_con_agarre):
+                self.assertTrue(contexto.panel_brazo()["agarre"]["vla_jepa"])
+            self.assertEqual(
+                cliente.post(RUTA_MODELO + "vla_jepa").status_code, HTTP_OK
+            )
+
+    def test_no_permite_anadir_ni_cambiar_con_viaje_o_grabacion_y_propaga_error_modelo(
+        self,
+    ) -> None:
+        self._escribir_agarre("tcp/127.0.0.1:7447")
+        with (
+            patch.object(grabacion_servidor, "RUTA_AGARRE", self.ruta_agarre),
+            _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, _),
+        ):
+            contexto = cliente.app.state.contexto
+            gestor = self._gestor_falso()
+            contexto.modelos = gestor
+            viaje_activo = {**contexto.navegacion.estado(), "activo": True}
+            with patch.object(contexto.navegacion, "estado", return_value=viaje_activo):
+                self.assertEqual(
+                    _salida(
+                        cliente, "/api/modelos/anadir", {"origen": "a/b"}
+                    ).status_code,
+                    HTTP_CONFLICTO,
+                )
+                self.assertEqual(
+                    _salida(cliente, "/api/modelos/elegir", {"id": "last"}).status_code,
+                    HTTP_CONFLICTO,
+                )
+            self.assertEqual(gestor.llamadas, [])
+
+            contexto.motor.fase = "grabando"
+            self.assertEqual(
+                _salida(cliente, "/api/modelos/anadir", {"origen": "a/b"}).status_code,
+                HTTP_CONFLICTO,
+            )
+            contexto.motor.fase = "listo"
+
+            self.assertEqual(
+                _salida(cliente, "/api/modelos/anadir", {"origen": "a/b"}).status_code,
+                HTTP_OK,
+            )
+            self.assertEqual(
+                _salida(cliente, "/api/modelos/elegir", {"id": "last"}).status_code,
+                HTTP_OK,
+            )
+            self.assertEqual(gestor.llamadas, [("anadir", "a/b"), ("cambiar", "last")])
+            with patch("modelos_agarre.quitar") as quitar:
+                self.assertEqual(
+                    _salida(cliente, "/api/modelos/quitar", {"id": "123"}).status_code,
+                    HTTP_OK,
+                )
+                quitar.assert_called_once_with("123")
+
+            gestor.error = grabacion_servidor.modelos_agarre.ErrorModelo(
+                "Escríbelo así: usuario/nombre-del-modelo."
+            )
+            error = _salida(cliente, "/api/modelos/anadir", {"origen": "mal"})
+            self.assertEqual(error.status_code, HTTP_CONFLICTO)
+            self.assertEqual(
+                error.json()["error"], "Escríbelo así: usuario/nombre-del-modelo."
+            )
+
+    def test_ocupado_bloquea_viaje_recogida_y_grabacion_pero_permite_parar_y_reposo(
+        self,
+    ) -> None:
+        self._escribir_agarre("tcp/127.0.0.1:7447")
+        with (
+            patch.object(grabacion_servidor, "RUTA_AGARRE", self.ruta_agarre),
+            _panel_yolo(self.tripode, self.ajustes, admin=True) as (cliente, control),
+        ):
+            contexto = cliente.app.state.contexto
+            contexto.motor.fase = "listo"
+            for tarea, palabra in (("añadiendo", "wifi"), ("cambiando", "agarre")):
+                contexto.modelos = self._gestor_falso(tarea=tarea)
+                for ruta, cuerpo in (
+                    (RUTA_IR, CASILLA),
+                    (RUTA_PLAN, {"pasos": [GIRO]}),
+                    (RUTA_SOLTAR, {}),
+                ):
+                    respuesta = _salida(cliente, ruta, cuerpo)
+                    self.assertEqual(
+                        respuesta.status_code, HTTP_CONFLICTO, (tarea, ruta)
+                    )
+                    self.assertIn(palabra, respuesta.json()["error"].lower())
+
+                demo = cliente.post(
+                    "/api/empezar",
+                    json={"tamano": "2x2", "color": "azul", "lugar": "malla"},
+                )
+                self.assertEqual(demo.status_code, HTTP_CONFLICTO)
+                self.assertIn(palabra, demo.json()["error"].lower())
+
+                yolo = cliente.post(RUTA_GRABAR, json=ETIQUETAS)
+                self.assertEqual(yolo.status_code, HTTP_CONFLICTO)
+                self.assertIn(palabra, yolo.json()["error"].lower())
+
+                self.assertEqual(_salida(cliente, RUTA_REPOSO).status_code, HTTP_OK)
+                self.assertEqual(cliente.post(RUTA_PARAR_VIAJE).status_code, HTTP_OK)
+                self.assertEqual(cliente.post(RUTA_PLEGAR).status_code, HTTP_OK)
+                contexto.motor.fase = "listo"
+                self.assertEqual(cliente.post("/api/pausar").status_code, HTTP_OK)
+                contexto.motor.fase = "listo"
+
+            estado_ws = _mensaje_control(control, "estado")
+            self.assertIn("agarre", estado_ws.get("modelos_ocupado", "").lower())
+
+    def test_abrir_carpeta_demos_avisa_si_no_existe_y_usa_xdg_open_si_existe(
+        self,
+    ) -> None:
+        carpeta = self.base / "mis_demos"
+
+        class MotorConCarpeta(MotorEspia):
+            def estado(self) -> dict[str, Any]:
+                return {**super().estado(), "carpeta_dataset": str(carpeta)}
+
+        with (
+            _panel_yolo(
+                self.tripode, self.ajustes, motor=MotorConCarpeta(), admin=True
+            ) as (cliente, _),
+            patch("grabacion_servidor.subprocess.Popen") as popen,
+        ):
+            sin_demos = _salida(cliente, "/api/demos/abrir")
+            self.assertEqual(sin_demos.status_code, HTTP_CONFLICTO)
+            self.assertEqual(
+                sin_demos.json()["error"], "Todavía no has grabado ninguna demo."
+            )
+            popen.assert_not_called()
+
+            carpeta.mkdir()
+            ok = _salida(cliente, "/api/demos/abrir")
+            self.assertEqual(ok.status_code, HTTP_OK)
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.args[0], ["xdg-open", str(carpeta)])
+
+
+class PuestaEnMarchaDemosEInformeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._carpeta = TemporaryDirectory()
+        self.addCleanup(self._carpeta.cleanup)
+        self.base = Path(self._carpeta.name)
+        self.calculada = _malla_real()
+        self.esquinas_robot = self.calculada.a_pixel(
+            [
+                [65.5, 65.5, 9.0],
+                [65.5, 54.5, 9.0],
+                [54.5, 54.5, 9.0],
+                [54.5, 65.5, 9.0],
+            ]
+        )
+        self.tripode = Mock(spec=Tripode)
+        self.tripode.piezas.return_value = ()
+        self.tripode.estado.return_value = {
+            "disponible": True,
+            "malla_vigente": True,
+            "malla": {"estado": "vigente", "referencias": 4, "mensaje": None},
+            "grabando": False,
+        }
+        self.tripode.lectura_navegacion.side_effect = lambda: LecturaNavegacion(
+            time.monotonic(),
+            self.calculada,
+            Postura(60, 60, 0),
+            esquinas_robot=self.esquinas_robot,
+        )
+        self.ruta_hoja = self.base / "hoja_robot.json"
+        self.canal = self.base / "canal_robot"
+        self.canal.mkdir()
+        self.ajustes = ConfiguracionServidor(
+            puerto=8790,
+            token=TOKEN_PRUEBA,
+            ruta_admin=self.base / "admin.json",
+            crear_brazo=BrazoEspia,
+            canal=self.canal,
+            ruta_hoja=self.ruta_hoja,
+        )
+
+    def test_demos_rechaza_sin_admin_y_valida_cabeceras(self) -> None:
+        with _panel_yolo(self.tripode, self.ajustes, admin=False) as (cliente, _):
+            self.assertEqual(cliente.get("/api/demos").status_code, HTTP_PROHIBIDO)
+            for ruta, cuerpo in (
+                ("/api/demos/borrar", {"numero": 0}),
+                ("/api/demos/deshacer", {}),
+                ("/api/demos/nuevo", {}),
+                ("/api/demos/volver", {"nombre": "agarre_lego_20261230-100000"}),
+            ):
+                self.assertEqual(
+                    cliente.post(ruta, json=cuerpo).status_code, HTTP_PROHIBIDO, ruta
+                )
+            self.assertEqual(
+                cliente.get("/puesta_en_marcha_panel.js").status_code, HTTP_OK
+            )
+            self.assertEqual(cliente.get("/demos_panel.js").status_code, HTTP_OK)
+
+    def test_demos_usa_cambiar_demos_propaga_errores_y_no_bloquea_latido(self) -> None:
+        en_curso = threading.Event()
+        soltar = threading.Event()
+        llamadas: list[str] = []
+
+        class ErrorDemosFalso(Exception):
+            pass
+
+        class MotorConDemos(MotorEspia):
+            def cambiar_demos(self, cambiar):
+                llamadas.append("cambiar_demos")
+                en_curso.set()
+                soltar.wait(timeout=2.0)
+                cambiar()
+
+        demos_falso = SimpleNamespace(
+            ErrorDemos=ErrorDemosFalso,
+            listar=Mock(
+                return_value=[
+                    {
+                        "numero": 0,
+                        "pieza": "2x2",
+                        "color": "azul",
+                        "lugar": "malla",
+                        "segundos": 4.2,
+                    }
+                ]
+            ),
+            listar_apartados=Mock(
+                return_value=[{"nombre": "agarre_lego_20261230-100000", "demos": 3}]
+            ),
+            puede_deshacer=Mock(return_value=True),
+            borrar=Mock(return_value=None),
+            deshacer_borrado=Mock(return_value=None),
+            empezar_nuevo=Mock(return_value="agarre_lego_20261230-120000"),
+            volver_a=Mock(return_value="agarre_lego_20261230-120500"),
+        )
+        ajustes_latido = replace(
+            self.ajustes, tiempo_sin_latido=0.25, tiempo_sin_latido_viaje=0.2
+        )
+        motor = MotorConDemos()
+        motor.fase = "listo"
+        with (
+            patch.object(grabacion_servidor, "demos", demos_falso),
+            _panel_yolo(self.tripode, ajustes_latido, motor=motor, admin=True) as (
+                cliente,
+                control,
+            ),
+        ):
+            listado = cliente.get("/api/demos")
+            self.assertEqual(listado.status_code, HTTP_OK)
+            self.assertEqual(listado.json()["puede_deshacer"], True)
+            self.assertEqual(llamadas, [])
+
+            respuestas: list[Any] = []
+            hilo = threading.Thread(
+                target=lambda: respuestas.append(
+                    cliente.post("/api/demos/borrar", json={"numero": 0})
+                )
+            )
+            hilo.start()
+            self.assertTrue(en_curso.wait(timeout=2.0))
+
+            # El bucle asyncio y el latido siguen vivos mientras cambiar_demos tarda.
+            for _ in range(4):
+                control.send_json({"tipo": "latido"})
+                time.sleep(0.08)
+            estado_ws = _mensaje_control(control, "estado")
+            self.assertTrue(estado_ws.get("demos_ocupado"))
+            self.assertEqual(
+                cliente.post(
+                    "/api/empezar",
+                    json={"tamano": "2x2", "color": "azul", "lugar": "malla"},
+                ).status_code,
+                HTTP_CONFLICTO,
+            )
+            self.assertEqual(cliente.post(RUTA_ADMIN_SALIR).status_code, HTTP_CONFLICTO)
+
+            soltar.set()
+            hilo.join(timeout=2.0)
+            self.assertEqual(respuestas[0].status_code, HTTP_OK)
+            self.assertEqual(llamadas, ["cambiar_demos"])
+            demos_falso.borrar.assert_called_once_with(0, Path("/tmp/prueba"))
+
+            motor.fase = "grabando"
+            self.assertEqual(
+                cliente.post("/api/demos/nuevo").status_code, HTTP_CONFLICTO
+            )
+            motor.fase = "listo"
+
+            demos_falso.deshacer_borrado.side_effect = ErrorDemosFalso(
+                "No hay ningún borrado que deshacer."
+            )
+            fallo_demos = cliente.post("/api/demos/deshacer")
+            self.assertEqual(fallo_demos.status_code, HTTP_CONFLICTO)
+            self.assertEqual(
+                fallo_demos.json()["error"], "No hay ningún borrado que deshacer."
+            )
+
+            motor.cambiar_demos = Mock(
+                side_effect=OrdenNoPermitida("No se puede hacer eso en fase grabando.")
+            )
+            fallo_motor = cliente.post("/api/demos/nuevo")
+            self.assertEqual(fallo_motor.status_code, HTTP_CONFLICTO)
+            self.assertEqual(
+                fallo_motor.json()["error"], "No se puede hacer eso en fase grabando."
+            )
+
+    def test_aprendizaje_rechaza_viaje_grabacion_y_cambio_de_modelo(self) -> None:
+        with _panel_yolo(self.tripode, self.ajustes, admin=False) as (cliente, _):
+            contexto = cliente.app.state.contexto
+            contexto.motor.fase = "listo"
+
+            contexto.navegacion._viaje = SimpleNamespace(casilla="G11", progreso=None)
+            self.assertEqual(
+                _salida(cliente, "/api/hoja/aprender").status_code, HTTP_CONFLICTO
+            )
+            contexto.navegacion._viaje = None
+
+            contexto.motor.fase = "grabando"
+            self.assertEqual(
+                _salida(cliente, "/api/hoja/aprender").status_code, HTTP_CONFLICTO
+            )
+            contexto.motor.fase = "listo"
+
+            self.tripode.estado.return_value = {
+                **self.tripode.estado.return_value,
+                "grabando": True,
+            }
+            self.assertEqual(
+                _salida(cliente, "/api/hoja/aprender").status_code, HTTP_CONFLICTO
+            )
+            self.tripode.estado.return_value = {
+                **self.tripode.estado.return_value,
+                "grabando": False,
+            }
+
+            with patch.object(
+                contexto, "motivo_modelos_ocupado", return_value="Cambiando modelo."
+            ):
+                respuesta = _salida(cliente, "/api/hoja/aprender")
+                self.assertEqual(respuesta.status_code, HTTP_CONFLICTO)
+                self.assertEqual(respuesta.json()["error"], "Cambiando modelo.")
+
+    def test_parar_pausar_y_cierre_detienen_aprendizaje_calculando_sin_cerrojo(
+        self,
+    ) -> None:
+        calculando = threading.Event()
+        liberar_calculo = threading.Event()
+
+        def _evaluar_lento(_lecturas, _forma_actual):
+            calculando.set()
+            liberar_calculo.wait(timeout=2.0)
+            return SimpleNamespace(
+                forma=grabacion_servidor.hoja_robot.FormaHoja((9.0, 9.0, 9.0, 9.0))
+            ), "Hecho"
+
+        with (
+            patch("aprender_hoja.evaluar_aprendizaje", side_effect=_evaluar_lento),
+            _panel_yolo(self.tripode, self.ajustes, admin=False) as (cliente, _),
+        ):
+            contexto = cliente.app.state.contexto
+            contexto.motor.fase = "listo"
+
+            def _simular_giro_terminado(_pasos):
+                contexto.navegacion._mensaje = "Hecho."
+
+            with patch.object(
+                contexto.navegacion, "ejecutar", side_effect=_simular_giro_terminado
+            ):
+                inicio = _salida(cliente, "/api/hoja/aprender")
+                self.assertEqual(inicio.status_code, HTTP_OK)
+                self.assertTrue(calculando.wait(timeout=2.0))
+                self.assertEqual(contexto.hoja.estado()["fase"], "calculando")
+
+                # Parar en otro hilo no bloquea consultas de estado con ningún cerrojo.
+                hilo_parar = threading.Thread(
+                    target=contexto.parar_viaje,
+                    args=("Detenido en cálculo.",),
+                )
+                hilo_parar.start()
+                limite = time.monotonic() + 1.0
+                while contexto.hoja.estado()["activo"]:
+                    self.assertLess(time.monotonic(), limite)
+                    time.sleep(0.01)
+                self.assertEqual(contexto.hoja.estado()["fase"], "detenido")
+                liberar_calculo.set()
+                hilo_parar.join(timeout=2.0)
+                self.assertFalse(self.ruta_hoja.exists())
+
+                calculando.clear()
+                liberar_calculo.clear()
+                self.assertEqual(
+                    _salida(cliente, "/api/hoja/aprender").status_code, HTTP_OK
+                )
+                self.assertTrue(calculando.wait(timeout=2.0))
+                respuestas_pausa: list[Any] = []
+                hilo_pausa = threading.Thread(
+                    target=lambda: respuestas_pausa.append(cliente.post("/api/pausar"))
+                )
+                hilo_pausa.start()
+                limite = time.monotonic() + 1.0
+                while contexto.hoja.estado()["activo"]:
+                    self.assertLess(time.monotonic(), limite)
+                    time.sleep(0.01)
+                self.assertEqual(contexto.hoja.estado()["fase"], "detenido")
+                liberar_calculo.set()
+                hilo_pausa.join(timeout=2.0)
+                self.assertEqual(respuestas_pausa[0].status_code, HTTP_OK)
+                self.assertFalse(self.ruta_hoja.exists())
+
+        # Al salir del contexto lifespan se llama a parar() en el cierre.
+        with _panel_yolo(self.tripode, self.ajustes, admin=False) as (cliente, _):
+            parar_cierre = Mock(wraps=cliente.app.state.contexto.hoja.parar)
+            cliente.app.state.contexto.hoja.parar = parar_cierre
+        self.assertGreaterEqual(parar_cierre.call_count, 1)
+
+    def test_informe_usa_canal_sin_admin_y_version_prefiere_instalado(self) -> None:
+        raiz_falsa = self.base / "repo"
+        raiz_falsa.mkdir()
+        (raiz_falsa / "VERSION").write_text("2026.12.30\n", encoding="utf-8")
+        self.assertEqual(
+            grabacion_servidor._leer_version_instalada(raiz_falsa), "2026.12.30"
+        )
+        (raiz_falsa / ".instalado").write_text("2027.01.02\n", encoding="utf-8")
+        self.assertEqual(
+            grabacion_servidor._leer_version_instalada(raiz_falsa), "2027.01.02"
+        )
+
+        capturadas: list[Any] = []
+
+        def _generar_falso(ajustes):
+            capturadas.append(ajustes)
+            return "Informe de prueba\n"
+
+        with (
+            patch.object(grabacion_servidor, "RAIZ_REPO", raiz_falsa),
+            patch("informe.generar_informe", side_effect=_generar_falso),
+            _panel_yolo(self.tripode, self.ajustes, admin=False) as (cliente, _),
+        ):
+            self.assertEqual(cliente.app.state.contexto.version_instalada, "2027.01.02")
+            respuesta = cliente.post("/api/configuracion/informe", json={})
+            self.assertEqual(respuesta.status_code, HTTP_OK)
+            self.assertEqual(respuesta.json(), {"informe": "Informe de prueba\n"})
+            self.assertEqual(len(capturadas), 1)
+            self.assertEqual(capturadas[0].canal, self.canal)
+            self.assertEqual(
+                cliente.post(
+                    "/api/configuracion/informe",
+                    headers={CABECERA_TOKEN: "invalido"},
+                    json={},
+                ).status_code,
+                HTTP_PROHIBIDO,
+            )
 
 
 if __name__ == "__main__":

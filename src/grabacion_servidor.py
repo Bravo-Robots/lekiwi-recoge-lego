@@ -7,6 +7,7 @@ import math
 import secrets
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -26,6 +27,10 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+import aprender_hoja
+import hoja_robot
+import informe
+import modelos_agarre
 import registro_intentos
 from malla_vista import casillas_proyectadas, pixel_de_postura
 from modo_admin import RUTA_ARCHIVO_ADMIN, ErrorModoAdmin, ModoAdmin
@@ -42,16 +47,29 @@ from tripode import (
 )
 from velocimetro import Velocimetro
 
+try:
+    import demos
+except Exception:  # noqa: BLE001
+    demos = None  # type: ignore[assignment]
+
 # --- Constantes ---
 
 HOST_LOCAL = "127.0.0.1"
 PUERTO_DEFECTO = 8790
 CARPETA_DATASET_DEFECTO = Path.home() / "lekiwi-datasets" / "agarre_lego"
 RUTA_ORDENES = Path.home() / ".local" / "state" / "lekiwi" / "ordenes.jsonl"
+RAIZ_REPO = Path(__file__).resolve().parents[1]
+ARCHIVO_INSTALADO = ".instalado"
+ARCHIVO_VERSION = "VERSION"
 RUTA_PANEL_HTML = Path(__file__).with_name("grabacion_panel.html")
 RUTA_CONFIGURACION_JS = Path(__file__).with_name("configuracion_panel.js")
 RUTA_VOZ_JS = Path(__file__).with_name("voz_panel.js")
 RUTA_BRAZO_JS = Path(__file__).with_name("brazo_panel.js")
+RUTA_MODELOS_JS = Path(__file__).with_name("modelos_panel.js")
+RUTA_PUESTA_EN_MARCHA_JS = Path(__file__).with_name("puesta_en_marcha_panel.js")
+RUTA_DEMOS_JS = Path(__file__).with_name("demos_panel.js")
+RUTA_AGARRE = Path.home() / ".config" / "lekiwi" / "agarre.json"
+CARPETA_VLA_JEPA = Path.home() / "agarre_lego_gx10" / "outputs" / "vla_jepa_agarre"
 MARCADOR_TOKEN = "__TOKEN_SESION__"
 
 # La demo debe funcionar sin las dependencias de grabacion_dataset.
@@ -114,6 +132,26 @@ MOTIVO_BLOQUEO_SALIDA_YOLO = (
 MOTIVO_BLOQUEO_SALIDA_GESTO = (
     "No se puede salir del modo admin mientras enseñas el gesto de soltar."
 )
+MOTIVO_BLOQUEO_SALIDA_DEMOS = (
+    "No se puede salir del modo admin mientras se cambian las demos guardadas."
+)
+MOTIVO_DEMOS_OCUPADO = "Se están cambiando las demos guardadas. Espera a que acabe."
+MOTIVO_HOJA_ACTIVA = (
+    "Se está aprendiendo el marcador del robot. Espera a que acabe o pulsa Parar."
+)
+MOTIVO_HOJA_CON_YOLO = "Para el vídeo YOLO antes de aprender el marcador del robot."
+MENSAJE_DEMOS_NO_DISPONIBLE = "La gestión de demos no está disponible en este entorno."
+MENSAJE_MOTOR_SIN_DEMOS = "Este modo no permite modificar las demos guardadas."
+FASES_CON_GRABACION_ACTIVA = ("grabando", "revision", "guardando")
+MOTIVO_DESCARGA_MODELO = (
+    "Se está descargando un modelo y satura la wifi del robot. Espera a que acabe."
+)
+MOTIVO_CAMBIO_MODELO = (
+    "Se está cambiando el modelo de agarre y ahora no hay agarre. Espera a que acabe."
+)
+MENSAJE_SIN_DEMOS = "Todavía no has grabado ninguna demo."
+MENSAJE_SOLO_LOCAL = "Los modelos propios solo están disponibles cuando el agarre se sirve en este ordenador."
+MENSAJE_SIN_VLA_JEPA = "VLA-JEPA no está disponible en este ordenador."
 
 
 # --- Tipos ---
@@ -141,6 +179,8 @@ class ConfiguracionServidor:
     tiempo_sin_latido: float = TIEMPO_SIN_LATIDO_SEGUNDOS
     tiempo_sin_latido_viaje: float = TIEMPO_SIN_LATIDO_VIAJE_SEGUNDOS
     ruta_admin: Path | None = None
+    canal: Path | None = None
+    ruta_hoja: Path | None = None
 
 
 @dataclass
@@ -155,10 +195,19 @@ class ContextoServidor:
     admin: ModoAdmin = field(init=False)
     brazo: Any = field(init=False)
     navegacion: Navegacion = field(init=False)
+    hoja: aprender_hoja.AprendizajeHoja = field(init=False)
+    modelos: Any = field(default_factory=modelos_agarre.GestorModelos)
     velocimetro: Velocimetro = field(default_factory=Velocimetro)
     version_base: int = 0
+    demos_ocupado: bool = False
+    version_instalada: str = field(init=False)
     ultimo_latido: float = field(default_factory=time.monotonic)
     cambio_plazo: asyncio.Event = field(default_factory=asyncio.Event)
+    _en_parada_hoja: threading.local = field(default_factory=threading.local)
+    _iniciando_hoja: threading.local = field(default_factory=threading.local)
+    _cache_ia: tuple[Any, bool] = (None, False)
+    _cache_hoja: tuple[Any, bool] = (None, False)
+    _ruta_hoja: Path = field(init=False)
 
     def __post_init__(self):
         ruta_admin = self.configuracion.ruta_admin or RUTA_ARCHIVO_ADMIN
@@ -167,19 +216,115 @@ class ContextoServidor:
         self.brazo = crear_brazo(self.motor) if crear_brazo else None
         self.navegacion = Navegacion(self.motor, self.tripode, brazo=self.brazo)
         self.navegacion.anotar_intento = registro_intentos.anotar
+        self._ruta_hoja = self.configuracion.ruta_hoja or hoja_robot.RUTA_HOJA_ROBOT
+        self.version_instalada = _leer_version_instalada(RAIZ_REPO)
+        entorno_hoja = aprender_hoja.EntornoHoja(
+            estado_motor=self.motor.estado,
+            estado_navegacion=self.navegacion.estado,
+            ejecutar_pasos=self.ejecutar,
+            parar_giro=self.parar_viaje,
+            leer_vista=self._leer_vista_robot,
+            velocidad_actual=partial(_velocidad_medida, self),
+            restaurar_velocidad=self.navegacion.fijar_velocidad,
+        )
+        self.hoja = aprender_hoja.AprendizajeHoja(entorno_hoja, ruta=self._ruta_hoja)
 
     def panel_brazo(self):
         # Es informativo: un fallo del brazo no puede cerrar la sesión de control.
         with suppress(Exception):
-            return self.brazo.panel() if self.brazo else None
+            panel = self.brazo.panel() if self.brazo else None
+            if isinstance(panel, dict) and isinstance(panel.get("agarre"), dict):
+                return {
+                    **panel,
+                    "agarre": {
+                        **panel["agarre"],
+                        "vla_jepa": self.vla_jepa_disponible(),
+                    },
+                }
+            return panel
         return None
+
+    def agarre_local(self) -> bool:
+        return _agarre_es_local(RUTA_AGARRE)
+
+    def vla_jepa_disponible(self) -> bool:
+        return not self.agarre_local() or CARPETA_VLA_JEPA.exists()
+
+    def motivo_modelos_ocupado(self) -> str | None:
+        if not self.modelos.ocupado():
+            return None
+        if self.modelos.estado().get("tarea") == "añadiendo":
+            return MOTIVO_DESCARGA_MODELO
+        return MOTIVO_CAMBIO_MODELO
+
+    def exigir_modelos_libres(self) -> None:
+        motivo = self.motivo_modelos_ocupado()
+        if motivo:
+            raise ViajeRechazado(motivo)
 
     def brazo_moviendo(self):
         # Se pregunta al motor, que es quien lo mueve: `panel()` es informativo y puede fallar.
         return self.motor.estado().get("brazo") == BRAZO_AUTONOMO
 
+    def hoja_activa(self) -> bool:
+        if getattr(self._iniciando_hoja, "activo", False):
+            return False
+        return bool(self.hoja.estado().get("activo"))
+
     def en_marcha(self):
-        return self.navegacion.estado()["activo"] or self.brazo_moviendo()
+        return (
+            self.navegacion.estado()["activo"]
+            or self.brazo_moviendo()
+            or self.hoja_activa()
+        )
+
+    def _leer_vista_robot(self) -> aprender_hoja.VistaRobot | None:
+        if self.tripode is None:
+            return None
+        lectura = self.tripode.lectura_navegacion()
+        if lectura is None:
+            return None
+        return aprender_hoja.VistaRobot(
+            instante=lectura.instante,
+            calculada=lectura.calculada,
+            esquinas=lectura.esquinas_robot,
+            postura=lectura.robot,
+        )
+
+    def ia_configurada(self) -> bool:
+        clave, valor = _comprobar_ia_en_cache(self._cache_ia)
+        self._cache_ia = (clave, valor)
+        return valor
+
+    def hoja_aprendida(self) -> bool:
+        clave = (self._ruta_hoja, _firma_archivo(self._ruta_hoja))
+        if clave != self._cache_hoja[0]:
+            aprendida = hoja_robot.cargar_si_existe(self._ruta_hoja) is not None
+            self._cache_hoja = (clave, aprendida)
+        return self._cache_hoja[1]
+
+    def estado_puesta_en_marcha(self) -> dict[str, Any]:
+        return {
+            "ia": self.ia_configurada(),
+            "hoja_aprendida": self.hoja_aprendida(),
+            "hoja": self.hoja.estado(),
+        }
+
+    def aprender_hoja(self) -> None:
+        self.exigir_modelos_libres()
+        if self.demos_ocupado:
+            raise ViajeRechazado(MOTIVO_DEMOS_OCUPADO)
+        if self.tripode and self.tripode.estado().get("grabando"):
+            raise ViajeRechazado(MOTIVO_HOJA_CON_YOLO)
+        if self.plazo_latido(viajando=True) <= 0:
+            raise ViajeRechazado(
+                "Falta un latido reciente del panel para ponerse en marcha."
+            )
+        self._iniciando_hoja.activo = True
+        try:
+            self.hoja.empezar()
+        finally:
+            self._iniciando_hoja.activo = False
 
     def plazo_latido(self, viajando):
         normal = self.configuracion.tiempo_sin_latido
@@ -195,6 +340,8 @@ class ContextoServidor:
             raise ViajeRechazado(
                 "Falta un latido reciente del panel para ponerse en marcha."
             )
+        if self.hoja_activa():
+            raise ViajeRechazado(MOTIVO_HOJA_ACTIVA)
         if self.brazo_moviendo():
             raise ViajeRechazado(
                 "El brazo se está moviendo. Espera a que acabe o pulsa Parar."
@@ -205,31 +352,58 @@ class ContextoServidor:
         self.cambio_plazo.set()
 
     def ir(self, casilla, version_malla=None):
+        self.exigir_modelos_libres()
         self._salir(partial(self.navegacion.ir, casilla, version_malla))
 
     def ejecutar(self, pasos):
+        self.exigir_modelos_libres()
         self._salir(partial(self.navegacion.ejecutar, pasos))
 
     def soltar(self):
+        self.exigir_modelos_libres()
         if self.navegacion.estado()["activo"]:
             raise ViajeRechazado("Hay un viaje en curso. Pulsa Parar antes de soltar.")
         self._salir(partial(self.brazo.soltar, probar=True))
+
+    def llevar_a_reposo(self):
+        if self.brazo is None:
+            raise ViajeRechazado("El brazo no está disponible.")
+        if self.navegacion.estado()["activo"]:
+            raise ViajeRechazado("Hay un viaje en curso. Pulsa Parar antes de plegar.")
+        self._salir(self.brazo.llevar_a_reposo)
+
+    def _parar_hoja(self, mensaje: str) -> None:
+        if getattr(self._en_parada_hoja, "activo", False):
+            return
+        if not self.hoja_activa():
+            return
+        self._en_parada_hoja.activo = True
+        try:
+            self.hoja.parar(mensaje)
+        finally:
+            self._en_parada_hoja.activo = False
 
     def parar_viaje(self, mensaje="Viaje detenido por el operador."):
         self.version_base += 1
         try:
             self.navegacion.cancelar(mensaje)
         finally:
-            if self.brazo:
-                self.brazo.parar()
+            try:
+                if self.brazo:
+                    self.brazo.parar()
+            finally:
+                self._parar_hoja(mensaje)
 
     def parar_y_plegar(self):
         """El Parar del operador: el brazo vuelve a reposo. Otro mientras vuelve lo deja ahí."""
         plegando = False
         with suppress(Exception):
             # Tras un agarre fallido se pliega él solo: el primer Parar corta la orden, no eso.
-            solo = self.navegacion.estado()["activo"] and self.brazo.volviendo()
-            plegando = solo or self.brazo.plegar()
+            viajando = self.navegacion.estado()["activo"]
+            if self.brazo.volviendo():
+                plegando = viajando
+            elif viajando or self.brazo_moviendo():
+                plegando = self.brazo.plegar()
         if not plegando:
             self.parar_viaje()
             return
@@ -241,9 +415,15 @@ class ContextoServidor:
         except Exception:
             self.brazo.parar()
             raise
+        finally:
+            self._parar_hoja("Viaje detenido por el operador.")
 
     def pausar(self):
-        en_marcha = self.brazo_moviendo() or self.navegacion.estado()["activo"]
+        en_marcha = (
+            self.brazo_moviendo()
+            or self.navegacion.estado()["activo"]
+            or self.hoja_activa()
+        )
         try:
             self.parar_viaje("Viaje cancelado por pausa.")
         finally:
@@ -261,6 +441,43 @@ class SesionControl:
 
 
 # --- Internas ---
+
+
+def _firma_archivo(ruta: Path) -> tuple[int, int] | None:
+    try:
+        datos = ruta.stat()
+    except OSError:
+        return None
+    return (datos.st_mtime_ns, datos.st_size)
+
+
+def _leer_version_instalada(raiz_repo: Path = RAIZ_REPO) -> str:
+    for nombre in (ARCHIVO_INSTALADO, ARCHIVO_VERSION):
+        ruta = raiz_repo / nombre
+        try:
+            if ruta.is_file() and not ruta.is_symlink():
+                lineas = ruta.read_text(encoding="utf-8").strip().splitlines()
+                if lineas and lineas[0].strip():
+                    return lineas[0].strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+    return ""
+
+
+def _comprobar_ia_en_cache(cache: tuple[Any, bool]) -> tuple[Any, bool]:
+    try:
+        import configuracion_ia
+    except Exception:  # noqa: BLE001
+        return cache
+    ruta = configuracion_ia.RUTA_ARCHIVO_DEFECTO
+    clave = (ruta, _firma_archivo(ruta))
+    if clave == cache[0]:
+        return cache
+    try:
+        activa = configuracion_ia.conexion_activa(ruta) is not None
+    except Exception:  # noqa: BLE001
+        activa = False
+    return (clave, activa)
 
 
 def _host_esperado(puerto: int) -> str:
@@ -360,7 +577,11 @@ def _validar_peticion_orden(
         return JSONResponse(
             {"error": "Cabecera Host no permitida"}, status_code=HTTP_PROHIBIDO
         )
-    if not _origen_valido(peticion.headers.get("origin"), puerto):
+    origen = peticion.headers.get("origin")
+    # En mismo origen los navegadores no envían Origin en GET.
+    if (
+        peticion.scope.get("method") != "GET" or origen is not None
+    ) and not _origen_valido(origen, puerto):
         return JSONResponse(
             {"error": "Cabecera Origin no permitida"}, status_code=HTTP_PROHIBIDO
         )
@@ -486,6 +707,11 @@ async def _ruta_empezar(peticion: Request, contexto: ContextoServidor) -> JSONRe
     error_cliente = _validar_cliente_activo(peticion, contexto)
     if error_cliente is not None:
         return error_cliente
+    motivo_modelos = contexto.motivo_modelos_ocupado()
+    if motivo_modelos is not None:
+        return JSONResponse({"error": motivo_modelos}, status_code=HTTP_CONFLICTO)
+    if contexto.demos_ocupado:
+        return JSONResponse({"error": MOTIVO_DEMOS_OCUPADO}, status_code=HTTP_CONFLICTO)
     try:
         contexto.parar_viaje("Viaje cancelado al iniciar una demo.")
         contexto.motor.empezar_episodio(ficha)
@@ -506,14 +732,28 @@ def _accion_plan(contexto: ContextoServidor, datos: dict[str, Any]) -> Callable:
     return partial(contexto.ejecutar, validar_plan(datos.get("pasos")))
 
 
+def _accion_reposo(contexto: ContextoServidor, _datos: dict[str, Any]) -> Callable:
+    return contexto.llevar_a_reposo
+
+
 def _accion_soltar(contexto: ContextoServidor, _datos: dict[str, Any]) -> Callable:
     return partial(_ordenar_brazo, contexto, "soltar")
+
+
+def _accion_aprender_hoja(
+    contexto: ContextoServidor, _datos: dict[str, Any]
+) -> Callable:
+    return contexto.aprender_hoja
 
 
 def _ordenar_brazo(contexto: ContextoServidor, orden: str) -> None:
     if contexto.brazo is None:
         raise ViajeRechazado("El brazo no está disponible.")
     try:
+        if orden == "vla_jepa" and not contexto.vla_jepa_disponible():
+            raise ViajeRechazado(MENSAJE_SIN_VLA_JEPA)
+        if orden in (*MODELOS_AGARRE, "ensenar"):
+            contexto.exigir_modelos_libres()
         if orden in MODELOS_AGARRE:
             if contexto.en_marcha():
                 raise ViajeRechazado(
@@ -523,6 +763,262 @@ def _ordenar_brazo(contexto: ContextoServidor, orden: str) -> None:
         getattr(contexto if orden == "soltar" else contexto.brazo, orden)()
     except ValueError as error:
         raise ViajeRechazado(str(error)) from error
+
+
+def _agarre_es_local(ruta_agarre: Path) -> bool:
+    try:
+        direccion = json.loads(ruta_agarre.read_text(encoding="utf-8")).get("direccion")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not isinstance(direccion, str) or not direccion.startswith("tcp/"):
+        return False
+    equipo, _, puerto = direccion.rpartition(":")
+    return equipo.removeprefix("tcp/") == HOST_LOCAL and puerto.isdecimal()
+
+
+def _carpeta_demos(contexto: ContextoServidor) -> Path:
+    ruta = contexto.motor.estado().get("carpeta_dataset")
+    return Path(ruta).expanduser() if ruta else CARPETA_DATASET_DEFECTO
+
+
+def _exigir_quieto_para_modelo(contexto: ContextoServidor) -> None:
+    if not contexto.agarre_local():
+        raise ViajeRechazado(MENSAJE_SOLO_LOCAL)
+    if contexto.en_marcha():
+        raise ViajeRechazado("Espera a que termine el movimiento o pulsa Parar.")
+    if contexto.motor.estado().get("fase") in ("grabando", "guardando"):
+        raise ViajeRechazado("Termina la grabación antes de cambiar el modelo.")
+    if contexto.tripode and contexto.tripode.estado().get("grabando"):
+        raise ViajeRechazado("Para el vídeo YOLO antes de cambiar el modelo.")
+    if (contexto.panel_brazo() or {}).get("ensenando"):
+        raise ViajeRechazado("Guarda o descarta el gesto antes de cambiar el modelo.")
+
+
+def _ejecutar_modelo(operacion: Callable[[], Any]) -> None:
+    try:
+        operacion()
+    except modelos_agarre.ErrorModelo as error:
+        raise ViajeRechazado(str(error)) from None
+
+
+def _texto_requerido(datos: dict[str, Any], clave: str, aviso: str) -> str:
+    valor = datos.get(clave)
+    if not isinstance(valor, str) or not valor.strip():
+        raise ValueError(aviso)
+    return valor.strip()
+
+
+def _accion_anadir_modelo(
+    contexto: ContextoServidor, datos: dict[str, Any]
+) -> Callable:
+    origen = _texto_requerido(
+        datos, "origen", "Indica un modelo de Hugging Face o una carpeta."
+    )
+
+    def _anadir() -> None:
+        _exigir_quieto_para_modelo(contexto)
+        _ejecutar_modelo(partial(contexto.modelos.anadir, origen))
+
+    return _anadir
+
+
+def _accion_elegir_modelo(
+    contexto: ContextoServidor, datos: dict[str, Any]
+) -> Callable:
+    identificador = _texto_requerido(datos, "id", "Indica el modelo que quieres usar.")
+
+    def _elegir() -> None:
+        _exigir_quieto_para_modelo(contexto)
+        agarre = (contexto.panel_brazo() or {}).get("agarre")
+        if isinstance(agarre, dict) and agarre.get("modelo") != MODELO_AGARRE_USUARIO:
+            _ordenar_brazo(contexto, MODELO_AGARRE_USUARIO)
+        _ejecutar_modelo(partial(contexto.modelos.cambiar, identificador))
+
+    return _elegir
+
+
+def _accion_quitar_modelo(
+    contexto: ContextoServidor, datos: dict[str, Any]
+) -> Callable:
+    identificador = _texto_requerido(
+        datos, "id", "Indica el modelo que quieres quitar."
+    )
+
+    def _quitar() -> None:
+        if not contexto.agarre_local():
+            raise ViajeRechazado(MENSAJE_SOLO_LOCAL)
+        contexto.exigir_modelos_libres()
+        _ejecutar_modelo(partial(modelos_agarre.quitar, identificador))
+
+    return _quitar
+
+
+def _abrir_carpeta_demos(contexto: ContextoServidor) -> None:
+    carpeta = _carpeta_demos(contexto)
+    if not carpeta.is_dir():
+        raise ViajeRechazado(MENSAJE_SIN_DEMOS)
+    try:
+        subprocess.Popen(
+            ["xdg-open", str(carpeta)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        raise ViajeRechazado("No se pudo abrir la carpeta de demos.") from None
+
+
+def _accion_abrir_demos(contexto: ContextoServidor, _datos: dict[str, Any]) -> Callable:
+    return partial(_abrir_carpeta_demos, contexto)
+
+
+def _leer_estado_demos(carpeta: Path) -> dict[str, Any]:
+    return {
+        "demos": demos.listar(carpeta),
+        "apartados": demos.listar_apartados(carpeta),
+        "puede_deshacer": demos.puede_deshacer(carpeta),
+    }
+
+
+async def _ruta_demos_listar(
+    _peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    if demos is None:
+        return JSONResponse(
+            {"error": MENSAJE_DEMOS_NO_DISPONIBLE}, status_code=HTTP_NO_DISPONIBLE
+        )
+    carpeta = _carpeta_demos(contexto)
+    try:
+        datos = await asyncio.to_thread(_leer_estado_demos, carpeta)
+    except demos.ErrorDemos as error:
+        return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
+    datos["ocupado"] = contexto.demos_ocupado
+    return JSONResponse(datos, status_code=HTTP_OK)
+
+
+def _validar_cambio_demos(
+    contexto: ContextoServidor,
+) -> tuple[Callable[..., Any] | None, JSONResponse | None]:
+    if demos is None:
+        return None, JSONResponse(
+            {"error": MENSAJE_DEMOS_NO_DISPONIBLE}, status_code=HTTP_NO_DISPONIBLE
+        )
+    cambiar = getattr(contexto.motor, "cambiar_demos", None)
+    if not callable(cambiar):
+        return None, JSONResponse(
+            {"error": MENSAJE_MOTOR_SIN_DEMOS}, status_code=HTTP_CONFLICTO
+        )
+    if contexto.demos_ocupado:
+        return None, JSONResponse(
+            {"error": MOTIVO_DEMOS_OCUPADO}, status_code=HTTP_CONFLICTO
+        )
+    if contexto.motor.estado().get("fase") in FASES_CON_GRABACION_ACTIVA:
+        return None, JSONResponse(
+            {"error": "No se pueden modificar las demos mientras se graba."},
+            status_code=HTTP_CONFLICTO,
+        )
+    return cambiar, None
+
+
+async def _ejecutar_cambio_demos(
+    contexto: ContextoServidor, operacion: Callable[[], Any]
+) -> JSONResponse:
+    cambiar, error_validacion = _validar_cambio_demos(contexto)
+    if error_validacion is not None:
+        return error_validacion
+    contexto.demos_ocupado = True
+    resultado: dict[str, Any] = {}
+
+    def _aplicar() -> None:
+        resultado["valor"] = operacion()
+
+    try:
+        await asyncio.to_thread(cambiar, _aplicar)
+    except Exception as error:
+        if isinstance(error, demos.ErrorDemos) or _es_orden_no_permitida(error):
+            return JSONResponse({"error": str(error)}, status_code=HTTP_CONFLICTO)
+        raise
+    finally:
+        contexto.demos_ocupado = False
+    respuesta: dict[str, Any] = {"aceptada": True}
+    if resultado.get("valor") is not None:
+        respuesta["apartado"] = resultado["valor"]
+    return JSONResponse(respuesta, status_code=HTTP_OK)
+
+
+async def _ejecutar_operacion_demos(
+    contexto: ContextoServidor, nombre: str, argumentos: tuple[Any, ...] = ()
+) -> JSONResponse:
+    if demos is None:
+        return JSONResponse(
+            {"error": MENSAJE_DEMOS_NO_DISPONIBLE}, status_code=HTTP_NO_DISPONIBLE
+        )
+    operacion = partial(getattr(demos, nombre), *argumentos, _carpeta_demos(contexto))
+    return await _ejecutar_cambio_demos(contexto, operacion)
+
+
+async def _ruta_demos_borrar(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    datos = await _leer_json_cuerpo(peticion)
+    numero = (datos or {}).get("numero")
+    if isinstance(numero, bool) or not isinstance(numero, int):
+        return JSONResponse(
+            {"error": "Indica un número de demo válido."},
+            status_code=HTTP_PETICION_INVALIDA,
+        )
+    return await _ejecutar_operacion_demos(contexto, "borrar", (numero,))
+
+
+async def _ruta_demos_deshacer(
+    _peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    return await _ejecutar_operacion_demos(contexto, "deshacer_borrado")
+
+
+async def _ruta_demos_nuevo(
+    _peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    return await _ejecutar_operacion_demos(contexto, "empezar_nuevo")
+
+
+async def _ruta_demos_volver(
+    peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    datos = await _leer_json_cuerpo(peticion)
+    try:
+        nombre = _texto_requerido(
+            datos or {}, "nombre", "Indica el dataset apartado al que quieres volver."
+        )
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=HTTP_PETICION_INVALIDA)
+    return await _ejecutar_operacion_demos(contexto, "volver_a", (nombre,))
+
+
+def _generar_informe(contexto: ContextoServidor) -> str:
+    ajustes = informe.ConfiguracionInforme(canal=contexto.configuracion.canal)
+    return informe.generar_informe(ajustes)
+
+
+async def _ruta_informe(peticion: Request, contexto: ContextoServidor) -> JSONResponse:
+    error = _validar_peticion_orden(peticion, contexto)
+    if error is not None:
+        return error
+    texto = await asyncio.to_thread(_generar_informe, contexto)
+    return JSONResponse({"informe": texto}, status_code=HTTP_OK)
+
+
+async def _ruta_modelos_estado(
+    _peticion: Request, contexto: ContextoServidor
+) -> JSONResponse:
+    local = contexto.agarre_local()
+    datos: dict[str, Any] = {
+        "disponible": local,
+        "carpeta_demos": str(_carpeta_demos(contexto)),
+    }
+    if local:
+        datos.update(contexto.modelos.estado())
+    return JSONResponse(datos, status_code=HTTP_OK)
 
 
 async def _ruta_salida(
@@ -580,6 +1076,13 @@ async def _ruta_yolo(
         error = _validar_cliente_activo(peticion, contexto)
         if error is not None:
             return error
+        motivo_modelos = contexto.motivo_modelos_ocupado()
+        if motivo_modelos is not None:
+            return JSONResponse({"error": motivo_modelos}, status_code=HTTP_CONFLICTO)
+        if contexto.hoja_activa():
+            return JSONResponse(
+                {"error": MOTIVO_HOJA_ACTIVA}, status_code=HTTP_CONFLICTO
+            )
         etiquetas = (datos["luz"], datos["uso"])
     return await _orden_yolo(contexto.tripode, etiquetas)
 
@@ -690,17 +1193,22 @@ def _estado_navegacion(contexto: ContextoServidor) -> dict[str, Any]:
 async def _bucle_envio_estado(conexion: WebSocket, contexto: ContextoServidor) -> None:
     while True:
         await asyncio.sleep(INTERVALO_ESTADO_SEGUNDOS)
-        await conexion.send_json(
-            {
-                "tipo": "estado",
-                "estado": contexto.motor.estado(),
-                "version_base": contexto.version_base,
-                "yolo": contexto.tripode.estado() if contexto.tripode else None,
-                "navegacion": _estado_navegacion(contexto),
-                "brazo": contexto.panel_brazo(),
-                "admin": contexto.admin.estado(),
-            }
-        )
+        paquete: dict[str, Any] = {
+            "tipo": "estado",
+            "estado": contexto.motor.estado(),
+            "version_base": contexto.version_base,
+            "yolo": contexto.tripode.estado() if contexto.tripode else None,
+            "navegacion": _estado_navegacion(contexto),
+            "brazo": contexto.panel_brazo(),
+            "admin": contexto.admin.estado(),
+            "puesta_en_marcha": contexto.estado_puesta_en_marcha(),
+        }
+        motivo_modelos = contexto.motivo_modelos_ocupado()
+        if motivo_modelos:
+            paquete["modelos_ocupado"] = motivo_modelos
+        if contexto.demos_ocupado:
+            paquete["demos_ocupado"] = True
+        await conexion.send_json(paquete)
 
 
 async def _vigilar_latido(contexto: ContextoServidor) -> None:
@@ -777,11 +1285,11 @@ async def _liberar_cliente_control(
     liberado = False
     async with contexto.bloqueo_cliente:
         if contexto.cliente_activo == cliente_id:
-            _parar_viaje_seguro(contexto, f"Viaje cancelado. {motivo}")
             contexto.cliente_activo = None
             liberado = True
     if not liberado:
         return
+    _parar_viaje_seguro(contexto, f"Viaje cancelado. {motivo}")
     _detener_base_segura(contexto.motor)
     fase = contexto.motor.estado().get("fase")
     if fase == "listo":
@@ -829,15 +1337,21 @@ async def _websocket_control(conexion: WebSocket, contexto: ContextoServidor) ->
     try:
         await conexion.accept()
         sesion = SesionControl(cliente_id=cliente_id)
-        await conexion.send_json(
-            {
-                "tipo": "sesion",
-                "cliente_id": cliente_id,
-                "estado": contexto.motor.estado(),
-                "version_base": contexto.version_base,
-                "admin": contexto.admin.estado(),
-            }
-        )
+        sesion_inicial: dict[str, Any] = {
+            "tipo": "sesion",
+            "cliente_id": cliente_id,
+            "estado": contexto.motor.estado(),
+            "version_base": contexto.version_base,
+            "admin": contexto.admin.estado(),
+            "puesta_en_marcha": contexto.estado_puesta_en_marcha(),
+            "version": contexto.version_instalada,
+        }
+        motivo_modelos = contexto.motivo_modelos_ocupado()
+        if motivo_modelos:
+            sesion_inicial["modelos_ocupado"] = motivo_modelos
+        if contexto.demos_ocupado:
+            sesion_inicial["demos_ocupado"] = True
+        await conexion.send_json(sesion_inicial)
         await _mantener_sesion(conexion, sesion, contexto)
     except Exception:  # noqa: BLE001
         return
@@ -937,10 +1451,19 @@ async def _cerrar_dispositivos(contexto: ContextoServidor) -> None:
             await asyncio.to_thread(contexto.tripode.cerrar)
 
 
+def _despertar_ia() -> None:
+    # La app arranca igual aunque falte o falle la parte de la IA.
+    with suppress(Exception):
+        from configuracion_ia import despertar_ia_activa
+
+        despertar_ia_activa()
+
+
 def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], Any]:
     @asynccontextmanager
     async def _ciclo_vida(_aplicacion: Starlette) -> Any:
         if contexto.configuracion.gestionar_motor:
+            _despertar_ia()
             try:
                 await asyncio.to_thread(contexto.motor.iniciar)
             except Exception as error:
@@ -957,6 +1480,8 @@ def _construir_ciclo_vida(contexto: ContextoServidor) -> Callable[[Starlette], A
             yield
         finally:
             _parar_viaje_seguro(contexto, "Viaje cancelado al cerrar la aplicación.")
+            with suppress(Exception):
+                contexto.hoja.parar("Viaje cancelado al cerrar la aplicación.")
             contexto.cliente_activo = None
             await _cancelar_pausa_guardado(contexto)
             await _cerrar_dispositivos(contexto)
@@ -1007,6 +1532,8 @@ def _motivo_bloqueo_salida_admin(contexto: ContextoServidor) -> str | None:
         return MOTIVO_BLOQUEO_SALIDA_YOLO
     if (contexto.panel_brazo() or {}).get("ensenando"):
         return MOTIVO_BLOQUEO_SALIDA_GESTO
+    if contexto.demos_ocupado:
+        return MOTIVO_BLOQUEO_SALIDA_DEMOS
     return None
 
 
@@ -1187,7 +1714,14 @@ def _construir_rutas_opcionales(contexto: ContextoServidor) -> list[Route]:
             partial(_servir_script_panel, contexto=contexto, ruta_script=ruta_script),
             methods=["GET"],
         )
-        for ruta_script in (RUTA_CONFIGURACION_JS, RUTA_VOZ_JS, RUTA_BRAZO_JS)
+        for ruta_script in (
+            RUTA_CONFIGURACION_JS,
+            RUTA_VOZ_JS,
+            RUTA_BRAZO_JS,
+            RUTA_MODELOS_JS,
+            RUTA_PUESTA_EN_MARCHA_JS,
+            RUTA_DEMOS_JS,
+        )
     ]
     validador = partial(_validar_peticion_orden, contexto=contexto)
     with suppress(Exception):
@@ -1239,7 +1773,14 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
             for ruta, preparar in (
                 ("/api/base/ir", _accion_ir),
                 ("/api/base/plan", _accion_plan),
+                ("/api/brazo/reposo", _accion_reposo),
+                ("/api/hoja/aprender", _accion_aprender_hoja),
             )
+        ),
+        Route(
+            "/api/configuracion/informe",
+            partial(_ruta_informe, contexto=contexto),
+            methods=["POST"],
         ),
         Route(
             "/api/brazo/soltar",
@@ -1266,6 +1807,45 @@ def _construir_rutas(contexto: ContextoServidor) -> list[Route | WebSocketRoute]
                 partial(_ordenar_brazo, contexto, orden),
             )
             for orden in ("ensenar", "guardar", "descartar")
+        ),
+        Route(
+            "/api/modelos",
+            _solo_admin(partial(_ruta_modelos_estado, contexto=contexto), contexto),
+            methods=["GET"],
+        ),
+        *(
+            Route(
+                ruta,
+                _solo_admin(
+                    partial(_ruta_salida, contexto=contexto, preparar=preparar),
+                    contexto,
+                ),
+                methods=["POST"],
+            )
+            for ruta, preparar in (
+                ("/api/modelos/anadir", _accion_anadir_modelo),
+                ("/api/modelos/elegir", _accion_elegir_modelo),
+                ("/api/modelos/quitar", _accion_quitar_modelo),
+                ("/api/demos/abrir", _accion_abrir_demos),
+            )
+        ),
+        Route(
+            "/api/demos",
+            _solo_admin(partial(_ruta_demos_listar, contexto=contexto), contexto),
+            methods=["GET"],
+        ),
+        *(
+            Route(
+                ruta,
+                _solo_admin(partial(manejador, contexto=contexto), contexto),
+                methods=["POST"],
+            )
+            for ruta, manejador in (
+                ("/api/demos/borrar", _ruta_demos_borrar),
+                ("/api/demos/deshacer", _ruta_demos_deshacer),
+                ("/api/demos/nuevo", _ruta_demos_nuevo),
+                ("/api/demos/volver", _ruta_demos_volver),
+            )
         ),
         Route(
             "/api/empezar",
@@ -1426,6 +2006,7 @@ def main(argumentos: list[str] | None = None) -> int:
             gestionar_motor=True,
             clase_ficha=clase_ficha,
             crear_brazo=_crear_brazo_real,
+            canal=opciones.canal,
         )
         tripode = Tripode(opciones.carpeta_videos, odometria=motor.odometria)
         return arrancar_servidor(motor, configuracion, tripode)

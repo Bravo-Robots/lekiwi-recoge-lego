@@ -269,14 +269,23 @@ class Archivo:
     def iniciar(self, pila):
         carpeta = self.carpeta
         carpeta.parent.mkdir(parents=True, exist_ok=True)
-        bloqueo = pila.enter_context(
+        self._bloqueo = pila.enter_context(
             (carpeta.parent / f".{carpeta.name}.lock").open("a")
         )
-        fcntl.flock(bloqueo, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _exigir(
             shutil.disk_usage(carpeta.parent).free >= MINIMO_LIBRE,
             "Se necesitan 5 GB libres",
         )
+        return self.recuperar()
+
+    def soltar(self):
+        """Deja que otro toque las demos guardadas hasta `recuperar`."""
+        fcntl.flock(self._bloqueo, fcntl.LOCK_UN)
+
+    def recuperar(self):
+        """Vuelve a reservar las demos y devuelve sus fichas."""
+        fcntl.flock(self._bloqueo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        carpeta = self.carpeta
         try:
             _exigir(not carpeta.is_symlink(), "La carpeta es un enlace")
             if not carpeta.exists() or not any(carpeta.iterdir()):

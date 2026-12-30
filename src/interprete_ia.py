@@ -7,6 +7,7 @@ import math
 import re
 import time
 import unicodedata
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,14 @@ PLAZO_CONEXION_S = 5
 PLAZO_TOTAL_S = 20
 MARGEN_PARA_REPREGUNTAR_S = 4
 PLAZO_CON_REPREGUNTA_S = 9
+# El tipo que se elige en Configuración no sirve para saberlo: «Ollama» viene marcado de fábrica.
+# shortcut: un Ollama en otro puerto va por la API común y corta las instrucciones; si alguien lo usa, preguntarle /api/version.
+PUERTO_OLLAMA = ":11434"
+# De fábrica Ollama corta en 4.096 y las instrucciones solas ya ocupan más.
+CONTEXTO_OLLAMA = 8192
+# Cargar el modelo tarda más que el plazo de una orden: se hace al abrir y dura la jornada.
+MEMORIA_OLLAMA = "12h"
+PLAZO_DESPERTAR_S = 300
 BYTES_MAXIMOS = 1_048_576
 BYTES_POR_TROZO = 8192
 LONGITUD_MAXIMA_FRASE = 600
@@ -356,6 +365,17 @@ def _leer_cuerpo(respuesta: requests.Response, limite: float) -> bytes:
     return bytes(cuerpo)
 
 
+def _es_ollama(conexion: dict[str, Any]) -> bool:
+    return PUERTO_OLLAMA in conexion["direccion"]
+
+
+def _direccion_chat(conexion: dict[str, Any]) -> str:
+    base = conexion["direccion"].rstrip("/")
+    if _es_ollama(conexion):
+        return f"{base.removesuffix('/v1')}/api/chat"
+    return f"{base}/chat/completions"
+
+
 def _enviar_consulta(
     conexion: dict[str, Any], carga: dict[str, Any], limite: float
 ) -> tuple[int, bytes]:
@@ -365,7 +385,7 @@ def _enviar_consulta(
         cabeceras["Authorization"] = f"Bearer {conexion['clave']}"
     restante = max(0.1, limite - time.monotonic())
     with requests.post(
-        f"{conexion['direccion'].rstrip('/')}/chat/completions",
+        _direccion_chat(conexion),
         headers=cabeceras,
         json=carga,
         timeout=(min(PLAZO_CONEXION_S, restante), restante),
@@ -401,23 +421,28 @@ def _mensajes_iniciales(
     ]
 
 
+def _carga(
+    conexion: dict[str, Any], mensajes: list[dict[str, str]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """La pregunta y, aparte, los ajustes que algún modelo puede rechazar."""
+    base = {"model": conexion["modelo"], "messages": mensajes, "stream": False}
+    if not _es_ollama(conexion):
+        formato = {"response_format": {"type": "json_object"}}
+        return base | {"temperature": TEMPERATURA_MODELO}, formato
+    # Su API compatible con OpenAI no deja elegir el contexto.
+    opciones = {"temperature": TEMPERATURA_MODELO, "num_ctx": CONTEXTO_OLLAMA}
+    propio = {"keep_alive": MEMORIA_OLLAMA, "options": opciones}
+    return base | propio, {"format": "json", "think": False}
+
+
 def _preguntar(
     conexion: dict[str, Any], mensajes: list[dict[str, str]], limite: float
 ) -> bytes:
-    carga_base = {
-        "model": conexion["modelo"],
-        "messages": mensajes,
-        "temperature": TEMPERATURA_MODELO,
-        "stream": False,
-    }
+    carga, formato = _carga(conexion, mensajes)
     try:
-        codigo, cuerpo = _enviar_consulta(
-            conexion,
-            {**carga_base, "response_format": {"type": "json_object"}},
-            limite,
-        )
+        codigo, cuerpo = _enviar_consulta(conexion, carga | formato, limite)
         if codigo in HTTP_RECHAZO_FORMATO:
-            codigo, cuerpo = _enviar_consulta(conexion, carga_base, limite)
+            codigo, cuerpo = _enviar_consulta(conexion, carga, limite)
         _comprobar_estado(codigo)
         return cuerpo
     except requests.Timeout:
@@ -817,7 +842,9 @@ def _extraer_unico_json(texto: str) -> Any:
 
 def _contenido_respuesta(cuerpo: bytes) -> str:
     try:
-        contenido = json.loads(cuerpo)["choices"][0]["message"]["content"]
+        datos = json.loads(cuerpo)
+        respuesta = datos["choices"][0] if "choices" in datos else datos
+        contenido = respuesta["message"]["content"]
     except (ValueError, LookupError, TypeError):
         raise ErrorInterprete(
             "Esa dirección no responde como una IA compatible."
@@ -870,6 +897,21 @@ def _consultar(consulta: _Consulta) -> dict[str, Any]:
 
 
 # --- API pública ---
+
+
+def despertar_ia(conexion: dict[str, Any]) -> None:
+    """Deja cargada una IA de Ollama con las instrucciones ya leídas; las demás no lo necesitan."""
+    if not _es_ollama(conexion) or not conexion["modelo"]:
+        return
+    carga, formato = _carga(conexion, _mensajes_iniciales("hola", None))
+    # Basta con que lea las instrucciones: una respuesta entera haría esperar a la primera orden.
+    carga["options"]["num_predict"] = 1
+    limite = time.monotonic() + PLAZO_DESPERTAR_S
+    # Si falla, la primera orden ya dirá por qué.
+    with suppress(requests.RequestException, UnicodeError, ErrorInterprete):
+        codigo, _ = _enviar_consulta(conexion, carga | formato, limite)
+        if codigo in HTTP_RECHAZO_FORMATO:
+            _enviar_consulta(conexion, carga, limite)
 
 
 def interpretar_con_ia(

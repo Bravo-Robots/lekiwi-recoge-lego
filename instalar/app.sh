@@ -13,6 +13,7 @@ readonly DETECTOR="$HOME/lekiwi-datasets/yolo_piezas/pesos/piezas.torchscript"
 readonly VOZ="$HOME/.local/share/lekiwi/voz"
 readonly URL_VOZ="https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip"
 readonly CARPETA_AJUSTES="$HOME/.config/lekiwi"
+readonly ICONO="$HOME/.local/share/applications/lekiwi.desktop"
 readonly INDICE_PYTORCH="https://download.pytorch.org/whl/cu130"
 readonly PYTORCH=("torch==2.14.1" "torchvision==0.29.1" "torchcodec==0.17.0")
 readonly PAQUETES=("lerobot[pi,remote,lekiwi,dataset]==0.7.0" "vosk==0.3.45" "starlette==1.10.0"
@@ -200,21 +201,39 @@ descargar_voz() {
 }
 
 guardar_ajustes() {
-  mkdir -p "$CARPETA_AJUSTES" "$HOME/.local/share/applications"
+  mkdir -p "$CARPETA_AJUSTES"
   chmod 700 "$CARPETA_AJUSTES"
   printf '%s=%q\n' ROBOT_IP "$ROBOT_IP" ROBOT_MAC "$ROBOT_MAC" ROBOT_CLAVE "$ROBOT_CLAVE" \
     LEKIWI_CAMARA "$CAMARA" LEKIWI_ENTORNO "$ENTORNO/bin" >"$CARPETA_AJUSTES/equipo.env"
   [ -e "$CARPETA_AJUSTES/agarre.json" ] ||
     echo '{"direccion": "tcp/127.0.0.1:7447", "modelo": "pi05"}' >"$CARPETA_AJUSTES/agarre.json"
   [ -e "$CARPETA_AJUSTES/soltar.json" ] || cp "$DESTINO/datos/soltar.json" "$CARPETA_AJUSTES/soltar.json"
-  cat >"$HOME/.local/share/applications/lekiwi.desktop" <<FIN
+}
+
+crear_icono() {
+  local terminal="gnome-terminal --title LeKiwi -- bash"
+  mkdir -p "$(dirname "$ICONO")"
+  cat >"$ICONO" <<FIN
 [Desktop Entry]
 Name=LeKiwi
 Comment=Recoge piezas de LEGO
-Exec=gnome-terminal --title LeKiwi -- bash "$DESTINO/instalar/abrir.sh"
+Exec=$terminal "$DESTINO/instalar/abrir.sh"
 Icon=applications-science
 Terminal=false
 Type=Application
+Actions=calibrar;pin;desinstalar;
+
+[Desktop Action calibrar]
+Name=Calibrar el brazo leader
+Exec=$terminal "$DESTINO/instalar/mantener.sh" calibrar
+
+[Desktop Action pin]
+Name=He olvidado el PIN
+Exec=$terminal "$DESTINO/instalar/mantener.sh" pin
+
+[Desktop Action desinstalar]
+Name=Desinstalar
+Exec=$terminal "$DESTINO/instalar/mantener.sh" desinstalar
 FIN
 }
 
@@ -244,6 +263,7 @@ actualizar() {
   descargar_voz
   paso "Programa"
   colocar_programa "$nuevo"
+  crear_icono
   apuntar_version
 }
 
@@ -259,6 +279,7 @@ instalar() {
   descargar_modelo
   descargar_voz
   guardar_ajustes
+  crear_icono
   apuntar_version
   paso "Listo. Busca «LeKiwi» en tus aplicaciones."
 }

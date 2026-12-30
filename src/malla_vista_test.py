@@ -458,6 +458,70 @@ class MarcadoresTest(unittest.TestCase):
             malla_vista._posturas(escena, {**suelo, malla.ID_ROBOT: torcida}), {}
         )
 
+    def test_escena_usa_hoja_nueva_en_vivo_sin_reiniciar_y_conserva_si_esta_rota(self):
+        calculada = _malla_real()
+        suelo = _ver(calculada)
+        primera = hoja_robot.FormaHoja((12.6, 12.1, 10.4, 10.8))
+        segunda = hoja_robot.FormaHoja((11.0, 11.4, 12.8, 12.4))
+        estado = np.array([60.0, 60.0, np.radians(25.0)])
+        esquinas_primera = calculada.a_pixel(
+            hoja_robot._puntos_mundo(estado, np.asarray(primera.alturas))
+        )
+        esquinas_segunda = calculada.a_pixel(
+            hoja_robot._puntos_mundo(estado, np.asarray(segunda.alturas))
+        )
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta_malla = Path(carpeta) / "malla.json"
+            ruta_hoja = Path(carpeta) / "hoja_robot.json"
+            malla.guardar(calculada, ruta_malla)
+            with (
+                mock.patch.object(malla_vista, "RUTA_MALLA", ruta_malla),
+                mock.patch.object(malla_vista, "RUTA_HOJA_ROBOT", ruta_hoja),
+            ):
+                escena = malla_vista.preparar_escena()
+                self.assertIsNone(escena.forma_robot)
+                hoja_robot.guardar(primera, ruta_hoja)
+                postura = malla_vista._posturas(
+                    escena, {**suelo, malla.ID_ROBOT: esquinas_primera}
+                )[malla.ID_ROBOT]
+                self.assertEqual(escena.forma_robot, primera)
+                self.assertAlmostEqual(
+                    escena.marcadores[0][2][1], primera.altura_media, places=4
+                )
+                self.assertAlmostEqual(postura.angulo, 25.0, delta=0.2)
+
+                with mock.patch.object(
+                    hoja_robot, "cargar", wraps=hoja_robot.cargar
+                ) as cargar:
+                    malla_vista._posturas(
+                        escena, {**suelo, malla.ID_ROBOT: esquinas_primera}
+                    )
+                    cargar.assert_not_called()
+
+                hoja_robot.guardar(segunda, ruta_hoja)
+                postura_nueva = malla_vista._posturas(
+                    escena, {**suelo, malla.ID_ROBOT: esquinas_segunda}
+                )[malla.ID_ROBOT]
+                self.assertEqual(escena.forma_robot, segunda)
+                self.assertAlmostEqual(
+                    escena.marcadores[0][2][1], segunda.altura_media, places=4
+                )
+                self.assertAlmostEqual(postura_nueva.angulo, 25.0, delta=0.2)
+
+                ruta_hoja.write_text("{corrupto", encoding="utf-8")
+                with redirect_stderr(StringIO()):
+                    malla_vista._posturas(
+                        escena, {**suelo, malla.ID_ROBOT: esquinas_segunda}
+                    )
+                self.assertEqual(escena.forma_robot, segunda)
+
+                ruta_hoja.unlink()
+                malla_vista._posturas(escena, suelo)
+                self.assertIsNone(escena.forma_robot)
+                self.assertEqual(
+                    escena.marcadores[0][2][1], malla_vista.ALTURA_ROBOT_CM
+                )
+
 
 class TableroTest(unittest.TestCase):
     def test_casillas_proyectadas_comparten_lados_y_cubren_el_resto_del_suelo(self):

@@ -4,6 +4,7 @@ import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ import numpy as np
 from agarre import PINZA_CON_PIEZA, PLEGADO_S, SALIDA_GRADOS, Agarre
 from gesto_soltar import (
     ARTICULACIONES,
+    DANADO,
     NATURAL,
     Ensenanza,
     a_postura,
@@ -154,13 +156,32 @@ class Brazo:
             self._motor.conducir(piloto, comprobar_agarre=_comprobar_agarre)
             self._cogiendo, self._recogiendo = True, False
 
+    def _sin_gesto(self):
+        if self._motor.leader_pedido:
+            return SIN_GESTO
+        if self._mensaje == DANADO:
+            return (
+                "El gesto guardado está dañado. Pide al administrador que lo configure."
+            )
+        return "Falta el gesto de soltar. Pide al administrador que lo configure."
+
+    def llevar_a_reposo(self) -> None:
+        with self._cerrojo:
+            self._exigir_sin_ensenanza()
+            self._motor.llevar_a_reposo(_volver_a_reposo)
+            self._cogiendo, self._recogiendo = False, True
+
     def soltar(self, *, probar=False) -> None:
         with self._cerrojo:
             self._exigir_sin_ensenanza()
             if self._gesto is None:
-                raise OrdenNoPermitida(SIN_GESTO)
+                raise OrdenNoPermitida(self._sin_gesto())
             try:
-                self._motor.conducir(self._gesto.trayectoria, probar=probar)
+                trayectoria = partial(
+                    self._gesto.trayectoria,
+                    con_leader=self._motor.leader_pedido,
+                )
+                self._motor.conducir(trayectoria, probar=probar)
                 self._cogiendo = self._recogiendo = False
             except ValueError as error:
                 raise OrdenNoPermitida(str(error)) from error
@@ -181,9 +202,10 @@ class Brazo:
             return self._recogiendo and moviendo
 
     def plegar(self) -> bool:
-        """Lo lleva a reposo si estaba a medias. False si no hacía falta o ya volvía."""
+        """Desvía el gesto o recupera un fallo. Tras una parada hace falta llevar_a_reposo."""
         with self._cerrojo:
-            if self.volviendo():
+            fase = self._motor.lectura_brazo().fase
+            if fase == "quieto" or (fase == "moviendo" and self._recogiendo):
                 return False
             self._recogiendo = self._motor.desviar(_volver_a_reposo)
             return self._recogiendo
@@ -275,4 +297,6 @@ class Brazo:
             return lectura.motivo
         if lectura.mando == SOSTENIDO:
             return ESPERANDO
+        if self._gesto is None and not self._motor.leader_pedido:
+            return self._sin_gesto()
         return self._mensaje

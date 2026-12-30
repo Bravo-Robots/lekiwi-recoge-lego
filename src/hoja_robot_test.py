@@ -363,6 +363,39 @@ class HojaRobotTest(unittest.TestCase):
             self.assertFalse(ruta_salida.exists())
             self.assertIn("Error:", error_salida)
 
+    def test_guardar_conserva_respaldo_anterior_y_es_atomico_si_falla(self):
+        primera = hoja_robot.FormaHoja((10.0, 10.0, 10.0, 10.0))
+        segunda = hoja_robot.FormaHoja(ALTURAS_REALES_ESPERADAS)
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "calibracion" / "hoja_robot.json"
+            respaldo = ruta.with_name(hoja_robot.NOMBRE_RESPALDO)
+            hoja_robot.guardar(primera, ruta)
+            self.assertFalse(respaldo.exists())
+            hoja_robot.guardar(segunda, ruta)
+            self.assertEqual(hoja_robot.cargar(ruta), segunda)
+            self.assertEqual(hoja_robot.cargar(respaldo), primera)
+            with (
+                mock.patch.object(
+                    hoja_robot.os, "replace", side_effect=OSError("disco lleno")
+                ),
+                self.assertRaises(OSError),
+            ):
+                hoja_robot.guardar(primera, ruta)
+            self.assertEqual(hoja_robot.cargar(ruta), segunda)
+
+    def test_evaluar_validacion_mide_error_en_subconjunto_de_validacion(self):
+        calculada, vistas = _cargar_vistas_reales()
+        lecturas = [(calculada, esquinas) for esquinas in vistas]
+        plana = hoja_robot.FormaHoja((9.0, 9.0, 9.0, 9.0))
+        resultado = hoja_robot.aprender(lecturas)
+        error_plana = hoja_robot.evaluar_validacion(lecturas, plana)
+        error_nueva = hoja_robot.evaluar_validacion(lecturas, resultado.forma)
+        self.assertIsNotNone(error_plana)
+        self.assertIsNotNone(error_nueva)
+        self.assertGreater(error_plana, ERROR_PLANA_MINIMO_PX)
+        self.assertLess(error_nueva, ERROR_APRENDIDA_MAXIMO_PX)
+        self.assertIsNone(hoja_robot.evaluar_validacion(lecturas[:3], plana))
+
     def test_coste_por_fotograma_debajo_de_tres_ms(self):
         calculada, vistas = _cargar_vistas_reales()
         forma = hoja_robot.FormaHoja(ALTURAS_REALES_ESPERADAS)

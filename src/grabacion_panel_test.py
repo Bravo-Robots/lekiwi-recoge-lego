@@ -92,7 +92,7 @@ for (const id of [
   "yolo-aviso", "yolo-contenedor-luz", "yolo-contenedor-uso",
   "yolo-boton-grabar", "yolo-cronometro", "yolo-imagenes", "yolo-error-accion",
   "yolo-recuento", "yolo-lista-videos",
-  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "progreso-recogida", "estado-viaje", "error-viaje",
+  "campo-casilla", "boton-ir", "boton-deposito", "boton-mas-lento", "boton-mas-rapido", "velocidad-maxima", "velocidad-real", "boton-parar-viaje", "boton-reposo", "progreso-recogida", "estado-viaje", "error-viaje",
   "bloque-agarre", "titulo-agarre", "estado-agarre", "modelo-pi05", "modelo-vla_jepa",
   "bloque-soltar", "pasos-gesto", "estado-gesto", "segundos-gesto", "mensaje-brazo",
   "boton-probar-gesto", "boton-ensenar-gesto", "boton-guardar-gesto", "boton-descartar-gesto",
@@ -909,6 +909,9 @@ function comprobarCampoCasilla() {
   campo.listeners.input();
   assert.ok(ir.disabled);
   assert.ok(elementos.ordenesEstadoBase.textContent.includes("GRABANDO"));
+  enviarEstado({ fase: "listo" });
+  assert.ok(!elementos.ordenesEstadoBase.textContent.includes("Seguimiento activo"));
+  activarAdmin();
   enviarEstado({ fase: "listo" });
   assert.ok(elementos.ordenesEstadoBase.textContent.includes("Seguimiento activo"));
   document.activeElement = campo;
@@ -1985,7 +1988,7 @@ def _escenario_casillas(prueba):
 
 def _extraer_script_panel() -> str:
     html = RUTA_PANEL_HTML.read_text(encoding="utf-8")
-    coincidencia = re.search(r"<script>(.*)</script>", html, re.DOTALL)
+    coincidencia = re.search(r'<script type="module">(.*)</script>', html, re.DOTALL)
     if not coincidencia:
         raise AssertionError(
             "No se encontró el bloque <script> en grabacion_panel.html"
@@ -2009,6 +2012,16 @@ def _ejecutar_prueba_js(caso_js: str) -> subprocess.CompletedProcess[str]:
 
 
 # --- Pruebas ---
+
+
+class ArchivosDePantallaTest(unittest.TestCase):
+    def test_cada_archivo_de_la_pantalla_tiene_sus_propios_nombres(self) -> None:
+        # Sin esto comparten nombres: el último que se carga pisa a los demás.
+        html = RUTA_PANEL_HTML.read_text(encoding="utf-8")
+        etiquetas = re.findall(r"<script\b[^>]*>", html)
+        self.assertGreater(len(etiquetas), 1)
+        for etiqueta in etiquetas:
+            self.assertIn('type="module"', etiqueta)
 
 
 class GrabacionPanelFichasTest(unittest.TestCase):
@@ -2394,6 +2407,88 @@ class GrabacionPanelFichasTest(unittest.TestCase):
     def test_ordenes_avisa_aruco_robot_deformado_y_desaparece(self):
         self._assert_js_ok(ESCENARIO_ORDENES_ARUCO_DEFORMADO_JS)
 
+    def test_salir_de_admin_con_avisos_pendientes(self):
+        escenario = """
+        enviarSesion({ fase: "pausado" }, null, { activo: true });
+        const aviso = "El leader no responde. Sujeta el brazo y aparta las manos.";
+        const estado = { ...estadoBase, fase: "pausado", necesita_reposo: true,
+          reconexion: { disponible: true, mensaje: aviso } };
+        const brazo = { mensaje: "Enséñame el gesto con el leader." };
+        const navegacion = { activo: false, mensaje: "Pulsa P y pliégalo con el leader." };
+        wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado, brazo, navegacion }) });
+        assert.ok(!elementos.botonReposo.hidden);
+        assert.strictEqual(elementos.textoReconexion.textContent, aviso);
+        mostrarErrorViaje(navegacion.mensaje);
+        aplicarModoAdmin({ activo: false });
+        assert.strictEqual(elementos.textoReconexion.textContent, "Sujeta el brazo y aparta las manos.");
+        for (const id of ["mensaje-brazo", "error-viaje", "estado-viaje", "ordenes-estado-base"]) {
+          assert.doesNotMatch(elementosPorId[id].textContent, /leader|seguimiento|pulsa p\\b/i);
+        }
+        assert.ok(!elementos.botonReposo.hidden);
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_aviso_reposo_visible_en_ambos_modos(self):
+        escenario = """
+        enviarSesion({ fase: "pausado" });
+        const aviso = "Antes de llevar a reposo, comprueba que el brazo no toque el suelo ni choque al plegarse. Si se engancha, pulsa Parar o Escape.";
+        for (const activo of [true, false]) {
+          aplicarModoAdmin({ activo });
+          enviarEstado({ fase: "pausado", necesita_reposo: true });
+          assert.ok(!elementos.botonReposo.hidden);
+          assert.ok(elementos.ordenesEstadoBase.textContent.includes(aviso));
+          enviarEstado({ fase: "pausado", necesita_reposo: false });
+          assert.ok(!elementos.ordenesEstadoBase.textContent.includes(aviso));
+        }
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_aviso_desplegado_pendiente_al_salir_de_admin(self):
+        escenario = """
+        enviarSesion({ fase: "pausado" }, null, { activo: true });
+        const estado = { ...estadoBase, fase: "pausado", necesita_reposo: true };
+        const brazo = { mensaje: "El brazo está desplegado. Pulsa P y pliégalo con el leader." };
+        wsControl.onmessage({ data: JSON.stringify({ tipo: "estado", estado, brazo }) });
+        const mensaje = elementosPorId["mensaje-brazo"];
+        assert.strictEqual(mensaje.textContent, brazo.mensaje);
+        aplicarModoAdmin({ activo: false });
+        assert.match(mensaje.textContent, /Llevar a reposo/);
+        assert.doesNotMatch(mensaje.textContent, /administrador|leader|pulsa p\\b/i);
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_reposo_solo_desplegado_y_paradas(self):
+        escenario = """
+        enviarSesion({ fase: "pausado" }, null, { activo: false });
+        const reposo = elementos.botonReposo;
+        assert.ok(reposo.hidden);
+        enviarEstado({ fase: "listo", brazo: "sostenido" });
+        assert.doesNotMatch(elementos.ordenesEstadoBase.textContent, /leader|seguimiento|pulsa p\\b/i);
+        const fuera = { fase: "pausado", necesita_reposo: true };
+        enviarEstado({ ...fuera, reconexion: { en_curso: true } });
+        assert.ok(reposo.disabled);
+        enviarEstado(fuera);
+        assert.ok(!reposo.hidden && !reposo.disabled);
+        assert.deepStrictEqual(peticiones, []);
+        reposo.listeners.click();
+        assert.ok(reposo.hidden);
+        assert.strictEqual(peticiones[0].ruta, "/api/brazo/reposo");
+        assert.deepStrictEqual(JSON.parse(peticiones.shift().opciones.body), { version_base: 7 });
+        pulsarTecla("Escape");
+        elementos.botonPararViaje.listeners.click();
+        document.hidden = true;
+        listeners["doc:visibilitychange"]();
+        document.hidden = false;
+        cambiarPestana("configuracion");
+        assert.deepStrictEqual(peticiones.map(peticion => peticion.ruta),
+          Array(4).fill("/api/base/parar"));
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
     def test_dos_caras_usuario_y_admin_sin_recargar(self):
         escenario = """
         assert.strictEqual(aplicacion.pestanaActiva, "ordenes");
@@ -2523,6 +2618,256 @@ class GrabacionPanelFichasTest(unittest.TestCase):
         }
         console.log("JS_OK");
         """
+        self._assert_js_ok(escenario)
+
+    def test_brazo_oculta_vla_jepa_si_no_esta_disponible(self):
+        escenario = (
+            UTILES_BRAZO_JS
+            + """
+        const jepa = elementosPorId["modelo-vla_jepa"];
+        const pi = elementosPorId["modelo-pi05"];
+        informar({ ...gestoNuevo, agarre: { modelo: "pi05", motivo: null, vla_jepa: false } });
+        assert.strictEqual(jepa.hidden, true);
+        assert.strictEqual(jepa.disabled, true);
+        assert.strictEqual(pi.hidden, undefined);
+        informar({ ...gestoNuevo, agarre: { modelo: "pi05", motivo: null, vla_jepa: true } });
+        assert.strictEqual(jepa.hidden, false);
+        assert.strictEqual(jepa.disabled, false);
+        console.log("JS_OK");
+        """
+        )
+        self._assert_js_ok(escenario)
+
+    def test_modelos_ocupado_bloquea_viaje_y_grabacion_pero_permite_reposo_y_escape(
+        self,
+    ):
+        escenario = """
+        enviarSesion({ fase: "listo", necesita_reposo: true }, { disponible: true, grabando: false }, { activo: true, pin_creado: true });
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "estado",
+            version_base: 7,
+            estado: { ...estadoBase, fase: "listo", necesita_reposo: true },
+            navegacion: { activo: false },
+            yolo: { disponible: true, grabando: false },
+            brazo: { agarre: { modelo: "pi05", motivo: null, vla_jepa: false }, moviendo: false, ensenando: false, aprendido: true, segundos: 0, mensaje: "" },
+            admin: { activo: true, pin_creado: true },
+            modelos_ocupado: "Se está descargando un modelo y satura la wifi del robot. Espera a que acabe.",
+          }),
+        });
+        assert.strictEqual(elementosPorId["boton-deposito"].disabled, true);
+        assert.strictEqual(elementosPorId["boton-principal"].disabled, true);
+        assert.strictEqual(elementosPorId["yolo-boton-grabar"].disabled, true);
+        assert.strictEqual(elementosPorId["boton-reposo"].disabled, false);
+        assert.strictEqual(elementosPorId["boton-parar-viaje"].disabled, false);
+
+        cambiarPestana("ordenes");
+        peticiones.length = 0;
+        elementosPorId["boton-reposo"].listeners.click();
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/brazo/reposo"]);
+        peticiones.length = 0;
+
+        cambiarPestana("agarre");
+        peticiones.length = 0;
+        let desenfocado = 0;
+        document.activeElement = {
+          id: "campo-origen-modelo",
+          tagName: "INPUT",
+          blur() { desenfocado += 1; document.activeElement = null; },
+        };
+        aplicacion.navegacion = { activo: true, destino: "G11" };
+        pulsarTecla("Escape");
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/base/parar"]);
+        assert.strictEqual(desenfocado, 1);
+        console.log("JS_OK");
+        """
+        self._assert_js_ok(escenario)
+
+    def test_panel_con_modelos_recupera_descarga_al_recargar_y_oculta_sin_admin(self):
+        codigo_modelos = (
+            RUTA_PANEL_HTML.with_name("modelos_panel.js").read_text(encoding="utf-8")
+            + "\nwindow.montarModelos = montarModelos;\n"
+        )
+        escenario = (
+            codigo_modelos
+            + """
+        const barra = crearElemento("barra-modelos");
+        barra.hidden = true;
+        elementos.barraModelos = barra;
+        iniciarModulosOpcionales();
+
+        enviarSesion({ fase: "listo", carpeta_dataset: "/tmp/demos" }, null, { activo: false, pin_creado: true });
+        assert.strictEqual(barra.hidden, true);
+        assert.deepStrictEqual(peticiones, []);
+
+        enviarSesion({ fase: "listo", carpeta_dataset: "/tmp/demos" }, null, { activo: true, pin_creado: true });
+        assert.strictEqual(barra.hidden, false);
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/modelos"]);
+        assert.strictEqual(peticiones[0].opciones.method, "GET");
+
+        resolversFetch.shift().resolve({
+          ok: true,
+          json: async () => ({
+            disponible: true,
+            carpeta_demos: "/tmp/demos",
+            elegido: "last",
+            modelos: [{ id: "last", nombre: "pi0.5 (el nuestro)" }],
+            tarea: "añadiendo",
+            hecho: 3_200_000_000,
+            total: 9_400_000_000,
+            aviso: "",
+          }),
+        });
+        (async () => {
+          for (let vuelta = 0; vuelta < 6; vuelta += 1) await Promise.resolve();
+          const nodos = [];
+          const visitar = (nodo) => { nodos.push(nodo); for (const h of nodo.children || []) visitar(h); };
+          visitar(barra);
+          const progreso = nodos.find((n) => n.id === "texto-progreso-modelo");
+          assert.strictEqual(progreso.textContent, "3,2 de 9,4 GB");
+          console.log("JS_OK");
+        })();
+        """
+        )
+        self._assert_js_ok(escenario)
+
+    def test_puesta_en_marcha_parar_escape_y_espacio_paran_aprendizaje_y_calculo(self):
+        codigo_puesta = (
+            RUTA_PANEL_HTML.with_name("puesta_en_marcha_panel.js").read_text(
+                encoding="utf-8"
+            )
+            + "\nwindow.montarPuestaEnMarcha = montarPuestaEnMarcha;\n"
+        )
+        escenario = (
+            codigo_puesta
+            + """
+        const bloque = crearElemento("bloque-puesta-en-marcha");
+        bloque.hidden = true;
+        elementos.bloquePuestaEnMarcha = bloque;
+        iniciarModulosOpcionales();
+
+        enviarSesion({ fase: "listo" }, { disponible: true, malla_vigente: true, malla: { estado: "vigente", referencias: 4 } }, { activo: false, pin_creado: true });
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "estado",
+            version_base: 7,
+            estado: { ...estadoBase, fase: "listo" },
+            navegacion: { activo: false },
+            yolo: { disponible: true, malla_vigente: true, malla: { estado: "vigente", referencias: 4 } },
+            admin: { activo: false, pin_creado: true },
+            puesta_en_marcha: {
+              ia: false,
+              hoja_aprendida: false,
+              hoja: { activo: false, fase: "inactivo", progreso: 0, aviso: "" },
+            },
+          }),
+        });
+        assert.strictEqual(bloque.hidden, false);
+
+        const buscar = (id) => {
+          const cola = [bloque];
+          while (cola.length) {
+            const actual = cola.shift();
+            if (actual.id === id) return actual;
+            for (const h of actual.children || []) cola.push(h);
+          }
+          return null;
+        };
+
+        buscar("puesta-boton-ia").listeners.click();
+        assert.strictEqual(aplicacion.pestanaActiva, "configuracion");
+        cambiarPestana("ordenes");
+        peticiones.length = 0;
+
+        buscar("puesta-boton-aprender").listeners.click();
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/hoja/aprender"]);
+        assert.deepStrictEqual(JSON.parse(peticiones[0].opciones.body), { version_base: 7 });
+        peticiones.length = 0;
+
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "estado",
+            version_base: 7,
+            estado: { ...estadoBase, fase: "pausado" },
+            navegacion: { activo: false },
+            yolo: { disponible: true, malla_vigente: true, malla: { estado: "vigente", referencias: 4 } },
+            admin: { activo: false, pin_creado: true },
+            puesta_en_marcha: {
+              ia: true,
+              hoja_aprendida: false,
+              hoja: { activo: true, fase: "calculando", progreso: 95, aviso: "Calculando la forma de la hoja del robot…" },
+            },
+          }),
+        });
+        assert.strictEqual(viajeEnCurso(), true);
+        assert.strictEqual(buscar("puesta-boton-parar").hidden, false);
+
+        buscar("puesta-boton-parar").listeners.click();
+        pulsarTecla("Escape");
+        pulsarTecla("Space");
+        assert.deepStrictEqual(
+          peticiones.map((p) => p.ruta),
+          ["/api/base/plegar", "/api/base/parar", "/api/base/plegar"]
+        );
+
+        peticiones.length = 0;
+        cambiarPestana("configuracion");
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/base/parar"]);
+        peticiones.length = 0;
+        pulsarTecla("Escape");
+        assert.deepStrictEqual(peticiones.map((p) => p.ruta), ["/api/base/parar"]);
+        console.log("JS_OK");
+        """
+        )
+        self._assert_js_ok(escenario)
+
+    def test_demos_guardadas_solo_admin_bloqueadas_al_grabar_y_version_en_sesion(self):
+        codigo_demos = (
+            RUTA_PANEL_HTML.with_name("demos_panel.js").read_text(encoding="utf-8")
+            + "\nwindow.montarDemos = montarDemos;\n"
+        )
+        escenario = (
+            codigo_demos
+            + """
+        let versionRecibida = "";
+        aplicacion.panelConfiguracion = {
+          actualizarVersion(version) { versionRecibida = version; },
+          actualizarAdmin() {},
+          recargar() {},
+          detenerCamara() {},
+        };
+        const panelDemos = crearElemento("panel-demos");
+        panelDemos.hidden = true;
+        elementos.panelDemos = panelDemos;
+        iniciarModulosOpcionales();
+
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "sesion",
+            cliente_id: "c1",
+            estado: { ...estadoBase, fase: "listo", episodios_guardados: 2 },
+            version_base: 7,
+            admin: { activo: false, pin_creado: true },
+            version: "2026.12.30",
+          }),
+        });
+        assert.strictEqual(versionRecibida, "2026.12.30");
+        assert.strictEqual(panelDemos.hidden, true);
+
+        wsControl.onmessage({
+          data: JSON.stringify({
+            tipo: "estado",
+            version_base: 7,
+            estado: { ...estadoBase, fase: "listo", episodios_guardados: 2 },
+            admin: { activo: true, pin_creado: true },
+            demos_ocupado: true,
+          }),
+        });
+        assert.strictEqual(panelDemos.hidden, false);
+        assert.strictEqual(elementos.botonPrincipal.disabled, true);
+        console.log("JS_OK");
+        """
+        )
         self._assert_js_ok(escenario)
 
 

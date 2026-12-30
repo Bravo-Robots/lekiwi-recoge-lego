@@ -20,6 +20,7 @@ import malla
 # --- Constantes ---
 
 NOMBRE_ARCHIVO = "hoja_robot.json"
+NOMBRE_RESPALDO = "hoja_robot.anterior.json"
 RUTA_MALLA_POR_DEFECTO = (
     Path(__file__).resolve().parent.parent / "calibracion" / "malla.json"
 )
@@ -439,14 +440,14 @@ def _extraer_lecturas_video(ruta_video: Path, calculada: malla.Malla) -> list:
         video.release()
 
 
-def _escribir_atomico(ruta: Path, contenido: str) -> None:
+def _escribir_bytes_atomico(ruta: Path, contenido: bytes) -> None:
     ruta.parent.mkdir(parents=True, exist_ok=True)
     descriptor, nombre_temporal = tempfile.mkstemp(
         prefix=f".{ruta.name}.", suffix=".tmp", dir=ruta.parent
     )
     ruta_temporal = Path(nombre_temporal)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as archivo:
+        with os.fdopen(descriptor, "wb") as archivo:
             archivo.write(contenido)
             archivo.flush()
             os.fsync(archivo.fileno())
@@ -454,6 +455,16 @@ def _escribir_atomico(ruta: Path, contenido: str) -> None:
     except BaseException:
         ruta_temporal.unlink(missing_ok=True)
         raise
+
+
+def _escribir_atomico(ruta: Path, contenido: str) -> None:
+    _escribir_bytes_atomico(ruta, contenido.encode("utf-8"))
+
+
+def _respaldar_anterior(ruta: Path) -> None:
+    if not ruta.exists():
+        return
+    _escribir_bytes_atomico(ruta.with_name(NOMBRE_RESPALDO), ruta.read_bytes())
 
 
 def _argumentos():
@@ -539,6 +550,21 @@ def aprender(lecturas) -> ResultadoAprendizaje:
     )
 
 
+def evaluar_validacion(lecturas, forma: FormaHoja) -> float | None:
+    """Error medio en px de `forma` sobre el mismo subconjunto de validación que `aprender`."""
+    ordenadas = _ordenar_lecturas(lecturas)
+    if len(ordenadas) < MINIMO_LECTURAS:
+        return None
+    _, validacion = _dividir_lecturas(ordenadas)
+    errores = []
+    for calculada, esquinas in validacion:
+        encaje = situar(calculada, esquinas, forma)
+        if encaje is None:
+            return None
+        errores.append(encaje.error_pixeles)
+    return float(np.mean(errores))
+
+
 def aprender_de_video(
     ruta_video: Path, ruta_malla: Path = RUTA_MALLA_POR_DEFECTO
 ) -> ResultadoAprendizaje:
@@ -550,6 +576,7 @@ def aprender_de_video(
 def guardar(forma: FormaHoja, ruta: Path = RUTA_HOJA_ROBOT) -> None:
     alturas = list(_validar_alturas(forma.alturas))
     contenido = json.dumps({CLAVE_ALTURAS: alturas}, indent=2) + "\n"
+    _respaldar_anterior(ruta)
     _escribir_atomico(ruta, contenido)
 
 

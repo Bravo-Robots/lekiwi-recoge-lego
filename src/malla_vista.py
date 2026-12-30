@@ -136,12 +136,17 @@ class Escena:
     ejes: tuple = ()
     cardinales: tuple = field(default=(), kw_only=True)
     forma_robot: hoja_robot.FormaHoja | None = field(default=None, kw_only=True)
+    altura_robot_base: float = field(default=ALTURA_ROBOT_CM, kw_only=True)
     version: str = field(default_factory=lambda: uuid4().hex)
     robot_para_filtro: malla.Postura | None = field(default=None, init=False)
     filtrar_hasta: float = field(default=0.0, init=False)
     # Por dónde irá si el brazo tapa su ArUco.
     robot_estimado: malla.Postura | None = field(default=None, init=False)
     ultimo_error_robot: float | None = field(default=None, init=False)
+    _firma_hoja: tuple[int, int, int, int] | None = field(default=None, init=False)
+
+    def __post_init__(self):
+        self._firma_hoja = _firma_hoja(RUTA_HOJA_ROBOT)
 
 
 @dataclass(frozen=True)
@@ -319,6 +324,39 @@ def _base_robot(situado):
     return CIRCULO_BASE_CM + (situado.x, situado.y, 0)
 
 
+def _firma_hoja(ruta: Path) -> tuple[int, int, int, int] | None:
+    try:
+        datos = ruta.stat()
+    except OSError:
+        return None
+    return (datos.st_dev, datos.st_ino, datos.st_mtime_ns, datos.st_size)
+
+
+def _marcadores_con_altura(marcadores: tuple, altura: float) -> tuple:
+    actualizados = []
+    for nombre, identificador, medidas, color in marcadores:
+        if nombre == "robot":
+            medidas = (medidas[0], altura)
+        actualizados.append((nombre, identificador, medidas, color))
+    return tuple(actualizados)
+
+
+def _sincronizar_forma_robot(escena: Escena) -> None:
+    firma = _firma_hoja(RUTA_HOJA_ROBOT)
+    if firma == escena._firma_hoja:
+        return
+    escena._firma_hoja = firma
+    if firma is None:
+        aplicar_forma_robot(escena, None)
+        return
+    try:
+        nueva = hoja_robot.cargar(RUTA_HOJA_ROBOT)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f"Aviso: no se pudo cargar {RUTA_HOJA_ROBOT}: {error}", file=sys.stderr)
+        return
+    aplicar_forma_robot(escena, nueva)
+
+
 def _postura_robot_con_hoja(escena, esquinas):
     forma = escena.forma_robot
     if not hoja_robot.es_creible_hoja(escena.calculada, esquinas, forma.altura_media):
@@ -344,7 +382,10 @@ def _postura_marcador(escena, marcador):
 
 
 def _posturas(escena, vistos):
-    if escena is None or not malla.vigente(escena.calculada, vistos):
+    if escena is None:
+        return None
+    _sincronizar_forma_robot(escena)
+    if not malla.vigente(escena.calculada, vistos):
         return None
     escena.ultimo_error_robot = None
     posturas = {}
@@ -934,6 +975,14 @@ def cargar_forma_robot() -> hoja_robot.FormaHoja | None:
     return hoja_robot.cargar_si_existe(RUTA_HOJA_ROBOT)
 
 
+def aplicar_forma_robot(escena: Escena, forma: hoja_robot.FormaHoja | None) -> None:
+    """Actualiza la forma del ArUco 10 en una escena ya en uso sin reiniciar la app."""
+    escena.forma_robot = forma
+    altura = forma.altura_media if forma is not None else escena.altura_robot_base
+    escena.marcadores = _marcadores_con_altura(escena.marcadores, altura)
+    escena.ultimo_error_robot = None
+
+
 def construir_escena(
     calculada,
     altura_robot=ALTURA_ROBOT_CM,
@@ -957,13 +1006,17 @@ def construir_escena(
         ejes=_ejes(calculada),
         cardinales=_cardinales(calculada),
         forma_robot=forma_robot,
+        altura_robot_base=altura_robot,
     )
 
 
 def preparar_escena(altura_robot=ALTURA_ROBOT_CM):
-    return construir_escena(
+    firma = _firma_hoja(RUTA_HOJA_ROBOT)
+    escena = construir_escena(
         malla.cargar(RUTA_MALLA), altura_robot, cargar_forma_robot()
     )
+    escena._firma_hoja = firma
+    return escena
 
 
 def zona_piezas(escena, imagen):

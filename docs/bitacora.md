@@ -133,3 +133,16 @@
 
 - **Instalado desde cero en un GX10** siguiendo la portada, sin fallos. Pendiente: probarlo con el robot.
 - **Actualización al abrir** (`instalar/actualizar.sh`): compara `VERSION` con la instalada, pregunta y cambia una carpeta por la otra en un solo paso, para que un corte no deje la app a medias. Para que llegue una versión hay que subir el número de `VERSION`.
+
+### Lo que le faltaba a quien lo compra
+
+- **Sin brazo leader:** quien usa el robot ya no necesita tenerlo enchufado. Si el brazo se queda a medias, hay un botón «Llevar a reposo», y la base no se mueve con el brazo desplegado.
+- **Problema: una recogida normal podía cancelarse con la pieza ya cogida,** porque al plegarse el brazo queda hasta 4° lejos de su orden y se le exigían 5°. Para salir se siguen pidiendo 5°; una vez en marcha, 9°. Lo encontró la revisión, no las pruebas.
+- **Tu propio modelo de agarre:** se añade desde Hugging Face o desde una carpeta, se elige en una lista y siempre se puede volver al nuestro. De un modelo ajeno solo entran los pesos y las estadísticas; la configuración es la de fábrica, porque la de otro podría ejecutar código. La guía está en [entrenar_tu_modelo.md](entrenar_tu_modelo.md).
+- **Demos guardadas:** verlas, borrar una, deshacerlo, empezar de cero y volver a las de antes. Con las 119 demos, borrar una tarda unos 7 segundos y al deshacer quedan idénticas.
+- **Puesta en marcha:** la app dice qué falta para empezar y aprende sola la forma del marcador del robot dando una vuelta despacio.
+- **Una IA gratuita en el mismo ordenador,** con Ollama. Examen de 235 frases, sin robot, en una gráfica de 8 GB: qwen3.5 de 9b acierta 188 y el de 4b, 171. Alrededor de un segundo por orden.
+- **Problema: Ollama corta de fábrica en 4.096 fichas** y solo nuestras instrucciones ocupan 5.700. La app usa ahora su API propia para pedirle 8.192 y que no razone. Además la prepara al abrirse, porque la primera orden tardaba más de un minuto y se cancelaba a los 20 segundos.
+- **Informe para pedir ayuda,** que se ve entero antes de copiarlo y tapa claves, direcciones y nombres.
+- **Desde el icono, con el botón derecho:** calibrar el leader, olvidar el PIN y desinstalar. Desinstalar no borra demos ni entrenamientos.
+- Pendiente: probar todo esto con el robot. Entrenar un modelo propio de principio a fin tampoco se ha hecho todavía.

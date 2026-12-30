@@ -16,6 +16,7 @@ import pytest
 
 import grabacion_motor as motor
 from grabacion_motor_test import DIRECCION, Host, Maestro, _esperar, _fase
+from modo_admin import ModoAdmin
 from reconexion import CAIDO, REGISTRO, RELANZAR, CanalHost, explicar_fallo
 
 # --- Constantes ---
@@ -77,11 +78,13 @@ def sesion(tmp_path):
                 raise maestros[-1]
             return maestros[-1]
 
+        pila.enter_context(patch.object(motor, "ruta_estable", return_value="simulado"))
         pila.enter_context(patch.object(motor, "conectar_maestro", conectar))
         pila.enter_context(patch.object(motor, "cerrar_maestro"))
         pila.enter_context(patch.object(motor, "PLAZO_RELANZAR_S", 5))
         config = motor.ConfigGrabacion(DIRECCION, tmp_path / "datos", canal=canal)
         grabador = motor.MotorGrabacion(config)
+        grabador.usar_leader(True)
         pila.callback(grabador.cerrar)
         grabador.iniciar()
         _esperar(lambda: grabador.fotograma("front"))
@@ -390,3 +393,33 @@ def test_cortar_durante_la_espera_termina_enseguida(guion, aviso):
         time.sleep(0.5)
         codigo, _ = guion.cortar(aviso)
     assert codigo in (1, 130) and guion.lanzados() == 1
+
+
+@pytest.mark.parametrize("recordar", [False, True])
+def test_paso_dos_solo_pide_postura_si_recuerda_admin(tmp_path, recordar):
+    ModoAdmin(tmp_path / ".config/lekiwi/admin.json").entrar("1234", recordar)
+    guion = GUION.read_text()
+    entorno = guion[guion.index("ENTORNO_PC=") : guion.index("export PATH=")]
+    ayuda = next(
+        linea.strip()
+        for linea in guion.splitlines()
+        if linea.strip().startswith("AYUDA=")
+    )
+    inicio = guion.index('if [ -f "$HOME/.config/lekiwi/admin.json"')
+    aviso = guion[inicio : guion.index("fi\n", inicio) + len("fi")]
+    variables = {
+        "HOME": str(tmp_path),
+        "LEKIWI_ENTORNO": str(Path(sys.executable).parent),
+    }
+    resultado = subprocess.run(
+        ["bash", "-c", ayuda + "\n" + entorno + aviso],
+        env=os.environ | variables,
+        cwd=GUION.parent.parent,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert not resultado.stderr
+    assert ("leader" in resultado.stdout) is recordar
+    assert ("El brazo no te sigue" in resultado.stdout) is recordar
+    assert "Se abre el panel" in resultado.stdout

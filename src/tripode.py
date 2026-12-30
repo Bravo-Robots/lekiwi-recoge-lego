@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 import cv2
 
@@ -75,6 +76,7 @@ class LecturaNavegacion:
     piezas_nuevas: tuple[PiezaSituada, ...] | None = None
     seguimiento: Seguimiento = field(default_factory=Seguimiento)
     piezas_fuera: tuple[PiezaSituada, ...] | None = None
+    esquinas_robot: Any = field(default=None, compare=False)
 
 
 @dataclass
@@ -151,6 +153,12 @@ def _es_robot_deformado(escena, vistos, lectura):
         return False
     grados = malla.deformacion(escena.calculada, esquinas, _altura_robot(escena))
     return grados > UMBRAL_DEFORMACION_ROBOT_GRADOS
+
+
+def _copiar_esquinas(esquinas):
+    if esquinas is None:
+        return None
+    return esquinas.copy() if hasattr(esquinas, "copy") else esquinas
 
 
 def _es_encaje_malo(escena, lectura):
@@ -745,6 +753,7 @@ class Tripode:
                 caja=posturas.get(malla.ID_CAJA),
                 version_malla=gestor.escena.version,
                 caja_dudosa=malla.ID_CAJA in vistos and malla.ID_CAJA not in posturas,
+                esquinas_robot=_copiar_esquinas(vistos.get(malla.ID_ROBOT)),
                 **self._leer_robot(gestor.escena, posturas, instante),
             )
             lectura, piezas = self._numerar(gestor.escena, lectura, piezas)

@@ -491,7 +491,7 @@ def test_bloque_modo_admin_crear_entrar_salir_y_accesibilidad() -> None:
           .map((nodo) => nodo.textContent)
           .join(" ");
         assert.ok(textosAdmin.includes("no pretende ser seguridad fuerte"));
-        assert.ok(textosAdmin.includes("~/.config/lekiwi/admin.json"));
+        assert.ok(textosAdmin.includes("He olvidado el PIN"));
 
         assert.strictEqual(elementosPorId["admin-pin"].type, "password");
         assert.strictEqual(elementosPorId["admin-pin-confirmar"].type, "password");
@@ -596,5 +596,82 @@ def test_bloque_modo_admin_muestra_aviso_si_salir_no_guardo_en_disco() -> None:
         await elementosPorId["admin-boton-salir"].click();
         assert.strictEqual(elementosPorId["admin-estado"].textContent, avisoEsperado);
         assert.strictEqual(elementosPorId["admin-error"].textContent, "");
+        """
+    )
+
+
+def test_pedir_ayuda_prepara_informe_entero_y_copia_sin_enviar_fuera() -> None:
+    _ejecutar_guion_node(
+        """
+        const llamadas = [];
+        const informeTexto = "Informe de ayuda\\n<img src=x onerror=alert(1)>\\nLínea final\\n";
+        let copiado = "";
+        Object.defineProperty(global, "navigator", {
+          value: {
+            clipboard: {
+              writeText: async (texto) => { copiado = texto; },
+            },
+          },
+          configurable: true,
+        });
+        const contenedor = document.createElement("div");
+        montarConfiguracion(contenedor, async (ruta, cuerpo) => {
+          llamadas.push({ ruta, cuerpo });
+          if (ruta === "/api/configuracion/ia/listar") {
+            return { activa: null, conexiones: [] };
+          }
+          if (ruta === "/api/configuracion/informe") {
+            return { informe: informeTexto };
+          }
+          return {};
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assert.strictEqual(elementosPorId["ayuda-boton-copiar"].hidden, true);
+        assert.strictEqual(elementosPorId["ayuda-texto-informe"].hidden, true);
+        assert.strictEqual(elementosPorId["ayuda-estado"].getAttribute("aria-live"), "polite");
+
+        await elementosPorId["ayuda-boton-preparar"].click();
+        assert.deepStrictEqual(llamadas[1], { ruta: "/api/configuracion/informe", cuerpo: {} });
+        assert.strictEqual(elementosPorId["ayuda-texto-informe"].hidden, false);
+        assert.strictEqual(elementosPorId["ayuda-texto-informe"].textContent, informeTexto);
+        assert.strictEqual(elementosPorId["ayuda-boton-copiar"].hidden, false);
+        assert.strictEqual(elementosPorId["ayuda-boton-copiar"].enfocado, true);
+
+        await elementosPorId["ayuda-boton-copiar"].click();
+        assert.strictEqual(copiado, informeTexto);
+        assert.strictEqual(
+          elementosPorId["ayuda-estado"].textContent,
+          "Informe copiado al portapapeles."
+        );
+        assert.strictEqual(llamadas.length, 2);
+        assert.strictEqual(innerHtmlUsado, false);
+        """
+    )
+
+
+def test_version_instalada_se_muestra_al_pie_de_configuracion() -> None:
+    _ejecutar_guion_node(
+        """
+        const contenedor = document.createElement("div");
+        const controlador = montarConfiguracion(contenedor, async () => ({
+          activa: null,
+          conexiones: [],
+        }));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        const pie = elementosPorId["configuracion-version"];
+        assert.strictEqual(pie.hidden, true);
+        assert.strictEqual(contenedor.children[contenedor.children.length - 1], pie);
+
+        controlador.actualizarVersion("2026.12.30");
+        assert.strictEqual(pie.hidden, false);
+        assert.strictEqual(pie.textContent, "Versión 2026.12.30");
+
+        controlador.actualizarVersion("");
+        assert.strictEqual(pie.hidden, true);
+        assert.strictEqual(innerHtmlUsado, false);
         """
     )

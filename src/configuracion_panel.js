@@ -10,6 +10,10 @@ const RUTA_IA_PROBAR = "/api/configuracion/ia/probar";
 const RUTA_IA_QR = "/api/configuracion/ia/qr";
 const RUTA_ADMIN_ENTRAR = "/api/admin/entrar";
 const RUTA_ADMIN_SALIR = "/api/admin/salir";
+const RUTA_INFORME = "/api/configuracion/informe";
+
+const TEXTO_AYUDA_LOCAL =
+  "Prepara un informe de diagnóstico para revisar y copiar. No se envía a ningún sitio.";
 
 const PIN_MINIMO = 4;
 const PIN_MAXIMO = 8;
@@ -17,7 +21,7 @@ const EXPRESION_PIN = /^[0-9]{4,8}$/;
 const TEXTO_AVISO_PIN =
   "El PIN evita entrar sin querer en las opciones avanzadas; no pretende ser seguridad fuerte.";
 const TEXTO_OLVIDO_PIN =
-  "Si olvidas el PIN, borra ~/.config/lekiwi/admin.json y podrás crear otro.";
+  "Si olvidas el PIN, cierra LeKiwi, haz clic derecho en su icono y elige «He olvidado el PIN».";
 
 const MAX_BYTES_IMAGEN_QR = 5 * 1024 * 1024;
 const INTERVALO_ESCANEO_QR_MS = 600;
@@ -688,6 +692,8 @@ function crearEstadoInicial(enviar, alCambiarAdmin) {
     esperandoPermisoCamara: false,
     temporizadorCamara: null,
     escaneoEnCurso: false,
+    textoInforme: "",
+    preparandoInforme: false,
     nodos: {},
   };
 }
@@ -897,6 +903,143 @@ function construirBloqueAdmin(estado) {
   return tarjeta;
 }
 
+function mostrarInformePreparado(estado, texto) {
+  estado.textoInforme = texto;
+  estado.nodos.textoInforme.textContent = texto;
+  estado.nodos.textoInforme.hidden = false;
+  estado.nodos.textoInforme.classList.remove("oculta");
+  estado.nodos.botonCopiarInforme.hidden = false;
+  estado.nodos.botonCopiarInforme.classList.remove("oculta");
+  mostrarMensaje(
+    estado.nodos.estadoAyuda,
+    "Informe listo. Revísalo y pulsa Copiar si quieres compartirlo."
+  );
+  if (typeof estado.nodos.botonCopiarInforme.focus === "function") {
+    estado.nodos.botonCopiarInforme.focus();
+  }
+}
+
+async function prepararInforme(estado) {
+  if (estado.preparandoInforme) {
+    return;
+  }
+  estado.preparandoInforme = true;
+  estado.nodos.botonPrepararInforme.disabled = true;
+  mostrarMensaje(estado.nodos.errorAyuda, "");
+  mostrarMensaje(estado.nodos.estadoAyuda, "Preparando informe…");
+  try {
+    const datos = await estado.enviar(RUTA_INFORME, {});
+    if (!datos || datos.error || typeof datos.informe !== "string") {
+      mostrarMensaje(estado.nodos.estadoAyuda, "");
+      mostrarMensaje(
+        estado.nodos.errorAyuda,
+        (datos && datos.error) || "No se pudo preparar el informe."
+      );
+      return;
+    }
+    mostrarInformePreparado(estado, datos.informe);
+  } catch (error) {
+    mostrarMensaje(estado.nodos.estadoAyuda, "");
+    mostrarMensaje(
+      estado.nodos.errorAyuda,
+      extraerMensajeError(error, "No se pudo preparar el informe.")
+    );
+  } finally {
+    estado.preparandoInforme = false;
+    estado.nodos.botonPrepararInforme.disabled = false;
+  }
+}
+
+async function copiarInforme(estado) {
+  if (!estado.textoInforme) {
+    return;
+  }
+  mostrarMensaje(estado.nodos.errorAyuda, "");
+  const portapapeles =
+    typeof navigator !== "undefined" ? navigator.clipboard : null;
+  if (!portapapeles || typeof portapapeles.writeText !== "function") {
+    mostrarMensaje(
+      estado.nodos.errorAyuda,
+      "No se pudo copiar automáticamente. Selecciona el texto y cópialo a mano."
+    );
+    return;
+  }
+  try {
+    await portapapeles.writeText(estado.textoInforme);
+    mostrarMensaje(estado.nodos.estadoAyuda, "Informe copiado al portapapeles.");
+  } catch (_error) {
+    mostrarMensaje(
+      estado.nodos.errorAyuda,
+      "No se pudo copiar automáticamente. Selecciona el texto y cópialo a mano."
+    );
+  }
+}
+
+function construirBloqueAyuda(estado) {
+  const tarjeta = crearElemento("section", "tarjeta");
+  tarjeta.id = "bloque-pedir-ayuda";
+  tarjeta.appendChild(crearElemento("div", "titulo-seccion", "Pedir ayuda"));
+  tarjeta.appendChild(crearElemento("div", "ia-estado-mensaje", TEXTO_AYUDA_LOCAL));
+  const filaBotones = crearElemento("div", "rejilla-acciones");
+  const botonPreparar = crearBoton(
+    "Preparar informe",
+    "boton-accion accion-pausa",
+    () => prepararInforme(estado)
+  );
+  botonPreparar.id = "ayuda-boton-preparar";
+  const botonCopiar = crearBoton(
+    "Copiar",
+    "boton-accion accion-primaria oculta",
+    () => copiarInforme(estado)
+  );
+  botonCopiar.id = "ayuda-boton-copiar";
+  botonCopiar.hidden = true;
+  filaBotones.appendChild(botonPreparar);
+  filaBotones.appendChild(botonCopiar);
+  const textoInforme = crearElemento("pre", "informe-texto oculta", "");
+  textoInforme.id = "ayuda-texto-informe";
+  textoInforme.hidden = true;
+  textoInforme.tabIndex = 0;
+  const estadoAyuda = crearElemento("div", "ia-estado-mensaje", "");
+  estadoAyuda.id = "ayuda-estado";
+  estadoAyuda.setAttribute("role", "status");
+  estadoAyuda.setAttribute("aria-live", "polite");
+  const errorAyuda = crearElemento("div", "aviso-error-accion", "");
+  errorAyuda.id = "ayuda-error";
+  errorAyuda.setAttribute("role", "alert");
+  tarjeta.appendChild(filaBotones);
+  tarjeta.appendChild(textoInforme);
+  tarjeta.appendChild(estadoAyuda);
+  tarjeta.appendChild(errorAyuda);
+  Object.assign(estado.nodos, {
+    botonPrepararInforme: botonPreparar,
+    botonCopiarInforme: botonCopiar,
+    textoInforme,
+    estadoAyuda,
+    errorAyuda,
+  });
+  return tarjeta;
+}
+
+function construirPieVersion(estado) {
+  const pie = crearElemento("footer", "version-pie oculta", "");
+  pie.id = "configuracion-version";
+  pie.hidden = true;
+  estado.nodos.pieVersion = pie;
+  return pie;
+}
+
+function aplicarVersion(estado, version) {
+  const limpia = typeof version === "string" ? version.trim() : "";
+  const pie = estado.nodos.pieVersion;
+  if (!pie) {
+    return;
+  }
+  pie.textContent = limpia ? `Versión ${limpia}` : "";
+  pie.hidden = !limpia;
+  pie.classList.toggle("oculta", !limpia);
+}
+
 // --- API pública ---
 
 function montarConfiguracion(contenedor, enviar, alCambiarAdmin) {
@@ -922,6 +1065,8 @@ function montarConfiguracion(contenedor, enviar, alCambiarAdmin) {
   contenedor.appendChild(formulario);
   contenedor.appendChild(construirBloqueQR(estado));
   contenedor.appendChild(construirBloqueAdmin(estado));
+  contenedor.appendChild(construirBloqueAyuda(estado));
+  contenedor.appendChild(construirPieVersion(estado));
   poblarModelosDetectados(estado, []);
   actualizarIndicadorClave(estado);
   registrarCierreCamaraAlSalir(estado);
@@ -930,6 +1075,7 @@ function montarConfiguracion(contenedor, enviar, alCambiarAdmin) {
     recargar: () => cargarConfiguracionInicial(estado),
     detenerCamara: () => detenerCamaraQR(estado),
     actualizarAdmin: (admin) => aplicarEstadoAdmin(estado, admin),
+    actualizarVersion: (version) => aplicarVersion(estado, version),
   };
 }
 

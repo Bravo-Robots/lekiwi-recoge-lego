@@ -65,6 +65,13 @@ def _conexion(servidor: Any) -> dict[str, str]:
     return {"direccion": direccion, "clave": CLAVE, "modelo": "modelo"}
 
 
+@pytest.fixture
+def ollama(servidor, monkeypatch) -> dict[str, str]:
+    puerto = f":{servidor.server_port}"
+    monkeypatch.setattr(interprete_ia, "PUERTO_OLLAMA", puerto)
+    return _conexion(servidor)
+
+
 def _responder(servidor: Any, contenido: Any) -> None:
     respuesta = {"choices": [{"message": {"content": contenido}}]}
     servidor.cuerpo = json.dumps(respuesta).encode()
@@ -78,6 +85,49 @@ def test_prompt_incluye_alfabeto_fonetico_y_criterio_deduccion() -> None:
     assert "10 cm" in INSTRUCCIONES
     assert "15°" in INSTRUCCIONES
     assert "ultimo_plan" in INSTRUCCIONES
+
+
+def test_a_ollama_le_pide_sitio_para_las_instrucciones_y_que_no_razone(
+    servidor, ollama
+) -> None:
+    servidor.cuerpo = json.dumps({"message": {"content": PLAN_G11}}).encode()
+    resultado = interpretar_con_ia(ollama, "llévalo a la ge once")
+    assert resultado["pasos"] == [{"accion": "ir", "casilla": "G11"}]
+    ruta, _, carga = servidor.recibido
+    assert ruta == "/api/chat"
+    assert carga["think"] is False and carga["format"] == "json"
+    assert carga["options"]["temperature"] == 0
+    # Con menos de tres letras por ficha, y dejando sitio a la situación y la respuesta.
+    assert carga["options"]["num_ctx"] > len(INSTRUCCIONES) / 3 + 2000
+
+
+def test_despertar_no_llama_a_las_demas_ias(servidor) -> None:
+    # «Ollama» viene marcado de fábrica: el tipo guardado no dice qué hay detrás.
+    otra = _conexion(servidor) | {"tipo": "ollama"}
+    interprete_ia.despertar_ia(otra)
+    assert servidor.recibidos == []
+    _responder(servidor, PLAN_G11)
+    assert interpretar_con_ia(otra, "ve a G11")["accion"] == "plan"
+    assert servidor.recibido[0] == "/v1/chat/completions"
+
+
+def test_despertar_repite_sin_lo_que_el_modelo_rechaza_y_no_falla(
+    servidor, ollama
+) -> None:
+    servidor.codigos = [400, 500]
+    interprete_ia.despertar_ia(ollama)
+    cargas = [recibido[2] for recibido in servidor.recibidos]
+    assert ["think" in carga for carga in cargas] == [True, False]
+    assert cargas[1]["messages"][0]["content"] == INSTRUCCIONES
+    assert cargas[1]["options"]["num_predict"] == 1
+
+
+def test_un_modelo_de_ollama_que_no_sabe_razonar_tambien_vale(servidor, ollama) -> None:
+    servidor.codigos = [400, 200]
+    servidor.cuerpo = json.dumps({"message": {"content": PLAN_G11}}).encode()
+    assert interpretar_con_ia(ollama, "ve a G11")["accion"] == "plan"
+    ajustes = servidor.recibido[2]
+    assert "think" not in ajustes and ajustes["options"]["num_ctx"]
 
 
 def test_envia_temperatura_cero_y_json_object(servidor) -> None:

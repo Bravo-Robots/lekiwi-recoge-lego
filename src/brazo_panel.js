@@ -45,13 +45,15 @@ function textoSegundos(situacion, segundos, transcurridos) {
 function pintarAgarre(nodos, agarre, bloqueado) {
   nodos["bloque-agarre"].hidden = !agarre;
   if (!agarre) return;
+  const sinJepa = agarre.vla_jepa === false;
+  nodos["modelo-vla_jepa"].hidden = sinJepa;
   for (const nombre of MODELOS_AGARRE) {
     const boton = nodos["modelo-" + nombre];
     const activo = nombre === agarre.modelo;
     boton.setAttribute("aria-pressed", activo);
     boton.classList.toggle("accion-primaria", activo);
     boton.classList.toggle("accion-pausa", !activo);
-    boton.disabled = bloqueado || activo;
+    boton.disabled = bloqueado || activo || (nombre === "vla_jepa" && sinJepa);
     if (activo) escribirSiCambia(nodos["titulo-agarre"], "Agarre: " + boton.textContent);
   }
   escribirSiCambia(nodos["estado-agarre"], agarre.motivo || "Lista");
@@ -100,9 +102,12 @@ function montarBrazo(acciones) {
         nodos["bloque-soltar"].open = false;
       }
       // Un gesto rechazado llega dos veces: como error de la orden y como mensaje del brazo.
-      const repetido = brazo?.mensaje === nodos["error-viaje"].textContent;
+      const soloAdmin = acciones.mensajeSoloAdmin?.(brazo?.mensaje);
+      const mensaje = !soloAdmin ? brazo?.mensaje
+        : acciones.necesitaReposo?.() ? "El brazo está desplegado. Pulsa «Llevar a reposo»." : "";
+      const repetido = mensaje === nodos["error-viaje"].textContent;
       const sobra = repetido || (viajando && !brazo?.moviendo);
-      escribirSiCambia(nodos["mensaje-brazo"], sobra ? "" : brazo?.mensaje || "");
+      escribirSiCambia(nodos["mensaje-brazo"], sobra ? "" : mensaje || "");
       if (!brazo) return;
       const situacion = situacionGesto(brazo);
       if (situacion !== situacionPintada) momentoCambio = performance.now();

@@ -44,7 +44,7 @@ Si algo se corta, pega la misma línea: sigue por donde iba.
 
 ### 4. Abrir la app
 
-Busca **LeKiwi** en tus aplicaciones. Deja espacio libre alrededor del robot y sigue lo que dice la terminal. Si te habla del brazo leader y no tienes, pulsa ENTER.
+Busca **LeKiwi** en tus aplicaciones. Deja espacio libre alrededor del robot y sigue lo que dice la terminal.
 
 **Escape para el robot** en cualquier momento. Al cerrar, el brazo se queda sin fuerza: sujétalo.
 
@@ -52,9 +52,17 @@ Si hay una versión nueva, te lo pregunta al abrir: ENTER y se actualiza sola. C
 
 ### 5. La IA
 
-En la pestaña **Configuración**, añade un nombre, la dirección, la clave y el modelo de cualquier IA compatible con la API de OpenAI. Pulsa **Probar** y después **Guardar**. Puede ser una local y gratuita, como [Ollama](https://ollama.com) (`http://127.0.0.1:11434/v1`).
+En la pestaña **Configuración**, añade un nombre, la dirección, la clave y el modelo de cualquier IA compatible con la API de OpenAI. Pulsa **Probar** y después **Guardar**.
 
 Sin IA, la app solo entiende ir a una casilla, ir al depósito, girar y parar. **Para recoger piezas hace falta.**
+
+**Si no tienes ninguna, puedes usar una gratuita en el mismo ordenador:**
+
+1. Instala [Ollama](https://ollama.com/download/linux).
+2. Descarga el modelo (6,6 GB): `ollama pull qwen3.5:9b`
+3. En **Configuración**, ponle un nombre, deja el tipo **Ollama** y la dirección que ya sale, escribe `qwen3.5:9b` en Modelo y pulsa **Guardar**. No lleva clave.
+
+Ocupa unos 6 GB de la memoria de la gráfica, además de los del agarre. En nuestro examen de 235 órdenes entendió 188 tal como se esperaba, en un segundo cada una. Su fallo más típico es acercarse a la pieza sin cogerla: repítelo con otras palabras. El modelo de 4b entendió 171 y no lo recomendamos.
 
 ## Órdenes
 
@@ -75,6 +83,12 @@ Se ejecutan sin pedir confirmación.
 ## Modo administrador
 
 En **Configuración** se activa con un PIN que eliges la primera vez. Saca las opciones de desarrollo: grabar demostraciones y vídeos, enseñar el gesto de soltar y cambiar de modelo.
+
+¿Tus piezas o tu suelo son distintos? [Entrena tu propio agarre](docs/entrenar_tu_modelo.md) y añádelo a la app.
+
+## Calibrar el leader, olvidar el PIN o desinstalar
+
+Pulsa con el botón derecho en el icono de **LeKiwi**. Al desinstalar te enseña lo que va a borrar antes de hacerlo, y tus demostraciones se quedan.
 
 ## Más
 

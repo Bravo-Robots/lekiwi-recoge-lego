@@ -44,6 +44,7 @@ IMAGENES = {
 }
 DIRECCION = "tcp/127.0.0.1:7447"
 PASO = 0.5
+CODO = "arm_elbow_flex.pos"
 ESPERA_SIMULADA_S = 1.5
 RESPUESTA_BRAZO = 0.25
 TOLERANCIA = 1e-9
@@ -461,6 +462,8 @@ class _Simulacion:
 
     def reproducir(self, modelo, acciones):
         inicio, self.pieza = 0, 0
+        # Se grabaron con el leader, que puede salir algo lejos del reposo.
+        self.motor.leader_pedido = True
         self.iniciar(dict(zip(motor.RANGO_BRAZO, acciones[0].tolist())))
         while peticion := self.hasta_peticion():
             indices = np.arange(inicio, inicio + modelo.cantidad)
@@ -667,10 +670,33 @@ def test_plegar_otra_vez_no_reinicia_y_parar_lo_deja_ahi(simular):
     simulacion.ciclo()
     assert simulacion.motor._fase == "pausado"
     simulacion.motor._cliente = simulacion
+    assert not simulacion.brazo.plegar()
+    assert simulacion.motor._fase == "pausado"
+
+
+def test_tras_coger_sale_aunque_el_brazo_no_alcance_su_orden(simular):
+    simulacion = _a_medio_coger(simular, PIEZA)
     assert simulacion.brazo.plegar()
     _hasta_parar(simulacion)
+    # Los dos son del brazo real: se para a 3 de la natural y a otros 3 de su orden.
+    simulacion.postura[CODO] = motor.PLEGADO[CODO] - 3
+    simulacion.motor._orden = motor.POSTURA_NATURAL | {CODO: motor.PLEGADO[CODO] - 6}
+    simulacion._observar()
     assert motor.esta_plegado(simulacion.postura)
-    assert not simulacion.brazo.plegar()
+    simulacion.motor.mover_base(1, 0, 0)
+
+
+def test_una_orden_desplegada_con_el_brazo_plegado_se_puede_recuperar(simular):
+    simulacion = _a_medio_coger(simular)
+    assert simulacion.brazo.plegar()
+    _hasta_parar(simulacion)
+    lejos = motor.PLEGADO[CODO] - motor.TOLERANCIA_EN_VIAJE - 1
+    simulacion.motor._orden = motor.POSTURA_NATURAL | {CODO: lejos}
+    with pytest.raises(motor.OrdenNoPermitida, match="desplegado"):
+        simulacion.motor.mover_base(1, 0, 0)
+    assert simulacion.brazo.plegar()
+    _hasta_parar(simulacion)
+    simulacion.motor.mover_base(1, 0, 0)
 
 
 def test_plegar_tras_un_agarre_fallido(simular):
