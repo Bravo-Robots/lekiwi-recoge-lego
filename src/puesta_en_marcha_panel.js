@@ -9,7 +9,8 @@ const FASES_CON_MOTIVO = new Set(["error", "sin_cambios", "detenido"]);
 const TEXTO_TITULO = "Puesta en marcha";
 const TEXTO_SUELO = "Los cuatro marcadores del suelo a la vista";
 const TEXTO_IA = "Una IA puesta";
-const TEXTO_SIN_IA = "Sin una IA, el robot no recoge piezas";
+const TEXTO_SIN_IA =
+  "Sin una IA, el robot no recoge piezas. ¿No tienes ninguna? Cierra LeKiwi y, con clic derecho en su icono, elige «Poner una IA gratuita».";
 const TEXTO_HOJA = "Marcador del robot aprendido";
 const TEXTO_INSTRUCCION_HOJA =
   "El robot da una vuelta despacio y vuelve. Deja un metro libre y los cables sueltos";

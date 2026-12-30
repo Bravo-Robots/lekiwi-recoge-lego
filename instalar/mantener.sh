@@ -29,6 +29,15 @@ olvidar_pin() {
   bien "Hecho. Al entrar otra vez en modo administrador eliges uno nuevo."
 }
 
+# En un subproceso: la carpeta temporal se borra al acabar sin quitar el aviso de cerrar la ventana.
+poner_ia_gratuita() (
+  # shellcheck source=/dev/null
+  source "$(dirname "${BASH_SOURCE[0]}")/ia_local.sh"
+  paso "Poner una IA gratuita en este ordenador (8,4 GB)"
+  crear_temporal
+  poner_ia
+)
+
 # Solo lo que puso el instalador: en esas carpetas puede haber entrenamientos del usuario.
 cosas_instaladas() {
   local ruta
@@ -60,6 +69,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   trap 'read -rp "ENTER para cerrar. " </dev/tty || true' EXIT
   exigir_app_cerrada
   case "${1:-}" in
+    ia) poner_ia_gratuita ;;
     calibrar) calibrar ;;
     pin) olvidar_pin ;;
     desinstalar) desinstalar ;;

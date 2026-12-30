@@ -53,11 +53,12 @@ def casa(tmp_path):
         "datos/soltar.json",
         "datos/piezas.torchscript",
         "calibracion/malla.json",
+        "src/configuracion_ia.py",
     ):
         (datos / ruta).parent.mkdir(parents=True, exist_ok=True)
         (datos / ruta).write_bytes(b"{}")
     (datos / "instalar").mkdir()
-    for guion in ("abrir.sh", "actualizar.sh", "app.sh", "mantener.sh"):
+    for guion in ("abrir.sh", "actualizar.sh", "app.sh", "ia_local.sh", "mantener.sh"):
         (datos / "instalar" / guion).write_bytes((CARPETA / guion).read_bytes())
     (datos / "VERSION").write_text(VERSION)
     with tarfile.open(tmp_path / "lekiwi.tgz", "w:gz") as paquete:

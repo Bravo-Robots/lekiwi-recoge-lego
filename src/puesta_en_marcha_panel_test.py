@@ -154,7 +154,7 @@ def test_se_oculta_cuando_todo_esta_listo_y_muestra_lo_que_falta() -> None:
         assert.strictEqual(elementosPorId["puesta-detalle-suelo"].textContent, "Se ven 2 de 4");
         assert.strictEqual(
           elementosPorId["puesta-aviso-ia"].textContent,
-          "Sin una IA, el robot no recoge piezas"
+          "Sin una IA, el robot no recoge piezas. ¿No tienes ninguna? Cierra LeKiwi y, con clic derecho en su icono, elige «Poner una IA gratuita»."
         );
         assert.strictEqual(elementosPorId["puesta-boton-ia"].hidden, false);
         assert.strictEqual(

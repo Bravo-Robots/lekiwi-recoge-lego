@@ -143,6 +143,7 @@
 - **Puesta en marcha:** la app dice qué falta para empezar y aprende sola la forma del marcador del robot dando una vuelta despacio.
 - **Una IA gratuita en el mismo ordenador,** con Ollama. Examen de 235 frases, sin robot, en una gráfica de 8 GB: qwen3.5 de 9b acierta 188 y el de 4b, 171. Alrededor de un segundo por orden.
 - **Problema: Ollama corta de fábrica en 4.096 fichas** y solo nuestras instrucciones ocupan 5.700. La app usa ahora su API propia para pedirle 8.192 y que no razone. Además la prepara al abrirse, porque la primera orden tardaba más de un minuto y se cancelaba a los 20 segundos.
+- **La instalación ofrece poner esa IA:** se pulsa ENTER y queda lista, sin contraseña de administrador ni cuenta. Se enciende al abrir LeKiwi y se apaga al cerrarlo. Si ya hay un Ollama en marcha, usa ese.
 - **Informe para pedir ayuda,** que se ve entero antes de copiarlo y tapa claves, direcciones y nombres.
 - **Desde el icono, con el botón derecho:** calibrar el leader, olvidar el PIN y desinstalar. Desinstalar no borra demos ni entrenamientos.
 - Pendiente: probar todo esto con el robot. Entrenar un modelo propio de principio a fin tampoco se ha hecho todavía.

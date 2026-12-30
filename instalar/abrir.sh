@@ -18,6 +18,8 @@ ESPERA_CIERRE_S=30
 
 # --- Estado ---
 AGARRE_PROPIO=""
+# shellcheck source=/dev/null
+source "$REPO/instalar/ia_local.sh"
 
 # --- Internas ---
 direccion_por_mac() {
@@ -122,6 +124,7 @@ abrir() {
   export LEKIWI_CAMARA LEKIWI_ENTORNO
   ip="$(buscar_robot)" || { echo "No encuentro el robot. ¿Está encendido y en esta misma wifi?"; return 1; }
   reconocer_robot "$ip" || return 1
+  arrancar_ia || true
   arrancar_agarre || return 1
   # Un manejador propio (no ignorar): el hijo recibe Ctrl+C y esta terminal sigue abierta después.
   trap ':' INT
@@ -141,8 +144,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     LEKIWI_ACTUALIZADO=1 exec bash "$REPO/instalar/abrir.sh"
   fi
   unset LEKIWI_ACTUALIZADO
-  trap 'parar_agarre; exit 1' INT HUP TERM
+  trap 'parar_ia; parar_agarre; exit 1' INT HUP TERM
   abrir
+  parar_ia
   parar_agarre
   exec bash 9>&-
 fi

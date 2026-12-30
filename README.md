@@ -7,7 +7,7 @@ Una cámara en un trípode ve dónde están el robot y las piezas. Con eso el pr
 ## Qué necesitas
 
 - **Un LeKiwi** con Raspberry Pi 5, brazo SO-101, cámara frontal y cámara en la muñeca.
-- **Un ordenador con Ubuntu 24.04 y gráfica NVIDIA** con más de 10 GB de memoria y 35 GB de disco libres. Está pensado para un GX10.
+- **Un ordenador con Ubuntu 24.04 y gráfica NVIDIA** con más de 10 GB de memoria y 35 GB de disco libres (con la IA gratuita, 7 GB más de memoria y 12 de disco). Está pensado para un GX10.
 - **Una cámara USB 1080p en un trípode**, conectada a ese ordenador, que vea toda la zona.
 - **Los marcadores** de [`arucos/arucos_lekiwi_A4.pdf`](arucos/arucos_lekiwi_A4.pdf), impresos al 100 %, y una caja cualquiera.
 - **Una IA** para entender las órdenes, tuya o gratuita en local (paso 5).
@@ -52,17 +52,12 @@ Si hay una versión nueva, te lo pregunta al abrir: ENTER y se actualiza sola. C
 
 ### 5. La IA
 
-En la pestaña **Configuración**, añade un nombre, la dirección, la clave y el modelo de cualquier IA compatible con la API de OpenAI. Pulsa **Probar** y después **Guardar**.
+Es la que entiende tus órdenes. **Sin ella, el robot no recoge piezas:** solo va a una casilla o al depósito, gira y para.
 
-Sin IA, la app solo entiende ir a una casilla, ir al depósito, girar y parar. **Para recoger piezas hace falta.**
+- **Si no tienes ninguna,** al terminar la instalación pulsa ENTER cuando te ofrezca una gratuita. También puedes ponerla después: clic derecho en el icono de LeKiwi, **Poner una IA gratuita**. Son 8,4 GB, no necesita cuenta ni clave y funciona dentro de tu ordenador.
+- **Si ya tienes una,** añádela en la pestaña **Configuración**: nombre, dirección, clave y modelo. Vale cualquiera compatible con la API de OpenAI. Pulsa **Probar** y después **Guardar**.
 
-**Si no tienes ninguna, puedes usar una gratuita en el mismo ordenador:**
-
-1. Instala [Ollama](https://ollama.com/download/linux).
-2. Descarga el modelo (6,6 GB): `ollama pull qwen3.5:9b`
-3. En **Configuración**, ponle un nombre, deja el tipo **Ollama** y la dirección que ya sale, escribe `qwen3.5:9b` en Modelo y pulsa **Guardar**. No lleva clave.
-
-Ocupa unos 6 GB de la memoria de la gráfica, además de los del agarre. En nuestro examen de 235 órdenes entendió 188 tal como se esperaba, en un segundo cada una. Su fallo más típico es acercarse a la pieza sin cogerla: repítelo con otras palabras. El modelo de 4b entendió 171 y no lo recomendamos.
+La gratuita es [Ollama](https://ollama.com) con el modelo `qwen3.5:9b`. Ocupa unos 7 GB de la memoria de la gráfica, además de los del agarre. En nuestro examen de 235 órdenes entendió 188 tal como se esperaba, en un segundo cada una. Su fallo más típico es acercarse a la pieza sin cogerla: repítelo con otras palabras.
 
 ## Órdenes
 

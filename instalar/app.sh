@@ -164,7 +164,7 @@ entorno_listo() {
 # shortcut: los paquetes se cambian en el entorno en uso; prepararlo aparte (varios GB) si una versión los cambia a menudo.
 crear_entorno() {
   local detector="$1"
-  paso "5/7 Programas de IA (varios GB, tarda). Desde aquí ya no hace falta que estés."
+  paso "5/7 Programas de IA (varios GB, tarda). Puedes dejarlo trabajando y volver al final."
   if ! entorno_listo >/dev/null 2>&1; then
     "$ENTORNO/bin/python" -m pip --version >/dev/null 2>&1 || python3 -m venv "$ENTORNO"
     "$ENTORNO/bin/python" -m pip install "${PYTORCH[@]}" --index-url "$INDICE_PYTORCH"
@@ -221,7 +221,11 @@ Exec=$terminal "$DESTINO/instalar/abrir.sh"
 Icon=applications-science
 Terminal=false
 Type=Application
-Actions=calibrar;pin;desinstalar;
+Actions=ia;calibrar;pin;desinstalar;
+
+[Desktop Action ia]
+Name=Poner una IA gratuita
+Exec=$terminal "$DESTINO/instalar/mantener.sh" ia
 
 [Desktop Action calibrar]
 Name=Calibrar el brazo leader
@@ -253,6 +257,13 @@ exigir_app_cerrada() {
   flock -n 9 || fallar "LeKiwi está abierto. Ciérralo y repite la misma línea."
 }
 
+# Va al final y aparte: sin IA, la app ya funciona para mover el robot.
+preguntar_por_la_ia() {
+  # shellcheck source=/dev/null
+  source "$DESTINO/instalar/ia_local.sh"
+  (ofrecer_ia) || echo "Puedes ponerla después: clic derecho en el icono de LeKiwi, «Poner una IA gratuita»."
+}
+
 # La lanza abrir.sh, que ya tiene el cerrojo. El programa va al final: si falla lo que necesita, se sigue con el de antes.
 actualizar() {
   local nuevo="$1"
@@ -265,6 +276,7 @@ actualizar() {
   colocar_programa "$nuevo"
   crear_icono
   apuntar_version
+  preguntar_por_la_ia
 }
 
 instalar() {
@@ -281,6 +293,7 @@ instalar() {
   guardar_ajustes
   crear_icono
   apuntar_version
+  preguntar_por_la_ia
   paso "Listo. Busca «LeKiwi» en tus aplicaciones."
 }
 
