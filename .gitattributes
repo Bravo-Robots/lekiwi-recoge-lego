@@ -1,0 +1,2 @@
+# Las fotos y los vídeos son solo para la portada: no van en lo que se descarga al instalar.
+docs/medios export-ignore

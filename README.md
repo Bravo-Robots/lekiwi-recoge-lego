@@ -4,12 +4,16 @@ Un LeKiwi (base con ruedas y brazo SO-101) que recoge piezas de LEGO del suelo y
 
 Una cámara en un trípode ve dónde están el robot y las piezas. Con eso el programa conduce la base, y un modelo entrenado por imitación (pi0.5) coge cada pieza.
 
+![El robot va hasta la pieza verde, la coge y la deja en la caja](docs/medios/demo.webp)
+
+**«Recoge todas las piezas y déjalas en la caja».** Arriba, una de las piezas (7 veces más rápido). En [este vídeo](docs/medios/cuatro_piezas.mp4) deja cuatro en la caja con esa única orden (8 veces más rápido): la amarilla, que ya lleva en la pinza al empezar, la naranja, la verde y la morada. Con la blanca falla y sigue con la siguiente.
+
 ## Qué necesitas
 
 - **Un LeKiwi** con Raspberry Pi 5, brazo SO-101, cámara frontal y cámara en la muñeca.
 - **Un ordenador con Ubuntu 24.04 y gráfica NVIDIA** con más de 10 GB de memoria y 35 GB de disco libres (con la IA gratuita, 7 GB más de memoria y 12 de disco). Está pensado para un GX10.
 - **Una cámara USB 1080p en un trípode**, conectada a ese ordenador, que vea toda la zona.
-- **Los marcadores** de [`arucos/arucos_lekiwi_A4.pdf`](arucos/arucos_lekiwi_A4.pdf), impresos al 100 %, y una caja cualquiera.
+- **Los marcadores** de [`arucos/arucos_lekiwi_A4.pdf`](arucos/arucos_lekiwi_A4.pdf), impresos al 100 %, y una caja de unos 14 cm de ancho y 6,5 de alto, del color que sea.
 - **Una IA** para entender las órdenes, tuya o gratuita en local (paso 5).
 
 ## Instalación
@@ -27,8 +31,12 @@ El programa que prepara la microSD de un robot nuevo está en pruebas y aún no 
 ### 2. El suelo
 
 - Marcadores **0, 1, 2 y 3** en las esquinas de un cuadrado de unos 123 cm de lado, medido de centro a centro. El 0 y el 1 al fondo; el 2 y el 3 del lado del trípode; los cuatro con el texto hacia el trípode.
-- Marcador **4** en el suelo, justo delante de la caja.
+- Marcador **4** en el suelo, también con el texto hacia el trípode. **La caja va a su derecha,** centrada con él y con el borde a unos 23 cm del centro del marcador. El robot se pone encima del 4 y suelta siempre en ese sitio.
 - Marcador **10** encima del robot, lo más plano posible y con el texto hacia atrás: el borde de arriba de la hoja mira al frente del robot.
+
+| El suelo | El marcador 10 |
+|---|---|
+| ![Suelo visto desde el trípode: marcadores 0 y 1 al fondo, 3 y 2 delante, y la caja a la derecha del 4](docs/medios/suelo.jpg) | ![Robot con el marcador 10 detrás del brazo](docs/medios/robot.jpg) |
 
 ### 3. El ordenador
 
@@ -59,6 +67,10 @@ Es la que entiende tus órdenes. **Sin ella, el robot no recoge piezas:** solo v
 
 La gratuita es [Ollama](https://ollama.com) con el modelo `qwen3.5:9b`. Ocupa unos 7 GB de la memoria de la gráfica, además de los del agarre. En nuestro examen de 235 órdenes entendió 188 tal como se esperaba, en un segundo cada una. Su fallo más típico es acercarse a la pieza sin cogerla: repítelo con otras palabras.
 
+### 6. La primera vez
+
+En **Órdenes**, el recuadro **Puesta en marcha** dice qué falta y desaparece cuando está todo. Con el brazo plegado (si no lo está, pulsa **Llevar a reposo**), un metro libre alrededor y los cables sueltos, pulsa **Aprender**: el robot da una vuelta despacio y la deshace, para que la cámara aprenda cómo es su marcador.
+
 ## Órdenes
 
 En la pestaña **Órdenes**, por texto o por voz y con tus palabras:
@@ -69,6 +81,10 @@ En la pestaña **Órdenes**, por texto o por voz y con tus palabras:
 - «Para»
 
 Se ejecutan sin pedir confirmación.
+
+| Lo que ves en la app | El agarre (3 veces más rápido) |
+|---|---|
+| ![La app señala en directo el robot, cada pieza y el depósito sobre una cuadrícula](docs/medios/app.webp) | ![El brazo baja, coge una pieza azul y la levanta](docs/medios/agarre.webp) |
 
 ## Límites
 
