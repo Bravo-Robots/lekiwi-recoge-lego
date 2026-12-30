@@ -11,24 +11,28 @@ Una cámara en un trípode ve dónde están el robot y las piezas. Con eso el pr
 ## Qué necesitas
 
 - **Un LeKiwi** con Raspberry Pi 5, brazo SO-101, cámara frontal y cámara en la muñeca.
-- **Un ordenador con Ubuntu 24.04 y gráfica NVIDIA** con más de 10 GB de memoria y 35 GB de disco libres (con la IA gratuita, 7 GB más de memoria y 12 de disco). Está pensado para un GX10.
+- **Un ordenador con Ubuntu 24.04 y gráfica NVIDIA RTX** con más de 10 GB de memoria, el controlador 580 o posterior y 35 GB de disco libres (con la IA gratuita, 7 GB más de memoria y 12 de disco). Está pensado para un ASUS GX10, un ordenador pequeño con gráfica NVIDIA, y es donde lo hemos probado.
 - **Una cámara USB 1080p en un trípode**, conectada a ese ordenador, que vea toda la zona.
-- **Los marcadores** de [`arucos/arucos_lekiwi_A4.pdf`](arucos/arucos_lekiwi_A4.pdf), impresos al 100 %, y una caja de unos 14 cm de ancho y 6,5 de alto, del color que sea.
+- **Los marcadores** de [`arucos/arucos_lekiwi_A4.pdf`](arucos/arucos_lekiwi_A4.pdf), impresos al 100 % (son 4 hojas), y una caja de unos 14 cm de ancho y 6,5 de alto, del color que sea.
 - **Una IA** para entender las órdenes, tuya o gratuita en local (paso 5).
+- **Un micrófono,** solo si quieres dar las órdenes hablando.
 
 ## Instalación
 
 ### 1. El robot
 
-**Si tu LeKiwi ya funciona con LeRobot, pasa al paso 2.** Tiene que tener:
+¿Acabas de comprarlo? Móntalo primero con la [guía oficial de LeKiwi](https://huggingface.co/docs/lerobot/lekiwi). Para esta app tiene que tener:
 
 - Raspberry Pi OS de 64 bits, el usuario `lekiwi` y SSH activado, en la misma red que el ordenador.
-- LeRobot 0.7.0 en el entorno `lerobot` de Miniforge: `pip install "lerobot[feetech]==0.7.0" pyzmq`
-- El brazo y las ruedas calibrados con el nombre `lekiwi_lego`.
+- LeRobot 0.7.0 en el entorno `lerobot` de Miniforge: `conda create -n lerobot python=3.12`, `conda activate lerobot` y `pip install "lerobot[feetech]==0.7.0" pyzmq`
+- El brazo y las ruedas calibrados con el nombre `lekiwi_lego`. En la Raspberry: `lerobot-calibrate --robot.type=lekiwi --robot.id=lekiwi_lego --robot.cameras={}`
+- Las dos cámaras enchufadas a la Raspberry. Al instalar te pregunta cuál es cuál; si después las cambias de USB, repite la línea de instalar.
 
 El programa que prepara la microSD de un robot nuevo está en pruebas y aún no está aquí.
 
 ### 2. El suelo
+
+Mide los cuadrados negros ya impresos: 9 cm los del suelo y 11 el del robot. Si no miden eso, la impresora ha cambiado el tamaño y el robot calculará mal las distancias. Al recortarlos, deja el borde blanco y el texto de debajo, que dice hacia dónde va cada uno.
 
 - Marcadores **0, 1, 2 y 3** en las esquinas de un cuadrado de unos 123 cm de lado, medido de centro a centro. El 0 y el 1 al fondo; el 2 y el 3 del lado del trípode; los cuatro con el texto hacia el trípode.
 - Marcador **4** en el suelo, también con el texto hacia el trípode. **La caja va a su derecha,** centrada con él y con el borde a unos 23 cm del centro del marcador. El robot se pone encima del 4 y suelta siempre en ese sitio.
@@ -40,13 +44,19 @@ El programa que prepara la microSD de un robot nuevo está en pruebas y aún no 
 
 ### 3. El ordenador
 
-Entra con tu usuario en la pantalla del ordenador, no por SSH. Conecta la cámara del trípode, enciende el robot, abre una terminal y pega:
+Entra con tu usuario en la pantalla del ordenador, no por SSH. Si Ubuntu está recién instalado, pega esto antes:
+
+```bash
+sudo apt install tmux python3-venv zstd
+```
+
+Conecta la cámara del trípode, enciende el robot, abre una terminal y pega:
 
 ```bash
 wget -nv -O- https://raw.githubusercontent.com/FateEnjoyer/lekiwi-recoge-lego/main/instalar/app.sh | bash
 ```
 
-No pide permisos de administrador. Si hay varias cámaras o varias Raspberry en la red, pregunta cuál es la tuya. Pide la contraseña del robot una sola vez. Después descarga lo demás solo, incluido el modelo de agarre (9,4 GB).
+El instalador no pide permisos de administrador. Si hay varias cámaras o varias Raspberry en la red, pregunta cuál es la tuya. Pide la contraseña del robot una sola vez. Después descarga lo demás solo, incluido el modelo de agarre (9,4 GB).
 
 Si algo se corta, pega la misma línea: sigue por donde iba.
 
@@ -54,7 +64,7 @@ Si algo se corta, pega la misma línea: sigue por donde iba.
 
 Busca **LeKiwi** en tus aplicaciones. Deja espacio libre alrededor del robot y sigue lo que dice la terminal.
 
-**Escape para el robot** en cualquier momento. Al cerrar, el brazo se queda sin fuerza: sujétalo.
+**Escape para el robot** en cualquier momento. Para cerrar, pulsa Ctrl+C en la terminal y sigue lo que dice; cerrar solo el navegador no basta. Sujeta el brazo, porque se queda sin fuerza.
 
 Si hay una versión nueva, te lo pregunta al abrir: ENTER y se actualiza sola. Conserva tu IA, tu calibración y tus demostraciones.
 
@@ -79,7 +89,7 @@ En **Órdenes**, el recuadro **Puesta en marcha** enseña tres marcas. Con ✓ e
 
 Para que la cámara aprenda cómo es el marcador 10 de tu robot:
 
-1. Quita las piezas del suelo, deja un metro libre alrededor y los cables sueltos.
+1. Quita las piezas del suelo, deja un metro libre alrededor y aparta los cables que le puedan estorbar.
 2. Si aparece el botón **Llevar a reposo**, púlsalo: con el brazo sin plegar, el robot no se mueve.
 3. Escribe «Ve a G7», que es el centro del suelo, y espera a que se quede quieto. Si no llega, ponlo tú en el centro.
 4. Pulsa **Aprender**. El robot da una vuelta despacio y la deshace. Si era la última marca que faltaba, el recuadro desaparece.
@@ -112,7 +122,13 @@ En **Configuración** se activa con un PIN que eliges la primera vez. Saca las o
 
 ¿Tus piezas o tu suelo son distintos? [Entrena tu propio agarre](docs/entrenar_tu_modelo.md) y añádelo a la app.
 
+## Pedir ayuda
+
+En **Configuración**, pulsa **Preparar informe**, míralo, pulsa **Copiar** y pégalo en una [incidencia](https://github.com/FateEnjoyer/lekiwi-recoge-lego/issues/new). El informe tapa claves, direcciones y nombres, pero las incidencias son públicas: léelo antes.
+
 ## Calibrar el leader, olvidar el PIN o desinstalar
+
+El leader es un segundo brazo que mueves con la mano. Solo hace falta para grabar demostraciones.
 
 Pulsa con el botón derecho en el icono de **LeKiwi**. Al desinstalar te enseña lo que va a borrar antes de hacerlo, y tus demostraciones se quedan.
 

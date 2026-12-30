@@ -159,7 +159,7 @@ def test_se_oculta_cuando_todo_esta_listo_y_muestra_lo_que_falta() -> None:
         assert.strictEqual(elementosPorId["puesta-boton-ia"].hidden, false);
         assert.strictEqual(
           elementosPorId["puesta-texto-hoja"].textContent,
-          "El robot da una vuelta despacio y vuelve. Deja un metro libre y los cables sueltos"
+          "El robot da una vuelta despacio y vuelve. Deja un metro libre y sin cables que le estorben"
         );
         assert.strictEqual(elementosPorId["puesta-boton-aprender"].hidden, false);
 

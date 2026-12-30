@@ -17,12 +17,13 @@ CLAVE = "AAAAC3NzaC1lZDI1NTE5AAAAIbuena"
 OTRO_EQUIPO = "AAAAC3NzaC1lZDI1NTE5AAAAIajena"
 VERSION = "2027.1.1\n"
 ORDENES = {
-    "nvidia-smi": 'echo "GPU de prueba"',
+    "nvidia-smi": 'case "$*" in *driver_version*) echo "${CONTROLADOR:-580.65.06}";; *) echo "GPU de prueba";; esac',
     "tmux": 'echo "$*" >>"$HOME/tmux.txt"; case "$*" in has-session*) exit "${SIN_SESION:-1}";; esac',
     "gnome-terminal": "true",
     "ping": 'case "$*" in *192.0.2.8*) exit 1;; esac',
     "ssh-copy-id": "exit 1",
-    "ssh": 'mkdir -p "$HOME/.ssh"; echo "192.0.2.9 ssh-ed25519 $CLAVE_VISTA" >>"$HOME/.ssh/known_hosts"; case "$*" in *test*) exit "${SIN_PROGRAMA:-0}";; esac',
+    "ssh": 'mkdir -p "$HOME/.ssh"; if [ -n "${OTRA_CLAVE:-}" ] && [ ! -e "$HOME/olvidada" ]; then echo "REMOTE HOST IDENTIFICATION HAS CHANGED!" >&2; exit 255; fi; echo "192.0.2.9 ssh-ed25519 $CLAVE_VISTA" >>"$HOME/.ssh/known_hosts"; case "$*" in *test*) exit "${SIN_PROGRAMA:-0}";; *by-path*) [ -n "${UNA_CAMARA:-}" ] || echo /dev/v4l/by-path/a-frontal; [ -e "$HOME/quitada" ] || echo /dev/v4l/by-path/b-muneca;; esac',
+    "ssh-keygen": 'case "$*" in *-R*) [ -z "${OTRA_CLAVE:-}" ] || touch "$HOME/olvidada";; esac; exec /usr/bin/ssh-keygen "$@"',
     "ssh-keyscan": 'echo "192.0.2.9 ssh-ed25519 $CLAVE_VISTA"',
     "ip": f'case "$*" in *neigh*) printf "192.0.2.9 dev x lladdr {MAC} REACHABLE\\n192.0.2.8 dev x lladdr {MAC} STALE\\n192.0.2.7 dev x lladdr 00:11:22:33:44:55 STALE\\n";; esac',
     "wget": 'case "$*" in *lekiwi.tgz*) cp "$PAQUETES_DE_PRUEBA/lekiwi.tgz" "${@: -1}";; *voz.zip*) cp "$PAQUETES_DE_PRUEBA/voz.zip" "${@: -1}";; */VERSION*) echo "${PUBLICADA:-}";; *) exit 1;; esac',
@@ -58,8 +59,8 @@ def casa(tmp_path):
         (datos / ruta).parent.mkdir(parents=True, exist_ok=True)
         (datos / ruta).write_bytes(b"{}")
     (datos / "instalar").mkdir()
-    for guion in ("abrir.sh", "actualizar.sh", "app.sh", "ia_local.sh", "mantener.sh"):
-        (datos / "instalar" / guion).write_bytes((CARPETA / guion).read_bytes())
+    for guion in CARPETA.glob("*.sh"):
+        (datos / "instalar" / guion.name).write_bytes(guion.read_bytes())
     (datos / "VERSION").write_text(VERSION)
     with tarfile.open(tmp_path / "lekiwi.tgz", "w:gz") as paquete:
         paquete.add(datos, arcname="lekiwi-recoge-lego-main")
@@ -84,7 +85,19 @@ def _bash(casa, orden, guion="app.sh", **entorno):
     )
 
 
-INSTALAR = 'elegir_camara() { CAMARA="/dev/cámara con espacios"; }; instalar'
+INSTALAR = """
+elegir_camara() { CAMARA="/dev/cámara con espacios"; }
+preguntar() {
+  case "$1" in
+    Desenchufa*) touch "$HOME/quitada" ;;
+    "Vuelve a enchufarla"*) [ -n "${NO_VUELVE:-}" ] || rm "$HOME/quitada" ;;
+    *"escribe SI:") echo "$OTRA_CLAVE" ;;
+    *) exit 1 ;;
+  esac
+}
+sleep() { :; }
+instalar
+"""
 
 
 # --- Pruebas ---
@@ -97,9 +110,12 @@ def test_instala_en_una_casa_vacia_y_se_puede_repetir(casa):
         assert hecho.returncode == 0, hecho.stdout + hecho.stderr
     leido = _bash(
         casa,
-        f'source "{ajustes}/equipo.env"; echo "$ROBOT_MAC|$ROBOT_IP|$ROBOT_CLAVE|$LEKIWI_CAMARA"',
+        f'source "{ajustes}/equipo.env"; echo "$ROBOT_MAC|$ROBOT_IP|$ROBOT_CLAVE|$LEKIWI_CAMARA|$LEKIWI_CAMARA_MUNECA|$LEKIWI_CAMARA_FRONTAL"',
     )
-    assert leido.stdout.strip() == f"{MAC}|192.0.2.9|{CLAVE}|/dev/cámara con espacios"
+    assert leido.stdout.strip() == (
+        f"{MAC}|192.0.2.9|{CLAVE}|/dev/cámara con espacios"
+        "|/dev/v4l/by-path/b-muneca|/dev/v4l/by-path/a-frontal"
+    )
     assert "127.0.0.1:7447" in (ajustes / "agarre.json").read_text()
     assert (casa / "casa nueva/.local/share/applications/lekiwi.desktop").exists()
 
@@ -110,6 +126,14 @@ def test_repetir_no_pisa_lo_que_ha_cambiado_el_usuario(casa):
     (ajustes / "soltar.json").write_text("mío")
     assert _bash(casa, INSTALAR).returncode == 0
     assert (ajustes / "soltar.json").read_text() == "mío"
+
+
+def test_si_el_robot_cambia_de_clave_se_acepta_solo_con_un_si(casa):
+    conocidos = casa / "casa nueva/.ssh/known_hosts"
+    conocidos.parent.mkdir()
+    conocidos.write_text(f"192.0.2.9 ssh-ed25519 {OTRO_EQUIPO}\n")
+    assert _bash(casa, INSTALAR, OTRA_CLAVE="SI").returncode == 0
+    assert OTRO_EQUIPO not in conocidos.read_text()
 
 
 def test_no_toca_una_carpeta_que_no_es_suya(casa):
@@ -123,13 +147,30 @@ def test_no_toca_una_carpeta_que_no_es_suya(casa):
 
 def test_un_robot_sin_preparar_se_dice_y_no_deja_ajustes(casa):
     hecho = _bash(casa, INSTALAR, SIN_PROGRAMA="1")
-    assert hecho.returncode != 0 and "microSD" in hecho.stderr
+    assert hecho.returncode != 0 and "paso 1 de la portada" in hecho.stderr
     assert not (casa / "casa nueva/.config/lekiwi/equipo.env").exists()
 
 
-@pytest.mark.parametrize("codigo, aviso", [("1", "microSD"), ("255", "cortado")])
+@pytest.mark.parametrize(
+    "codigo, aviso", [("1", "paso 1 de la portada"), ("255", "cortado")]
+)
 def test_distingue_un_robot_vacio_de_una_conexion_cortada(casa, codigo, aviso):
     assert aviso in _bash(casa, INSTALAR, SIN_PROGRAMA=codigo).stderr
+
+
+@pytest.mark.parametrize(
+    "entorno, aviso",
+    [
+        ({"CONTROLADOR": "575.12"}, "hace falta el 580"),
+        ({"UNA_CAMARA": "1"}, "y veo 1"),
+        ({"NO_VUELVE": "1"}, "no ha vuelto al mismo USB"),
+        ({"OTRA_CLAVE": "no"}, "No he entrado en el robot"),
+    ],
+)
+def test_lo_que_falta_se_dice_y_no_deja_ajustes(casa, entorno, aviso):
+    hecho = _bash(casa, INSTALAR, **entorno)
+    assert hecho.returncode != 0 and aviso in hecho.stderr
+    assert not (casa / "casa nueva/.config/lekiwi/equipo.env").exists()
 
 
 @pytest.mark.parametrize(
@@ -203,6 +244,18 @@ def test_si_el_modelo_del_usuario_no_arranca_se_abre_con_el_nuestro(
     hecho = _bash(casa, f"{probar}; arrancar_agarre", "abrir.sh")
     assert hecho.returncode == 0
     assert (hogar / "servidos").read_text().split() == servidos
+
+
+def test_si_no_arranca_ninguno_se_conserva_el_modelo_elegido(casa):
+    hogar = casa / "casa nueva"
+    ajuste = hogar / ".config/lekiwi/modelo_agarre"
+    ajuste.parent.mkdir(parents=True)
+    ajuste.write_text("7")
+    copia = hogar / "agarre_lego_gx10/outputs/pi05_agarre/checkpoints/7"
+    copia.mkdir()
+    (copia / "modelo_lekiwi.txt").touch()
+    hecho = _bash(casa, "servir_modelo() { return 1; }; arrancar_agarre", "abrir.sh")
+    assert hecho.returncode != 0 and ajuste.read_text() == "7"
 
 
 def test_una_sesion_vieja_con_otro_modelo_no_impide_abrir(casa):

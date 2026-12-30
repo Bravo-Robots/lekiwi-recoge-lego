@@ -131,7 +131,7 @@
 
 ## 30-dic-2026 · Primera instalación en otro ordenador
 
-- **Instalado desde cero en un GX10** siguiendo la portada, sin fallos. Pendiente: probarlo con el robot.
+- **Instalado desde cero en un GX10** siguiendo la portada, sin fallos.
 - **Actualización al abrir** (`instalar/actualizar.sh`): compara `VERSION` con la instalada, pregunta y cambia una carpeta por la otra en un solo paso, para que un corte no deje la app a medias. Para que llegue una versión hay que subir el número de `VERSION`.
 
 ### Lo que le faltaba a quien lo compra
@@ -146,4 +146,18 @@
 - **La instalación ofrece poner esa IA:** se pulsa ENTER y queda lista, sin contraseña de administrador ni cuenta. Se enciende al abrir LeKiwi y se apaga al cerrarlo. Si ya hay un Ollama en marcha, usa ese.
 - **Informe para pedir ayuda,** que se ve entero antes de copiarlo y tapa claves, direcciones y nombres.
 - **Desde el icono, con el botón derecho:** calibrar el leader, olvidar el PIN y desinstalar. Desinstalar no borra demos ni entrenamientos.
-- Pendiente: probar todo esto con el robot. Entrenar un modelo propio de principio a fin tampoco se ha hecho todavía.
+
+### La prueba final, como quien acaba de comprarlo
+
+- **Recorrido completo con el robot:** instalar siguiendo la portada, poner la IA gratuita, conseguir los tres ✓ y pedirle que recoja y deposite. Funciona.
+- **Problema: «Aprender» no arrancaba nunca.** Decía que había una reconexión en curso. El programa leía como un sí un dato que el motor manda siempre, y las pruebas no lo vieron porque usaban un dato inventado. Ahora hay una prueba de la vuelta entera con el estado real del motor.
+- **Problema: el ✓ del marcador no habría salido con una hoja bien pegada,** porque al no haber nada que corregir no se guardaba nada. Ahora se guarda igual.
+- **Problema: una rueda no contestó al encender** y la app se cerró con un texto que no se entendía. Ahora dice qué motor falla y qué cable mirar, y con ENTER lo reintenta sin cerrarse.
+- Pendiente: entrenar un modelo propio de principio a fin.
+
+### El último repaso, pensando en otro robot
+
+- **Problema: deshacer un borrado podía llevarse demos nuevas.** «Deshacer último borrado» vuelve al dataset de antes, así que quitaba también lo grabado después. Ahora solo se ofrece si no hay nada nuevo.
+- **Problema: las cámaras del robot solo valían en los mismos USB que el nuestro.** Cambiadas de sitio entre ellas, el robot arrancaba y fallaba al coger sin decir por qué. Al instalar, la app pide desenchufar la de la muñeca un momento y así sabe cuál es cada una.
+- **Avisos del instalador:** dice qué falta y la orden exacta para ponerlo, comprueba el controlador de la gráfica antes de descargar nada y sabe qué hacer si el robot tiene una microSD nueva.
+- Pendiente: probar con el robot el reconocimiento de las cámaras; hasta ahora, solo con pruebas simuladas.

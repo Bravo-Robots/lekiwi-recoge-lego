@@ -13,7 +13,7 @@ const TEXTO_SIN_IA =
   "Sin una IA, el robot no recoge piezas. ¿No tienes ninguna? Cierra LeKiwi y, con clic derecho en su icono, elige «Poner una IA gratuita».";
 const TEXTO_HOJA = "Marcador del robot aprendido";
 const TEXTO_INSTRUCCION_HOJA =
-  "El robot da una vuelta despacio y vuelve. Deja un metro libre y los cables sueltos";
+  "El robot da una vuelta despacio y vuelve. Deja un metro libre y sin cables que le estorben";
 const TEXTO_ERROR_CONEXION = "No se pudo iniciar el aprendizaje.";
 
 // --- Internas ---

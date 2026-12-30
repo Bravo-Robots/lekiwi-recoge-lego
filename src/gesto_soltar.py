@@ -108,7 +108,7 @@ class Ensenanza:
         """Del brazo guarda dónde ha estado, no lo que pedía el leader.
 
         Al enseñar deprisa el robot no llega a lo que pide el leader: repetirlo
-        despacio llevaría la pinza hasta 20 cm fuera de donde Dox la ha visto pasar.
+        despacio llevaría la pinza hasta 20 cm fuera de donde se la vio pasar al enseñarlo.
         """
         punto = [*(observacion[clave] for clave in BRAZO), orden[PINZA]]
         self._ultimo = punto

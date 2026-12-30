@@ -247,7 +247,7 @@ function crearOperaciones(nodos, estado, acciones) {
   function pedirBorrado(demo, botonOrigen) {
     abrirConfirmacion(nodos, estado, {
       origen: botonOrigen,
-      pregunta: `¿Borrar la demo #${demo.numero} (${demo.pieza} ${demo.color}, ${formatearSegundos(demo.segundos)})? Podrás deshacer este último borrado.`,
+      pregunta: `¿Borrar la demo #${demo.numero} (${demo.pieza} ${demo.color}, ${formatearSegundos(demo.segundos)})? Podrás deshacerlo mientras no grabes otra.`,
       textoConfirmar: "Sí, borrar",
       ruta: RUTA_BORRAR,
       cuerpo: { numero: demo.numero },

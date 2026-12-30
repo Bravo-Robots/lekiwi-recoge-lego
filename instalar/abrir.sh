@@ -61,7 +61,7 @@ reconocer_robot() {
   [ -n "${ROBOT_CLAVE:-}" ] || { echo "No tengo la clave del robot. Repite la instalación."; return 1; }
   [ "$(clave_guardada "$ip")" = "$ROBOT_CLAVE" ] && return 0
   linea="$(ssh-keyscan -H -t "${TIPO_CLAVE#ssh-}" "$ip" 2>/dev/null | awk -v tipo="$TIPO_CLAVE" '$2 == tipo { print; exit }')"
-  [ "$(awk '{ print $3 }' <<<"$linea")" = "$ROBOT_CLAVE" ] || { echo "En $ip responde otro equipo, no tu robot."; return 1; }
+  [ "$(awk '{ print $3 }' <<<"$linea")" = "$ROBOT_CLAVE" ] || { echo "En $ip responde otro equipo, no tu robot. Si le has cambiado la microSD o la Raspberry, repite la línea de instalar."; return 1; }
   # Esa dirección era antes de otro equipo; ssh-keygen deja copia en known_hosts.old.
   ssh-keygen -R "$ip" -f "$CLAVES_CONOCIDAS" >/dev/null 2>&1
   printf '\n%s\n' "$linea" >>"$CLAVES_CONOCIDAS"
@@ -96,8 +96,10 @@ arrancar_agarre() {
   if [ "$elegido" != "$MODELO_FABRICA" ]; then
     echo "Tu modelo no ha arrancado. Pruebo con el nuestro..."
     parar_agarre || return 1
-    echo "$MODELO_FABRICA" >"$(dirname "$AJUSTES")/modelo_agarre"
-    servir_modelo "$MODELO_FABRICA" && return 0
+    if servir_modelo "$MODELO_FABRICA"; then
+      echo "$MODELO_FABRICA" >"$(dirname "$AJUSTES")/modelo_agarre"
+      return 0
+    fi
   fi
   echo "El agarre no ha arrancado. Si otra persona tiene LeKiwi abierto en este ordenador, que lo cierre."
   return 1
@@ -121,7 +123,7 @@ abrir() {
   # shellcheck disable=SC1090
   source "$AJUSTES" 2>/dev/null || { echo "Falta la instalación en este usuario."; return 1; }
   [ -e "$LEKIWI_CAMARA" ] || { echo "No veo la cámara del trípode. Conéctala por USB y vuelve a abrir LeKiwi."; return 1; }
-  export LEKIWI_CAMARA LEKIWI_ENTORNO
+  export LEKIWI_CAMARA LEKIWI_ENTORNO LEKIWI_CAMARA_MUNECA LEKIWI_CAMARA_FRONTAL
   ip="$(buscar_robot)" || { echo "No encuentro el robot. ¿Está encendido y en esta misma wifi?"; return 1; }
   reconocer_robot "$ip" || return 1
   arrancar_ia || true

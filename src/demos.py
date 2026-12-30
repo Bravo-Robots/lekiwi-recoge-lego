@@ -334,8 +334,12 @@ def listar(carpeta: Path = CARPETA) -> list[dict[str, Any]]:
 
 
 def puede_deshacer(carpeta: Path = CARPETA) -> bool:
-    anterior = _ruta_anterior(_resolver_carpeta(carpeta))
-    return anterior.is_dir() and not anterior.is_symlink()
+    ruta = _resolver_carpeta(carpeta)
+    anterior = _ruta_anterior(ruta)
+    if not anterior.is_dir() or anterior.is_symlink():
+        return False
+    # Deshacer cambia el dataset entero: con demos grabadas después del borrado, se perderían.
+    return _contar_demos_apartado(anterior) == len(listar(ruta)) + 1
 
 
 def borrar(numero: int, carpeta: Path = CARPETA) -> None:
@@ -360,6 +364,10 @@ def deshacer_borrado(carpeta: Path = CARPETA) -> None:
             "No hay ningún borrado que deshacer.",
         )
         _validar_dataset(anterior, _leer_fichas(anterior))
+        _exigir(
+            puede_deshacer(ruta),
+            "Has grabado demos después de ese borrado y deshacerlo las quitaría.",
+        )
         if ruta.exists():
             grabacion_dataset._publicar(anterior, ruta)
             _retirar_carpeta(anterior, f".{ruta.name}{SUFIJO_EDICION}")

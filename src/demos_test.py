@@ -178,6 +178,20 @@ def test_borrar_unica_demo_deja_vacio_y_permite_grabar_o_deshacer(tmp_path: Path
     assert [ficha["color"] for ficha in _abrir_con_app(carpeta)] == ["morado"]
 
 
+@pytest.mark.parametrize("nuevas", [1, 2])
+def test_deshacer_no_se_lleva_las_demos_grabadas_despues(
+    carpeta_dataset: Path, nuevas: int
+):
+    demos.borrar(1, carpeta_dataset)
+    for indice in range(2, 2 + nuevas):
+        _grabar_demo(carpeta_dataset, indice, ("2x2", "azul", "D4", 1.0))
+    antes = demos.listar(carpeta_dataset)
+    assert not demos.puede_deshacer(carpeta_dataset)
+    with pytest.raises(demos.ErrorDemos, match="grabado demos después"):
+        demos.deshacer_borrado(carpeta_dataset)
+    assert demos.listar(carpeta_dataset) == antes
+
+
 def test_deshacer_borrado_y_segundo_borrado_reemplaza_respaldo(carpeta_dataset: Path):
     demos.borrar(1, carpeta_dataset)
     demos.deshacer_borrado(carpeta_dataset)

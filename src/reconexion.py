@@ -46,7 +46,10 @@ CAUSAS = (
         re.compile(r"motor IDs|sync read|There is no status packet"),
         "Los motores del robot no responden. Revisa su alimentación y el cable.",
     ),
-    (re.compile(r"[Cc]amera"), "Una cámara del robot no responde. Revisa su USB."),
+    (
+        re.compile(r"[Cc]amera"),
+        "Una cámara del robot no responde. Revisa su USB; si la has cambiado de sitio, repite la línea de instalar.",
+    ),
     (
         re.compile(r"PARADA_CONFIRMADA"),
         "El programa del robot terminó y soltó los motores.",

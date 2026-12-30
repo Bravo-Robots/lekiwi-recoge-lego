@@ -7,8 +7,8 @@ MODO="${2:-grabar}"
 case "$MODO" in
   grabar)
     PROGRAMA="src/grabacion_servidor.py"
-    AYUDA="Se abre el panel en el navegador. El brazo no te sigue hasta que lo actives alli. Ctrl+C aqui para terminar."
-    CONFIRMACION="abrir el panel de grabacion" ;;
+    AYUDA="Se abre el panel en el navegador. El brazo no te sigue hasta que lo actives allí. Ctrl+C aquí para terminar."
+    CONFIRMACION="abrir la app" ;;
   *) echo "Modo desconocido: $MODO (solo grabar)"; exit 1 ;;
 esac
 DESTINO="lekiwi@$IP"
@@ -28,7 +28,9 @@ CERROJO_PI=".lekiwi_host.cerrojo"
 PARADA_CONFIRMADA="PARADA_CONFIRMADA"
 CAMARA_COMUN="type: opencv, width: 640, height: 480, fps: 30, fourcc: MJPG"
 RUTA_USB="/dev/v4l/by-path/platform-xhci-hcd"
-CAMARAS="{wrist: {$CAMARA_COMUN, index_or_path: '$RUTA_USB.0-usb-0:1:1.0-video-index0'}, front: {$CAMARA_COMUN, index_or_path: '$RUTA_USB.1-usb-0:1:1.0-video-index0'}}"
+CAMARA_MUNECA="${LEKIWI_CAMARA_MUNECA:-$RUTA_USB.0-usb-0:1:1.0-video-index0}"
+CAMARA_FRONTAL="${LEKIWI_CAMARA_FRONTAL:-$RUTA_USB.1-usb-0:1:1.0-video-index0}"
+CAMARAS="{wrist: {$CAMARA_COMUN, index_or_path: '$CAMARA_MUNECA'}, front: {$CAMARA_COMUN, index_or_path: '$CAMARA_FRONTAL'}}"
 ORDEN_HOST="miniforge3/envs/lerobot/bin/python -u -m lerobot.robots.lekiwi.lekiwi_host --robot.id=lekiwi_lego --robot.max_relative_target=$SALTO_MAXIMO_GRADOS --robot.cameras=\"$CAMARAS\" --host.connection_time_s=$DURACION_MAXIMA_S"
 # Tras un corte de wifi el programa anterior sigue vivo un rato, y dos a la vez moverian los mismos motores.
 # El programa hereda el descriptor 9: el cerrojo sigue cogido mientras viva.
@@ -108,7 +110,7 @@ esperar_host() {
 }
 
 causa_del_fallo() {
-  [ -e "$CAIDO" ] || { echo "Tarda mas de lo normal."; return; }
+  [ -e "$CAIDO" ] || { echo "Tarda más de lo normal."; return; }
   "$PYTHON_PC" -c 'import sys; from pathlib import Path; from src.reconexion import CanalHost; print(CanalHost(Path(sys.argv[1]), "").causa())' "$CANAL"
 }
 
@@ -140,7 +142,7 @@ parar_host() {
   if [ ! -e "$SUELTO" ]; then
     cat "$HISTORIAL" "$REGISTRO" | tail -25
     if [ "$codigo_ssh" -eq "$SSH_CORTADO" ]; then
-      echo "AVISO: conexion perdida con el robot. En $SIN_LATIDO_MAXIMO_S s deberia soltarse solo; si no, corta la corriente."
+      echo "AVISO: conexión perdida con el robot. En $SIN_LATIDO_MAXIMO_S s debería soltarse solo; si no, corta la corriente."
     else
       echo "AVISO: el programa del robot ha fallado y los motores pueden seguir CON FUERZA; no se sueltan solos."
       echo "Sujeta el brazo y vuelve a lanzar esto (los suelta un momento al arrancar) o corta la corriente."
@@ -155,9 +157,9 @@ parar_host() {
 cd "$(dirname "$0")/.." || exit 1
 trap parar_host EXIT
 trap 'exit 130' INT TERM HUP
-if puerto_abierto; then echo "Ya hay un host en marcha en la Pi. Cierralo antes."; exit 1; fi
+if puerto_abierto; then echo "El programa del robot ya está en marcha. Cierra el otro LeKiwi, o apaga y enciende el robot."; exit 1; fi
 
-echo "1) Robot con espacio libre y cables sueltos. Brazo del robot apoyado."
+echo "1) Robot con espacio libre y sin cables que le estorben. Brazo del robot apoyado."
 confirmar "los motores del robot cogen fuerza (Ctrl+C para salir)"
 # El primer arranque es una peticion mas.
 touch "$RELANZAR"
@@ -169,7 +171,7 @@ if [ -f "$HOME/.config/lekiwi/admin.json" ] && "$PYTHON_PC" -c 'from src.modo_ad
   echo "2) Pon el leader en la MISMA postura que el brazo del robot."
   echo "   $AYUDA"
 else
-  echo "2) Se abre el panel en el navegador. Ctrl+C aqui para terminar."
+  echo "2) Se abre el panel en el navegador. Ctrl+C aquí para terminar."
 fi
 confirmar "$CONFIRMACION"
 trap : INT
@@ -178,8 +180,8 @@ codigo_teleop=$?
 # Sin la app, el robot no debe coger fuerza por una reconexion que quedo a medias.
 rm -f "$RELANZAR"
 trap 'exit 130' INT
-[ "$codigo_teleop" -eq 0 ] || echo "ERROR: el programa ha fallado (codigo $codigo_teleop). El mensaje esta arriba."
-[ -e "$LISTO" ] || { echo "Reconexion cancelada: el robot no llego a arrancar. SUJETA EL BRAZO."; exit 1; }
+[ "$codigo_teleop" -eq 0 ] || echo "ERROR: el programa ha fallado (código $codigo_teleop). El mensaje está arriba."
+[ -e "$LISTO" ] || { echo "Reconexión cancelada: el robot no llegó a arrancar. SUJETA EL BRAZO."; exit 1; }
 
 echo "3) La base se para sola. SUJETA EL BRAZO: al seguir (o con Ctrl+C) se queda sin fuerza."
 confirmar "soltar motores"

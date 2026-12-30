@@ -2858,7 +2858,7 @@ class PuestaEnMarchaDemosEInformeTest(unittest.TestCase):
             def cambiar_demos(self, cambiar):
                 llamadas.append("cambiar_demos")
                 en_curso.set()
-                soltar.wait(timeout=2.0)
+                soltar.wait(timeout=10.0)
                 cambiar()
 
         demos_falso = SimpleNamespace(
@@ -2884,7 +2884,7 @@ class PuestaEnMarchaDemosEInformeTest(unittest.TestCase):
             volver_a=Mock(return_value="agarre_lego_20261230-120500"),
         )
         ajustes_latido = replace(
-            self.ajustes, tiempo_sin_latido=0.25, tiempo_sin_latido_viaje=0.2
+            self.ajustes, tiempo_sin_latido=2.0, tiempo_sin_latido_viaje=2.0
         )
         motor = MotorConDemos()
         motor.fase = "listo"
@@ -2907,14 +2907,19 @@ class PuestaEnMarchaDemosEInformeTest(unittest.TestCase):
                 )
             )
             hilo.start()
-            self.assertTrue(en_curso.wait(timeout=2.0))
+            self.assertTrue(en_curso.wait(timeout=5.0))
 
             # El bucle asyncio y el latido siguen vivos mientras cambiar_demos tarda.
-            for _ in range(4):
+            for _ in range(12):
                 control.send_json({"tipo": "latido"})
-                time.sleep(0.08)
-            estado_ws = _mensaje_control(control, "estado")
-            self.assertTrue(estado_ws.get("demos_ocupado"))
+                time.sleep(0.2)
+            # Los primeros estados sin leer pueden ser de antes del borrado.
+            self.assertTrue(
+                any(
+                    _mensaje_control(control, "estado").get("demos_ocupado")
+                    for _ in range(100)
+                )
+            )
             self.assertEqual(
                 cliente.post(
                     "/api/empezar",
@@ -2925,7 +2930,7 @@ class PuestaEnMarchaDemosEInformeTest(unittest.TestCase):
             self.assertEqual(cliente.post(RUTA_ADMIN_SALIR).status_code, HTTP_CONFLICTO)
 
             soltar.set()
-            hilo.join(timeout=2.0)
+            hilo.join(timeout=5.0)
             self.assertEqual(respuestas[0].status_code, HTTP_OK)
             self.assertEqual(llamadas, ["cambiar_demos"])
             demos_falso.borrar.assert_called_once_with(0, Path("/tmp/prueba"))

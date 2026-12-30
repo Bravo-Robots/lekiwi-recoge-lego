@@ -4,13 +4,18 @@ Si tus piezas, tu suelo o tu robot son distintos, el agarre mejora con demostrac
 
 **Hace falta** un brazo leader SO-101 para grabar, una cuenta gratuita de [Hugging Face](https://huggingface.co) y una gráfica con unos 48 GB para entrenar. Un GX10 sirve. El nuestro tardó allí unas 45 horas.
 
+Cada parte está probada, pero todavía no hemos hecho el camino entero con un modelo nuevo. Si algo falla, [cuéntanoslo](https://github.com/FateEnjoyer/lekiwi-recoge-lego/issues/new).
+
 Solo se pueden grabar los tamaños y colores que salen en la app: son los que reconoce el detector de piezas.
 
 ## 1. Graba
 
 1. Conecta el brazo leader al ordenador. La primera vez, botón derecho en el icono de **LeKiwi** y **Calibrar el brazo leader**.
 2. Abre LeKiwi, entra en **Modo administrador** (pestaña Configuración) y ve a **Agarre**.
-3. Graba cada pieza en varios sitios y posturas, y borra las tomas malas. Nuestro modelo se entrenó con 116.
+3. Deja la base quieta y pon el leader en la misma postura que el brazo del robot. Pulsa **P** para que te siga.
+4. **Antes de cada toma, marca en Pieza actual el tamaño y el color** de la que vas a coger. Si no, se guarda con la última que marcaste y el modelo aprende mal.
+5. **Espacio** empieza la toma y **Espacio** la termina; **Enter** la guarda. Empieza con el brazo plegado, coge la pieza y acaba plegado con ella en la pinza.
+6. Graba cada pieza en varios sitios y posturas, y borra las tomas malas. Nuestro modelo se entrenó con 116.
 
 ## 2. Sube tus demostraciones
 

@@ -26,6 +26,8 @@ for pedido in sys.argv[1:]:
     nombre, numero = re.split(r'(?:\[.*\])?==', pedido)
     assert version(nombre).split('+')[0] == numero, pedido"
 readonly ESPACIO_MINIMO_GB=35
+readonly CONTROLADOR_MINIMO=580
+readonly PAQUETES_UBUNTU="tmux python3-venv zstd gnome-terminal openssh-client wget"
 readonly MAC_RASPBERRY="^(2c:cf:67|d8:3a:dd|dc:a6:32|e4:5f:01|28:cd:c1|b8:27:eb|88:a2:9e)"
 readonly USUARIO_ROBOT="lekiwi"
 readonly PYTHON_ROBOT="miniforge3/envs/lerobot/bin/python"
@@ -56,9 +58,10 @@ elegir() {
 
 comprobar_equipo() {
   paso "1/7 Este ordenador"
-  local orden libre grafica
-  for orden in nvidia-smi python3 tmux wget ssh-copy-id ssh-keyscan ping ip gnome-terminal; do
-    command -v "$orden" >/dev/null || fallar "Falta «$orden» en este ordenador."
+  local orden libre grafica controlador
+  command -v nvidia-smi >/dev/null || fallar "Falta el controlador de NVIDIA. Pega esto, reinicia y repite: sudo ubuntu-drivers install"
+  for orden in python3 tmux wget ssh-copy-id ssh-keyscan ping ip gnome-terminal; do
+    command -v "$orden" >/dev/null || fallar "Falta «$orden». Pega esto y repite: sudo apt install $PAQUETES_UBUNTU"
   done
   python3 -c 'import sys, ensurepip; sys.exit(sys.version_info < (3, 12))' 2>/dev/null ||
     fallar "Hace falta Python 3.12 con venv: sudo apt install python3-venv"
@@ -66,6 +69,9 @@ comprobar_equipo() {
   [ -d "$ENTORNO" ] || [ "$libre" -ge "$ESPACIO_MINIMO_GB" ] ||
     fallar "Hacen falta $ESPACIO_MINIMO_GB GB libres y hay $libre."
   grafica="$(nvidia-smi --id=0 --query-gpu=name --format=csv,noheader)" || fallar "La gráfica NVIDIA no responde."
+  controlador="$(nvidia-smi --id=0 --query-gpu=driver_version --format=csv,noheader)"
+  [ "${controlador%%.*}" -ge "$CONTROLADOR_MINIMO" ] ||
+    fallar "El controlador de NVIDIA es el $controlador y hace falta el $CONTROLADOR_MINIMO o posterior. Pega esto, reinicia y repite: sudo ubuntu-drivers install"
   bien "$grafica, $libre GB libres"
 }
 
@@ -125,10 +131,22 @@ en_el_robot() {
   ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o HostKeyAlgorithms="$TIPO_CLAVE" "$USUARIO_ROBOT@$ROBOT_IP" "$1" </dev/null
 }
 
+# Puede ser una microSD nueva o alguien que se hace pasar por el robot: solo lo sabe quien lo tiene delante.
+aceptar_clave_nueva() {
+  echo "En esa dirección había antes otro equipo, o el robot tiene microSD o Raspberry nuevas."
+  [ "$(preguntar "Si es eso, escribe SI:")" = "SI" ] || fallar "No he entrado en el robot."
+  ssh-keygen -R "$ROBOT_IP" -f "$CLAVES_CONOCIDAS" >/dev/null 2>&1 ||
+    fallar "No he podido cambiar la clave del robot en $CLAVES_CONOCIDAS."
+}
+
 dar_acceso() {
   mkdir -p -m 700 "$HOME/.ssh"
   [ -f "$HOME/.ssh/id_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
-  en_el_robot true 2>/dev/null && return
+  en_el_robot true 2>"$TEMPORAL/ssh.txt" && return
+  if grep -q "IDENTIFICATION HAS CHANGED" "$TEMPORAL/ssh.txt"; then
+    aceptar_clave_nueva
+    en_el_robot true 2>/dev/null && return
+  fi
   echo "Escribe la contraseña del robot. Solo se pide hoy."
   ssh-copy-id -i "$HOME/.ssh/id_ed25519.pub" -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
     -o HostKeyAlgorithms="$TIPO_CLAVE" "$USUARIO_ROBOT@$ROBOT_IP" </dev/tty >/dev/null 2>"$TEMPORAL/ssh.txt" && return
@@ -150,10 +168,13 @@ conectar_robot() {
   dar_acceso
   en_el_robot "test -x $PYTHON_ROBOT" || codigo=$?
   [ "$codigo" -ne "$SSH_SIN_CONEXION" ] || fallar "Se ha cortado la conexión con el robot. Repite la misma línea."
-  [ "$codigo" -eq 0 ] || fallar "A ese robot le falta su programa: hay que prepararlo antes con la microSD."
+  [ "$codigo" -eq 0 ] || fallar "A ese robot le falta su programa. Mira el paso 1 de la portada: https://github.com/FateEnjoyer/lekiwi-recoge-lego"
   ROBOT_CLAVE="$(clave_guardada "$ROBOT_IP")"
   [ -n "$ROBOT_CLAVE" ] || fallar "No he podido guardar la clave del robot."
   bien "Robot conectado"
+  # shellcheck source=/dev/null
+  source "$DESTINO/instalar/camaras_robot.sh"
+  distinguir_camaras
 }
 
 entorno_listo() {
@@ -204,6 +225,7 @@ guardar_ajustes() {
   mkdir -p "$CARPETA_AJUSTES"
   chmod 700 "$CARPETA_AJUSTES"
   printf '%s=%q\n' ROBOT_IP "$ROBOT_IP" ROBOT_MAC "$ROBOT_MAC" ROBOT_CLAVE "$ROBOT_CLAVE" \
+    LEKIWI_CAMARA_MUNECA "$LEKIWI_CAMARA_MUNECA" LEKIWI_CAMARA_FRONTAL "$LEKIWI_CAMARA_FRONTAL" \
     LEKIWI_CAMARA "$CAMARA" LEKIWI_ENTORNO "$ENTORNO/bin" >"$CARPETA_AJUSTES/equipo.env"
   [ -e "$CARPETA_AJUSTES/agarre.json" ] ||
     echo '{"direccion": "tcp/127.0.0.1:7447", "modelo": "pi05"}' >"$CARPETA_AJUSTES/agarre.json"
