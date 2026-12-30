@@ -4,18 +4,22 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
 import aprender_hoja
+import grabacion_motor
 import hoja_robot
 import malla
 import malla_vista
 import navegacion
 import odometria
 import plan_ordenes
+from navegacion_test import Simulador
+from odometria import Odometria
 from viaje import GIRO_MAXIMO_GRADOS, GIRO_MINIMO_GRADOS, ViajeRechazado
 
 # --- Constantes ---
@@ -29,6 +33,10 @@ VELOCIDAD_INICIAL_CM_S = 10
 PASO_IDA_PRUEBA = 2
 PASO_DESHACER_PRUEBA = 5
 TOTAL_VISTAS_LARGAS = 300
+PREPARACION_SIMULADA_S = 1.0
+ALTURAS_DOBLADA = (12.0, 11.5, 10.0, 10.5)
+TOLERANCIA_ALTURA_CM = 0.5
+ESPERA_VUELTA_S = 60.0
 
 
 # --- Internas ---
@@ -76,7 +84,7 @@ class _EntornoFalso:
             "fase": "listo",
             "brazo": "pausado",
             "necesita_reposo": False,
-            "reconexion": None,
+            "reconexion": {"disponible": False, "en_curso": False, "mensaje": ""},
             "espera_wifi": None,
         }
         self.navegacion = {
@@ -156,6 +164,39 @@ class _EntornoFalso:
         )
 
 
+class _RobotQueGira(Simulador):
+    """La navegación real, con el brazo tapando el ArUco a ratos y las ruedas contando."""
+
+    def __init__(self):
+        super().__init__()
+        self.ruedas = Odometria()
+        self.avanzar(PREPARACION_SIMULADA_S)
+
+    def _captura(self, instante):
+        lectura = super()._captura(instante)
+        if lectura.robot is None:
+            return lectura
+        postura = self.robot.x, self.robot.y, self.robot.angulo
+        esquinas = _esquinas_sinteticas(lectura.calculada, (postura, ALTURAS_DOBLADA))
+        return replace(lectura, esquinas_robot=esquinas)
+
+    def leer_vista(self) -> aprender_hoja.VistaRobot:
+        lectura = self.lectura_navegacion()
+        return aprender_hoja.VistaRobot(
+            lectura.instante, lectura.calculada, lectura.esquinas_robot
+        )
+
+    def estado_navegacion(self) -> dict:
+        self.avanzar(aprender_hoja.PERIODO_MUESTREO_S)
+        return self.control.estado()
+
+
+def _motor_real_en_reposo():
+    motor = grabacion_motor.MotorGrabacion(grabacion_motor.ConfigGrabacion("127.0.0.1"))
+    motor._fase = "listo"
+    return motor
+
+
 def _crear_aprendizaje(entorno: _EntornoFalso, ruta: Path):
     return aprender_hoja.AprendizajeHoja(
         entorno.construir(), ruta=ruta, reloj=entorno.reloj
@@ -209,7 +250,7 @@ class PlanYSeguridadTest(unittest.TestCase):
         casos = (
             ("viaje_activo", lambda e: e.navegacion.update(activo=True)),
             ("fase_grabando", lambda e: e.motor.update(fase="grabando")),
-            ("reconexion", lambda e: e.motor.update(reconexion={"robot": True})),
+            ("reconexion", lambda e: e.motor.update(reconexion={"en_curso": True})),
             ("espera_wifi", lambda e: e.motor.update(espera_wifi=1.0)),
             ("brazo_moviendo", lambda e: e.motor.update(brazo="autonomo")),
             ("velocidad_lineal", lambda e: e.velocidad.update(cm_s=2.0)),
@@ -491,7 +532,7 @@ class AprendizajeYCalidadTest(unittest.TestCase):
             self.assertIn("parecida", estado["aviso"])
             self.assertEqual(ruta.read_text(encoding="utf-8"), contenido_antes)
 
-    def test_no_guarda_sin_archivo_si_hoja_plana_ya_encaja_bien(self):
+    def test_guarda_la_hoja_plana_la_primera_vez_si_ya_encaja_bien(self):
         calculada, _ = _cargar_vistas_reales()
         plana = (9.0, 9.0, 9.0, 9.0)
         vistas_planas = [
@@ -508,9 +549,32 @@ class AprendizajeYCalidadTest(unittest.TestCase):
             gestor.empezar()
             self.assertTrue(_esperar(lambda: not gestor.estado()["activo"]))
             estado = gestor.estado()
-            self.assertEqual(estado["fase"], "sin_cambios")
-            self.assertFalse(estado["guardada"])
-            self.assertFalse(ruta.exists())
+            self.assertEqual(estado["fase"], "completado")
+            self.assertTrue(estado["guardada"])
+            self.assertEqual(hoja_robot.cargar(ruta), aprender_hoja.FORMA_PLANA)
+
+    def test_vuelta_entera_con_el_motor_y_la_navegacion_de_verdad(self):
+        robot = _RobotQueGira()
+        entorno = aprender_hoja.EntornoHoja(
+            estado_motor=_motor_real_en_reposo().estado,
+            estado_navegacion=robot.estado_navegacion,
+            ejecutar_pasos=robot.control.ejecutar,
+            parar_giro=robot.control.cancelar,
+            leer_vista=robot.leer_vista,
+        )
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "hoja_robot.json"
+            gestor = aprender_hoja.AprendizajeHoja(entorno, ruta, robot.reloj)
+            with mock.patch.object(gestor._evento_parar, "wait"):
+                gestor.empezar()
+                gestor._hilo.join(timeout=ESPERA_VUELTA_S)
+            estado = gestor.estado()
+            self.assertEqual(estado["fase"], "completado", estado["aviso"])
+            np.testing.assert_allclose(
+                hoja_robot.cargar(ruta).alturas,
+                ALTURAS_DOBLADA,
+                atol=TOLERANCIA_ALTURA_CM,
+            )
 
     def test_no_guarda_si_faltan_vistas_o_arco_corto_y_dice_por_que(self):
         calculada, vistas = _cargar_vistas_reales()

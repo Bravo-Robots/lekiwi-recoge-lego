@@ -7,7 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -129,7 +129,7 @@ def _exigir_motor_listo(estado_motor: dict[str, Any]) -> None:
             f"No se puede aprender la hoja en fase {fase}. "
             "Deja el robot quieto y vuelve a intentarlo."
         )
-    if estado_motor.get("reconexion"):
+    if (estado_motor.get("reconexion") or {}).get("en_curso"):
         raise AprendizajeRechazado(
             "Hay una reconexión en curso. Espera a que termine y vuelve a intentarlo."
         )
@@ -212,12 +212,9 @@ def _mejora_clara(error_actual: float, error_nuevo: float) -> bool:
     )
 
 
-def _mensaje_sin_mejora(
-    habia_archivo: bool, error_actual: float, error_nuevo: float
-) -> str:
-    origen = "la hoja guardada" if habia_archivo else "el ajuste actual sin archivo"
+def _mensaje_sin_mejora(error_actual: float, error_nuevo: float) -> str:
     return (
-        f"No se guarda la hoja nueva: {origen} ya encaja de forma parecida "
+        "No se guarda la hoja nueva: la hoja guardada ya encaja de forma parecida "
         f"({error_actual:.2f} px frente a {error_nuevo:.2f} px). "
         "Se mantiene la anterior; si el ArUco se dobló, revisa que se vea bien y repite la vuelta."
     )
@@ -298,7 +295,7 @@ def evaluar_aprendizaje(
     lecturas: list,
     forma_actual: hoja_robot.FormaHoja | None = None,
 ) -> tuple[hoja_robot.ResultadoAprendizaje | None, str]:
-    """Calcula la nueva hoja y solo la acepta si mejora con claridad lo que hay."""
+    """Acepta la hoja nueva si mejora con claridad; la primera vez, si no, la plana."""
     seleccionadas = _seleccionar_lecturas(lecturas)
     resultado = hoja_robot.aprender(seleccionadas)
     referencia = forma_actual if forma_actual is not None else FORMA_PLANA
@@ -306,9 +303,10 @@ def evaluar_aprendizaje(
     if error_actual is not None and not _mejora_clara(
         error_actual, resultado.error_validacion
     ):
-        aviso = _mensaje_sin_mejora(
-            forma_actual is not None, error_actual, resultado.error_validacion
-        )
+        if forma_actual is None:
+            plana = replace(resultado, forma=FORMA_PLANA, error_validacion=error_actual)
+            return plana, AVISO_COMPLETADO
+        aviso = _mensaje_sin_mejora(error_actual, resultado.error_validacion)
         return None, aviso
     return resultado, AVISO_COMPLETADO
 
