@@ -3,6 +3,7 @@
 import fcntl
 import os
 import pty
+import select
 import signal
 import subprocess
 import sys
@@ -24,7 +25,15 @@ from reconexion import CAIDO, REGISTRO, RELANZAR, CanalHost, explicar_fallo
 GUION = Path(__file__).with_name("arrancar_teleop.sh")
 IP_GUION = "127.0.0.42"
 PLAZO_CIERRE_S = 6
+PLAZO_AVISO_S = 15
+FIN_TECLADO = b"\x04"
+REINTENTO = "volver a intentarlo"
+ESPERA_SIN_REINTENTO_S = 1.5
 FALLO_PINZA = "Failed to enable torque after 6 tries on 'arm_gripper' (motor ID 6): x"
+FALLO_RUEDA = (
+    "ConnectionError: Failed to enable torque after 1 tries on 'base_left_wheel' "
+    "(motor ID 7): Operation timed out."
+)
 # Ejecuta de verdad la orden remota: el cerrojo, el latido y la parada son los de la Pi.
 SSH_FALSO = f"""#!{sys.executable}
 import os, signal, subprocess, sys
@@ -45,6 +54,9 @@ import os, socket, sys, time
 carpeta = os.environ["PRUEBA"]
 with open(carpeta + "/lanzados", "a") as registro:
     registro.write("x")
+if os.path.exists(carpeta + "/rueda"):
+    os.remove(carpeta + "/rueda")
+    sys.exit("{FALLO_RUEDA}")
 while os.path.exists(carpeta + "/lento"):
     time.sleep(0.05)
 puerto = socket.create_server(("{IP_GUION}", 5555))
@@ -55,7 +67,8 @@ except KeyboardInterrupt:
     sys.exit(0)
 sys.exit("There is no status packet")
 """
-APP_FALSA = """#!/bin/bash
+APP_FALSA = f"""#!/bin/bash
+[ "$1" = -c ] && exec {sys.executable} "$@"
 while [ $# -gt 0 ]; do [ "$1" = --canal ] && echo "$2" >"$PRUEBA/canal"; shift; done
 while [ ! -e "$PRUEBA/cerrar" ]; do sleep 0.05; done
 """
@@ -172,6 +185,19 @@ def guion(tmp_path):
         yield _Guion(tmp_path, proceso, teclado)
 
 
+def _leer_hasta(proceso, texto):
+    leido, limite = "", time.monotonic() + PLAZO_AVISO_S
+    while texto not in leido:
+        listos, _, _ = select.select(
+            [proceso.stdout], [], [], limite - time.monotonic()
+        )
+        assert listos, leido
+        trozo = os.read(proceso.stdout.fileno(), 4096)
+        assert trozo, leido
+        leido += trozo.decode(errors="replace")
+    return leido
+
+
 def _estado(grabador):
     return grabador.estado()["reconexion"]
 
@@ -194,6 +220,7 @@ def _ejecutable(ruta, contenido):
     "texto, causa",
     [
         (FALLO_PINZA, "motor 6 (pinza)"),
+        (FALLO_RUEDA, "motor 7 (rueda izquierda)"),
         ("\nMissing motor IDs:\n  - 1 (expected model: 777)\n  - 8 (x)\n", "1 (giro"),
         ("Failed to sync read 'x' from motor IDs [1, 2] after 1 tries", "Los motores"),
         ("ssh: connect to host x: No route to host", "encendido"),
@@ -327,9 +354,40 @@ def test_primer_arranque_sin_red_dice_el_motivo_y_no_habla_de_motores(tmp_path):
     (tmp_path / "apagado").touch()
     with _lanzar_guion(tmp_path) as (proceso, teclado):
         os.write(teclado, b"\n")
-        salida, _ = proceso.communicate(timeout=PLAZO_CIERRE_S)
+        salida = _leer_hasta(proceso, REINTENTO)
+        os.write(teclado, FIN_TECLADO)
+        salida += proceso.communicate(timeout=PLAZO_CIERRE_S)[0]
     assert proceso.returncode == 1 and salida.count("No route to host") == 1
+    assert "Comprueba que está encendido" in salida
     assert "CON FUERZA" not in salida
+
+
+def test_si_un_motor_falla_al_arrancar_lo_dice_y_se_reintenta_sin_salir(tmp_path):
+    (tmp_path / "rueda").touch()
+    with _lanzar_guion(tmp_path) as (proceso, teclado):
+        os.write(teclado, b"\n")
+        salida = _leer_hasta(proceso, REINTENTO)
+        guion = _Guion(tmp_path, proceso, teclado)
+        assert guion.lanzados() == 2 and guion.host.escucha()
+        codigo, resto = guion.terminar()
+    salida += resto
+    assert codigo == 0, salida
+    assert "No responde el motor 7 (rueda izquierda). Revisa su cable." in salida
+    assert "SUJETA EL BRAZO: puede seguir con fuerza" in salida
+    assert "Traceback" not in salida and "AVISO" not in salida
+
+
+def test_un_enter_de_mas_no_reintenta_y_al_salir_avisa_de_la_fuerza(tmp_path):
+    (tmp_path / "rueda").touch()
+    with _lanzar_guion(tmp_path) as (proceso, teclado):
+        os.write(teclado, b"\n\n\n")
+        _leer_hasta(proceso, REINTENTO)
+        time.sleep(ESPERA_SIN_REINTENTO_S)
+        assert (tmp_path / "lanzados").read_text() == "x"
+        os.write(teclado, FIN_TECLADO)
+        salida, _ = proceso.communicate(timeout=PLAZO_CIERRE_S)
+    assert proceso.returncode == 1 and (tmp_path / "lanzados").read_text() == "x"
+    assert "CON FUERZA" in salida
 
 
 def test_el_guion_relanza_solo_a_peticion_y_confirma_la_parada(guion):

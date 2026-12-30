@@ -18,6 +18,7 @@ export PATH="$ENTORNO_PC:$PATH"
 PUERTO_ORDENES=5555
 ESPERA_MAXIMA_S=90
 ESPERA_ANTERIOR_S=30
+VACIAR_TECLADO_S=0.05
 SALTO_MAXIMO_GRADOS=10
 SIN_LATIDO_MAXIMO_S=20
 SSH_CORTADO=255
@@ -106,6 +107,28 @@ esperar_host() {
   return 1
 }
 
+causa_del_fallo() {
+  [ -e "$CAIDO" ] || { echo "Tarda mas de lo normal."; return; }
+  "$PYTHON_PC" -c 'import sys; from pathlib import Path; from src.reconexion import CanalHost; print(CanalHost(Path(sys.argv[1]), "").causa())' "$CANAL"
+}
+
+# Con el programa aun en marcha solo se espera mas: un segundo no podria coger los motores.
+ofrecer_reintento() {
+  echo "El robot no ha arrancado. $(causa_del_fallo)"
+  echo "Registro: $REGISTRO"
+  if [ -e "$SUELTO" ]; then
+    tail -25 "$REGISTRO"
+  elif [ -e "$CAIDO" ]; then
+    echo "SUJETA EL BRAZO: puede seguir con fuerza, y al reintentar se suelta un momento."
+  else
+    echo "SUJETA EL BRAZO: puede coger fuerza en cualquier momento."
+  fi
+  # Un ENTER pulsado durante la espera no vale como respuesta: el brazo podria caer.
+  while read -rs -t "$VACIAR_TECLADO_S" _; do :; done
+  confirmar "volver a intentarlo: los motores cogen fuerza (Ctrl+C para salir)"
+  if rm "$CAIDO" 2>/dev/null; then touch "$RELANZAR"; fi
+}
+
 parar_host() {
   local codigo=$?
   trap '' INT TERM HUP
@@ -140,12 +163,7 @@ confirmar "los motores del robot cogen fuerza (Ctrl+C para salir)"
 touch "$RELANZAR"
 mantener_host &
 PID_HOST=$!
-if ! esperar_host; then
-  echo "El robot no ha arrancado. Registro: $REGISTRO"
-  # Si llego a lanzarse, parar_host ensena el registro con su aviso.
-  [ ! -e "$SUELTO" ] || tail -25 "$REGISTRO"
-  exit 1
-fi
+until esperar_host; do ofrecer_reintento; done
 
 if [ -f "$HOME/.config/lekiwi/admin.json" ] && "$PYTHON_PC" -c 'from src.modo_admin import ModoAdmin; raise SystemExit(not ModoAdmin().activo)'; then
   echo "2) Pon el leader en la MISMA postura que el brazo del robot."

@@ -21,9 +21,9 @@ MOTORES = {
     4: "muñeca",
     5: "giro de la muñeca",
     6: "pinza",
-    7: "rueda",
-    8: "rueda",
-    9: "rueda",
+    7: "rueda izquierda",
+    8: "rueda trasera",
+    9: "rueda derecha",
 }
 MOTOR_CITADO = re.compile(r"motor ID (\d+)")
 MOTORES_AUSENTES = re.compile(r"Missing motor IDs:((?:\s*- \d+[^\n]*)+)")
